@@ -7,6 +7,7 @@ members = ["crates/*"]
 version = "0.2.1"
 edition = "2021"
 publish = false
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 allied-gpui = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.18.0" }
