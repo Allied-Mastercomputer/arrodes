@@ -39,7 +39,8 @@
       checks.${system} = import ./nix/checks.nix { inherit pkgs advisory-db toolchain libs; name = "arrodes"; };
 
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ toolchain pkgs.pkg-config pkgs.cmake pkgs.cargo-deny pkgs.taplo pkgs.ast-grep ];
+        # llvm-rc and clang compile the resource file of the Windows type check
+        packages = [ toolchain pkgs.pkg-config pkgs.cmake pkgs.cargo-deny pkgs.taplo pkgs.ast-grep pkgs.llvmPackages.llvm pkgs.llvmPackages.clang-unwrapped ];
         buildInputs = libs;
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath libs;
       };
