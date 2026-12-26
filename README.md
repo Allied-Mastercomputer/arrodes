@@ -12,8 +12,8 @@ The repo is a skeleton: the app opens an empty window. What it will do is in [do
 - **Linux**: `nix develop`, then `cargo run`. `cargo check --target x86_64-pc-windows-msvc` type-checks the Windows
   build from here.
 
-`nix flake check` is the gate. Each push to `main` that changes the code builds the Windows program on GitHub Actions;
-testers take `arrodes-windows` from the run's artifacts.
+`nix flake check` is the gate. The Windows program is built on GitHub Actions when a person starts it:
+`gh workflow run windows`, or Actions > windows > Run workflow. Testers take `arrodes-windows` from the run's artifacts.
 
 ## Layout
 

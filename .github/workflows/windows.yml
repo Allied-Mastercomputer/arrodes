@@ -1,11 +1,8 @@
-# Builds the Windows program. Each run keeps two artifacts: the program for testers, and the compiled shaders, which a
+# Builds the Windows program, only when a person starts it. Each run keeps two artifacts: the program for testers, and the compiled shaders, which a
 # build from Linux needs (GPUI_SHADERS_DIR).
 name: windows
 
 on:
-  push:
-    branches: [main]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:
