@@ -9,6 +9,7 @@ use crate::area::Area;
 use crate::bitmap::Bitmap;
 use crate::capability::Capabilities;
 use crate::export::ExportPlan;
+use crate::settings::{Deed, Hotkeys};
 use crate::steps::Action;
 
 /// Why the system could not do what was asked.
@@ -163,6 +164,38 @@ pub trait Files: Send + Sync {
     fn show(&self, path: &Path) -> PortResult<()>;
     fn discard(&self, path: &Path) -> PortResult<()>;
 }
+
+/// What reaches the app from outside its windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Call {
+    /// A hotkey was pressed.
+    Deed(Deed),
+    /// The tray icon was clicked, or the app was started a second time.
+    Open,
+    Quit,
+}
+
+/// The words of the tray menu.
+#[derive(Debug, Clone, Copy)]
+pub struct TrayWords {
+    pub open: &'static str,
+    pub picture: &'static str,
+    pub video: &'static str,
+    pub quit: &'static str,
+}
+
+/// Hotkeys and the tray. It belongs to the thread of the interface, and is asked every [`POLL`].
+pub trait Shell {
+    /// Puts these hotkeys in place of the ones before, and returns those the system refused.
+    fn set_hotkeys(&mut self, keys: &Hotkeys) -> Vec<Deed>;
+    fn set_words(&mut self, words: TrayWords) -> PortResult<()>;
+    /// The tray icon shows whether a recording runs.
+    fn set_recording(&mut self, recording: bool);
+    fn next_call(&mut self) -> Option<Call>;
+}
+
+/// How often the app looks for calls and moves the countdown on. Short enough that a hotkey feels immediate.
+pub const POLL: Duration = Duration::from_millis(40);
 
 /// Everything a system provides, handed to the app once at the start.
 #[derive(Clone)]

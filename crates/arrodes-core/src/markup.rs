@@ -272,6 +272,9 @@ impl Document {
     }
 }
 
+/// The clipboard follows the marks once the hand has rested this long.
+pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The side of the blocks that hide something, in pixels.
 pub const BLUR_BLOCK: u32 = 12;
 

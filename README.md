@@ -3,7 +3,8 @@
 Screenshots and screen recording in one small desktop app, made for a QA team's daily work. Windows comes first, Linux
 follows. Written in Rust with GPUI.
 
-The core and the Windows backend are written; the interface is next, so the app still opens an empty window.
+The core, the Windows backend and the studio, which decides what each action does, are written. The screens are next, so
+the app shows no window yet.
 
 ## Build
 

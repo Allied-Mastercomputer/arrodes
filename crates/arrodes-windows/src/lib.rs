@@ -10,16 +10,40 @@ mod letters;
 mod record;
 mod replay;
 mod screen;
+mod shell;
 mod sound;
 mod watch;
 mod webcam;
 
 pub mod window;
 
+pub use shell::{FirstCopy, WindowsShell};
+
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::port::System;
+
+/// Where the settings are kept, and the folder proposed for what the person makes.
+#[must_use]
+pub fn folders() -> (PathBuf, PathBuf) {
+    let folder = |name| std::env::var_os(name).map_or_else(std::env::temp_dir, PathBuf::from);
+    (folder("APPDATA").join("Arrodes").join("settings.toml"), folder("USERPROFILE").join("Pictures").join("Arrodes"))
+}
+
+/// One line about this machine, for a bug report.
+#[must_use]
+pub fn machine() -> String {
+    let version = windows::System::Profile::AnalyticsInfo::VersionInfo()
+        .and_then(|info| info.DeviceFamilyVersion())
+        .ok()
+        .and_then(|text| text.to_string().parse::<u64>().ok())
+        .map_or(0, |number| number >> 16 & 0xffff);
+    // Windows 11 still calls itself version 10; its builds begin at 22000
+    let name = if version >= 22_000 { "Windows 11" } else { "Windows 10" };
+    format!("{name} ({version})")
+}
 
 /// Everything Windows provides.
 #[must_use]

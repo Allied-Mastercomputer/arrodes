@@ -1,0 +1,294 @@
+//! The studio with a system that only pretends, so its decisions are tested without a screen.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Mutex;
+
+use arrodes_core::capability::{Capabilities, Support};
+use arrodes_core::port::{Clipboard, Files, Films, Lettering, Letters, Recorder, Screen, TrayWords, Watcher};
+use arrodes_core::settings::Hotkeys;
+use gpui_kit::{AppContext, Entity, TestAppContext};
+
+use super::*;
+
+const LEFT: Area = Area { left: -100, top: 0, width: 100, height: 80 };
+const MAIN: Area = Area { left: 0, top: 0, width: 200, height: 100 };
+
+/// Everything that was asked of the pretended system.
+#[derive(Default)]
+struct Asked(Mutex<Vec<String>>);
+
+impl Asked {
+    fn note(&self, what: impl Into<String>) {
+        self.0.lock().unwrap().push(what.into());
+    }
+
+    fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+struct Pretend(Arc<Asked>);
+
+impl Screen for Pretend {
+    fn monitors(&self) -> Vec<Monitor> {
+        let monitor = |id, area, primary| Monitor { id, area, scale: 1.0, primary };
+        vec![monitor(1, LEFT, false), monitor(2, MAIN, true)]
+    }
+
+    fn windows(&self) -> Vec<Area> {
+        vec![Area { left: 150, top: 50, width: 100, height: 100 }]
+    }
+
+    fn capture(&self, area: Area) -> PortResult<Shot> {
+        Ok(Shot { area, picture: Bitmap::filled(area.width, area.height, [1, 2, 3, 255]), pointer: None })
+    }
+
+    fn pointer(&self) -> (i32, i32) {
+        (-10, 10)
+    }
+}
+
+impl Clipboard for Pretend {
+    fn put_picture(&self, picture: &Bitmap) -> PortResult<()> {
+        self.0.note(format!("copy {}x{}", picture.width(), picture.height()));
+        Ok(())
+    }
+
+    fn put_file(&self, _: &Path) -> PortResult<()> {
+        self.0.note("copy file");
+        Ok(())
+    }
+
+    fn put_text(&self, _: &str) -> PortResult<()> {
+        self.0.note("copy text");
+        Ok(())
+    }
+}
+
+impl Letters for Pretend {
+    fn draw(&self, _: &str, _: i32) -> Option<Lettering> {
+        None
+    }
+}
+
+struct PretendTake(Arc<Asked>);
+
+impl Take for PretendTake {
+    fn pause(&mut self, paused: bool) {
+        self.0.note(format!("pause {paused}"));
+    }
+
+    fn switch(&mut self, extras: Extras) {
+        self.0.note(format!("keys {}", extras.keys));
+    }
+
+    fn has_ended(&self) -> bool {
+        false
+    }
+
+    fn finish(self: Box<Self>) -> PortResult<Report> {
+        self.0.note("finish");
+        Ok(Report { path: "video.mp4".into(), length: Duration::from_secs(1), problems: Vec::new() })
+    }
+}
+
+impl Recorder for Pretend {
+    fn start(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
+        self.0.note(format!("record {}x{}", plan.area.width, plan.area.height));
+        Ok(Box::new(PretendTake(self.0.clone())))
+    }
+
+    fn keep(&self, _: RecordPlan, _: Duration) -> PortResult<Box<dyn Replay>> {
+        Err(PortError::Unsupported)
+    }
+}
+
+impl Films for Pretend {
+    fn open(&self, _: &Path) -> PortResult<Film> {
+        Err(PortError::Unsupported)
+    }
+
+    fn pictures(&self, _: &Path, _: &[Duration], _: u32) -> PortResult<Vec<Bitmap>> {
+        Err(PortError::Unsupported)
+    }
+
+    fn export(&self, _: &Path, _: &ExportPlan, _: &Path) -> PortResult<()> {
+        Err(PortError::Unsupported)
+    }
+}
+
+impl Watcher for Pretend {
+    fn watch(&self, _: Box<dyn Fn(Action) + Send>) -> PortResult<Box<dyn Send>> {
+        Ok(Box::new(()))
+    }
+}
+
+impl Files for Pretend {
+    fn save_picture(&self, _: &Bitmap, _: &Path) -> PortResult<()> {
+        self.0.note("save");
+        Ok(())
+    }
+
+    fn load_picture(&self, _: &Path) -> PortResult<Bitmap> {
+        Err(PortError::Unsupported)
+    }
+
+    fn show(&self, _: &Path) -> PortResult<()> {
+        Ok(())
+    }
+
+    fn discard(&self, _: &Path) -> PortResult<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct PretendShell(Rc<RefCell<VecDeque<Call>>>);
+
+impl Shell for PretendShell {
+    fn set_hotkeys(&mut self, _: &Hotkeys) -> Vec<Deed> {
+        Vec::new()
+    }
+
+    fn set_words(&mut self, _: TrayWords) -> PortResult<()> {
+        Ok(())
+    }
+
+    fn set_recording(&mut self, _: bool) {}
+
+    fn next_call(&mut self) -> Option<Call> {
+        self.0.borrow_mut().pop_front()
+    }
+}
+
+struct Stage {
+    studio: Entity<Studio>,
+    asked: Arc<Asked>,
+    calls: PretendShell,
+    events: Rc<RefCell<Vec<StudioEvent>>>,
+}
+
+/// A studio in a folder of its own, without a countdown.
+fn stage(name: &str, cx: &mut TestAppContext) -> Stage {
+    let folder = std::env::temp_dir().join(format!("arrodes-studio-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let asked = Arc::new(Asked::default());
+    let pretend = Arc::new(Pretend(asked.clone()));
+    let ready = Support::Ready;
+    let system = System {
+        capabilities: Capabilities {
+            window_capture: ready,
+            system_audio: ready,
+            global_hotkeys: ready,
+            input_overlay: ready,
+        },
+        screen: pretend.clone(),
+        clipboard: pretend.clone(),
+        letters: pretend.clone(),
+        recorder: pretend.clone(),
+        films: pretend.clone(),
+        watcher: pretend.clone(),
+        files: pretend,
+    };
+    let places =
+        Places { settings: folder.join("settings.toml"), proposed: folder.join("made"), machine: "Test".into() };
+    let calls = PretendShell::default();
+    let shell = Box::new(calls.clone());
+    let studio = cx.new(|cx| Studio::new(system, shell, places, cx));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let heard = events.clone();
+    cx.update(|cx| {
+        cx.subscribe(&studio, move |_, event: &StudioEvent, _| heard.borrow_mut().push(event.clone())).detach();
+        studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.countdown = 0, cx));
+    });
+    cx.run_until_parked();
+    Stage { studio, asked, calls, events }
+}
+
+#[gpui_kit::test]
+fn a_picked_area_is_copied_and_saved(cx: &mut TestAppContext) {
+    let stage = stage("picture", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.begin(Purpose::Picture, cx);
+        // from the left monitor over to the main one
+        studio.picked(Area { left: -20, top: 10, width: 50, height: 30 }, cx);
+    });
+    cx.run_until_parked();
+    let asked = stage.asked.all();
+    assert!(asked.contains(&"copy 50x30".to_owned()) && asked.contains(&"save".to_owned()), "{asked:?}");
+    assert!(stage.events.borrow().iter().any(|e| matches!(e, StudioEvent::Captured(_))));
+}
+
+#[gpui_kit::test]
+fn a_click_takes_the_window_cut_to_its_monitor(cx: &mut TestAppContext) {
+    let stage = stage("window", cx);
+    stage.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
+    let events = stage.events.borrow();
+    let picking = events.iter().find_map(|e| match e {
+        StudioEvent::PickingStarted(picking) => Some(picking),
+        _ => None,
+    });
+    let picking = picking.unwrap();
+    assert_eq!(picking.frame_at((160, 60)), Some(Area { left: 150, top: 50, width: 50, height: 50 }));
+    assert_eq!(picking.frame_at((-50, 5)), Some(LEFT));
+    assert_eq!(picking.frame_at((900, 900)), None);
+}
+
+#[gpui_kit::test]
+fn a_video_over_two_monitors_keeps_the_larger_part(cx: &mut TestAppContext) {
+    let stage = stage("video", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.begin(Purpose::Video, cx);
+        studio.picked(Area { left: -20, top: 0, width: 100, height: 50 }, cx);
+        studio.start_recording(cx);
+    });
+    cx.run_until_parked();
+    assert!(stage.asked.all().contains(&"record 80x50".to_owned()), "{:?}", stage.asked.all());
+}
+
+#[gpui_kit::test]
+fn a_recording_is_paused_switched_and_finished(cx: &mut TestAppContext) {
+    let stage = stage("life", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.begin(Purpose::Video, cx);
+        studio.picked(MAIN, cx);
+        studio.start_recording(cx);
+    });
+    cx.run_until_parked();
+    stage.studio.update(cx, |studio, cx| {
+        studio.toggle_pause(cx);
+        studio.perform(Deed::HideKeys, cx);
+        studio.perform(Deed::Video, cx);
+    });
+    cx.run_until_parked();
+    let asked = stage.asked.all();
+    let order: Vec<&str> = asked.iter().map(String::as_str).filter(|a| !a.starts_with("record")).collect();
+    assert_eq!(order, ["pause false", "pause true", "keys false", "finish", "copy file"]);
+    assert!(stage.studio.read_with(cx, |studio, _| studio.session().is_idle() && studio.plan().is_none()));
+}
+
+#[gpui_kit::test]
+fn a_recording_stopped_while_it_opens_is_still_closed(cx: &mut TestAppContext) {
+    let stage = stage("early", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.begin(Purpose::Video, cx);
+        studio.picked(MAIN, cx);
+        studio.start_recording(cx);
+        studio.stop_recording(cx);
+    });
+    cx.run_until_parked();
+    assert!(stage.asked.all().contains(&"finish".to_owned()), "{:?}", stage.asked.all());
+}
+
+#[gpui_kit::test]
+fn hotkeys_and_the_tray_reach_the_studio(cx: &mut TestAppContext) {
+    let stage = stage("calls", cx);
+    stage.calls.0.borrow_mut().extend([Call::Deed(Deed::Picture), Call::Open]);
+    cx.executor().advance_clock(POLL);
+    cx.run_until_parked();
+    let events = stage.events.borrow();
+    assert!(events.iter().any(|e| matches!(e, StudioEvent::PickingStarted(_))));
+    assert!(events.iter().any(|e| matches!(e, StudioEvent::OpenRequested)));
+}
