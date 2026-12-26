@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{Look, Toast};
@@ -14,11 +15,11 @@ use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed};
 use gpui_kit::{
     size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, PathPromptOptions, Pixels, Render,
-    Size, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
+    RenderImage, Size, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
 
 use super::bar::{RecordBar, RecordFrame};
-use super::card::{CardEvent, NoticeCard, PictureCard, ReplayCard, Told};
+use super::card::{CardEvent, CardPictures, NoticeCard, PictureCard, ReplayCard, Told};
 use super::done::{DoneEvent, DoneScreen};
 use super::edit::{EditEvent, EditScreen};
 use super::fly::{FlyScreen, Landed};
@@ -28,7 +29,7 @@ use super::merge::{MergeEvent, MergeScreen};
 use super::pick::{self, PickScreen};
 use super::preferences::PreferencesScreen;
 use super::steps::StepsScreen;
-use super::support::{floating, overlay, to_image};
+use super::support::{floating, overlay};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
 use crate::studio::{Answer, Next, Notice, Picking, PickingEnd, Purpose, Studio, StudioEvent};
@@ -542,6 +543,8 @@ impl Desk {
         self.close(Slot::Edit, cx);
         let monitor = self.monitor_of(&document, cx).or_else(|| self.monitor_here(cx));
         let Some((monitor, options)) = self.on_monitor(monitor, overlay, cx) else { return };
+        // only what was just taken lies over the desktop; an old picture is looked at in a window like any other
+        let options = if document.is_taken() { options } else { Self::page(cx) };
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Edit, options, cx, move |window, cx| {
             let screen = cx.new(|cx| EditScreen::new(studio, document, file, &monitor, window, cx));
@@ -588,9 +591,30 @@ impl Desk {
         most_of(place, &self.studio.read(cx).system().screen.monitors())
     }
 
+    /// Everything heavy is done before anything moves, and away from the interface: else the first pictures of the movement are
+    /// missing, and it jumps.
     fn open_card(&mut self, document: Document, file: PathBuf, cx: &mut Context<'_, Self>) {
         self.close(Slot::Card, cx);
-        let flies = self.open_fly(&document, cx);
+        let letters = self.studio.read(cx).system().letters.clone();
+        let making = cx.background_executor().spawn(async move {
+            let pictures = CardPictures::of(&document, &*letters);
+            (document, pictures)
+        });
+        cx.spawn(async move |desk, cx| {
+            let (document, pictures) = making.await;
+            let _ = desk.update(cx, |desk, cx| desk.show_card(document, pictures, file, cx));
+        })
+        .detach();
+    }
+
+    fn show_card(&mut self, document: Document, pictures: CardPictures, file: PathBuf, cx: &mut Context<'_, Self>) {
+        // the person may have gone on already
+        if self.studio.read(cx).is_picking() {
+            self.let_go(cx);
+            return;
+        }
+        self.close(Slot::Card, cx);
+        let flies = self.open_fly(&document, pictures.whole.clone(), cx);
         let monitor = self.monitor_of(&document, cx).or_else(|| self.monitor_here(cx));
         let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else {
             self.let_go(cx);
@@ -598,7 +622,7 @@ impl Desk {
         };
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Card, options, cx, move |window, cx| {
-            let screen = cx.new(|cx| PictureCard::new(studio, document, file, flies, monitor, window, cx));
+            let screen = cx.new(|cx| PictureCard::new(studio, document, pictures, file, flies, monitor, window, cx));
             let _ = desk.update(cx, |desk, _| desk.card = Some(screen.downgrade()));
             cx.subscribe(&screen, move |_, event: &CardEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.follow_card(Slot::Card, event, cx));
@@ -610,7 +634,7 @@ impl Desk {
 
     /// Puts the picture where it was taken, to fly from there to its card. Whether it does: a picture from a file was taken
     /// nowhere, and some people want nothing to move.
-    fn open_fly(&mut self, document: &Document, cx: &mut Context<'_, Self>) -> bool {
+    fn open_fly(&mut self, document: &Document, picture: Arc<RenderImage>, cx: &mut Context<'_, Self>) -> bool {
         self.close(Slot::Fly, cx);
         self.fly = None;
         let (shot, frame) = (document.shot().area, document.frame());
@@ -619,7 +643,6 @@ impl Desk {
         let Some(monitor) = self.monitor_of(document, cx).filter(|_| taken) else { return false };
         let Some(options) = overlay(&monitor, cx) else { return false };
         let system = self.studio.read(cx).system().clone();
-        let picture = to_image(&document.render(&*system.letters));
         let fly = cx.new(|cx| FlyScreen::new(picture, from, &monitor, cx));
         cx.subscribe(&fly, |desk: &mut Self, _, _: &Landed, cx| desk.land(cx)).detach();
         self.fly = Some(fly.clone());

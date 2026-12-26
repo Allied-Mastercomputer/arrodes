@@ -9,7 +9,7 @@ use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, Segmented, Tone}
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::markup::Document;
-use arrodes_core::port::{Monitor, POLL};
+use arrodes_core::port::{Letters, Monitor, POLL};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, Img, InteractiveElement, IntoElement,
@@ -94,6 +94,24 @@ fn small(label: &'static str, id: &'static str, icon: Icon) -> Button {
     Button::new(id, label).icon(icon).tone(Tone::Secondary).size(ButtonSize::Small)
 }
 
+/// A picture in the sizes a card needs. Making them takes a while.
+pub struct CardPictures {
+    /// As it was taken, for its way to the card.
+    pub whole: Arc<RenderImage>,
+    shown: Arc<RenderImage>,
+    /// Beside the pointer when it is dragged out.
+    small: Arc<Bitmap>,
+}
+
+impl CardPictures {
+    pub fn of(document: &Document, letters: &dyn Letters) -> Self {
+        let whole = document.render(letters);
+        let shown = whole.fitted(WIDTH, HEIGHT);
+        let small = Arc::new(shown.fitted(DRAGGED.0, DRAGGED.1));
+        Self { whole: to_image(&whole), shown: to_image(&shown), small }
+    }
+}
+
 /// The card after a picture.
 pub struct PictureCard {
     studio: Entity<Studio>,
@@ -114,9 +132,11 @@ pub struct PictureCard {
 impl EventEmitter<CardEvent> for PictureCard {}
 
 impl PictureCard {
+    #[allow(clippy::too_many_arguments, reason = "each is a thing of its own, and there is one caller")]
     pub fn new(
         studio: Entity<Studio>,
         document: Document,
+        pictures: CardPictures,
         file: PathBuf,
         arriving: bool,
         monitor: Monitor,
@@ -125,9 +145,7 @@ impl PictureCard {
     ) -> Self {
         let system = studio.read(cx).system().clone();
         keep_out(window, &system);
-        let picture = document.render(&*system.letters).fitted(WIDTH, HEIGHT);
-        let small = Arc::new(picture.fitted(DRAGGED.0, DRAGGED.1));
-        let picture = to_image(&picture);
+        let CardPictures { shown: picture, small, .. } = pictures;
         let floating = Floating::in_corner(&system, monitor, cx);
         follow_stack(cx);
         let mut card =

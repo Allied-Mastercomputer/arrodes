@@ -1923,25 +1923,29 @@ fn an_opened_video_does_not_claim_to_be_copied(cx: &mut TestAppContext) {
     user.sees(&["Home"]);
 }
 
-/// The last moments brought the app down. The next start does not begin the same again behind the person's back.
+/// It runs all the time and is felt on a slow machine, so it only runs when it was asked for since the start.
 #[gpui_kit::test]
-fn keeping_does_not_start_again_after_a_crash(cx: &mut TestAppContext) {
-    let places = crate::studio::tests::places("uc-crash-keep");
-    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
-    arrodes_core::settings::Settings { replay: true, ..Default::default() }.save(&places.settings).unwrap();
-    let mark = places.settings.with_file_name("keeping");
-    std::fs::write(&mark, "").unwrap();
-    let mut user = User::starts_in(places, cx, nothing_wrong);
-    user.sees(&["Home", "Notice"]);
+fn keeping_never_starts_by_itself(cx: &mut TestAppContext) {
+    let name = "uc-keep-restart";
+    {
+        let mut user = User::starts(name, cx, nothing_wrong);
+        user.presses(Slot::Home, "Keep the last moments");
+        user.presses(Slot::Replay, "15 s");
+        user.presses(Slot::Replay, "Turn on");
+        user.got(&["keep 15 s"]);
+        user.desk.update(user.cx, |desk, cx| {
+            desk.close(Slot::Home, cx);
+            desk.close(Slot::Replay, cx);
+        });
+        user.settle();
+    }
+    let mut user = User::starts_in(places_left(name), cx, nothing_wrong);
     user.got_nothing_like("keep");
-    assert!(!settings(&mut user).replay && !mark.exists());
-    // it can be turned on again, and is trusted once it has gone well
+    user.sees(&["Home"]);
+    // how long is remembered, only not that it runs
     user.presses(Slot::Home, "Keep the last moments");
     user.presses(Slot::Replay, "Turn on");
-    user.got(&["keep 30 s"]);
-    assert!(mark.exists());
-    user.waits(61);
-    assert!(!mark.exists() && settings(&mut user).replay);
+    user.got(&["keep 15 s"]);
 }
 
 #[gpui_kit::test]
@@ -1994,6 +1998,25 @@ fn the_last_region_on_an_unplugged_monitor(cx: &mut TestAppContext) {
     assert!(user.windows().iter().any(|name| name.starts_with("Pick")), "{:?}", user.windows());
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.sees(&["Edit", "Home"]);
+}
+
+/// An old picture is no new capture: it opens in a window with a title, that is closed like every other.
+#[gpui_kit::test]
+fn an_old_picture_opens_in_a_window(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-old-picture", cx, nothing_wrong);
+    user.presses(Slot::Home, "Capture");
+    user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
+    assert!(!user.can_press(Slot::Edit, "window-close"), "a new one lies right where it was taken");
+    user.presses(Slot::Edit, "Done");
+    user.presses(Slot::Card, "Close the card");
+    user.calls(Call::Open);
+    let name = newest(&mut user);
+    user.presses(Slot::Home, &name);
+    user.sees(&["Edit", "Home"]);
+    user.presses(Slot::Edit, "Arrow");
+    user.presses(Slot::Edit, "Select");
+    user.presses(Slot::Edit, "window-close");
+    user.sees(&["Home"]);
 }
 
 // ---- nothing in the app is without a use case ----

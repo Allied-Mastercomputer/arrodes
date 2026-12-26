@@ -18,8 +18,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CLSID_DragDropHelper, IDragSourceHelper, ILCreateFromPathW, ILFree,
-    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteW,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHDRAGIMAGE, SHFILEOPSTRUCTW,
+    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteExW,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHDRAGIMAGE,
+    SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, SendMessageW, ASFW_ANY, SW_SHOWNORMAL, WM_LBUTTONUP,
@@ -142,12 +143,21 @@ impl Files for Explorer {
         let target = if path.is_dir() { HSTRING::from(path.join("").as_path()) } else { HSTRING::from(path) };
         let open = |how: PCWSTR| {
             // SAFETY: every text is alive for the call.
-            let answer = unsafe {
+            let code = unsafe {
                 // the program that opens may come to the front; without this it can stay behind the other windows
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
-                ShellExecuteW(None, how, &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+                let mut wish = SHELLEXECUTEINFOW {
+                    cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).unwrap_or_default(),
+                    // this thread ends right after, so everything has to be done by then; what goes wrong is told by the app
+                    fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+                    lpVerb: how,
+                    lpFile: PCWSTR(target.as_ptr()),
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                let _ = ShellExecuteExW(&raw mut wish);
+                wish.hInstApp.0 as usize
             };
-            let code = answer.0 as usize;
             arrodes_core::log::note(format_args!("the system answers {code}"));
             code
         };

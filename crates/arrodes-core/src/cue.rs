@@ -29,7 +29,7 @@ impl Cue {
     pub fn wav(self) -> Vec<u8> {
         let samples = match self {
             // the curtain opens and closes
-            Self::Shutter => [noise(0.028, 1), silence(0.045), noise(0.045, 7)].concat(),
+            Self::Shutter => [click(0.03, 1), silence(0.05), click(0.045, 7)].concat(),
             Self::Tick => tone(1000.0, 0.05),
             Self::Start => [tone(660.0, 0.09), tone(990.0, 0.14)].concat(),
             Self::Stop => [tone(990.0, 0.09), tone(660.0, 0.14)].concat(),
@@ -84,16 +84,23 @@ fn tone(pitch: f32, seconds: f32) -> Vec<f32> {
         .collect()
 }
 
-/// A click of something mechanical: noise that dies away at once. The seed makes one unlike the other.
-fn noise(seconds: f32, seed: u32) -> Vec<f32> {
-    let mut state = seed.wrapping_mul(2_654_435_761) | 1;
+/// A click of something small and solid. Bare noise sounds like breaking glass, so its high part is taken away and a low knock
+/// is put under it. The seed makes one unlike the other.
+fn click(seconds: f32, seed: u32) -> Vec<f32> {
+    /// How much of the high part is left, from 0 to 1.
+    const DULL: f32 = 0.16;
+    /// The pitch of the knock.
+    const KNOCK: f32 = 190.0;
+    let (mut state, mut smooth) = (seed.wrapping_mul(2_654_435_761) | 1, 0.0_f32);
     moments(seconds)
-        .map(|(_, through)| {
+        .map(|(time, through)| {
             state ^= state << 13;
             state ^= state >> 17;
             state ^= state << 5;
             let value = f32::from(i16::from_le_bytes([state.to_le_bytes()[1], state.to_le_bytes()[2]])) / 32_768.0;
-            value * (1.0 - through).powi(4)
+            smooth += (value - smooth) * DULL;
+            let rise = (time * 1500.0).min(1.0);
+            (smooth * 1.4 + (time * KNOCK * TAU).sin() * 0.5) * rise * (1.0 - through).powi(3)
         })
         .collect()
 }

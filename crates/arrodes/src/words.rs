@@ -148,7 +148,6 @@ words! {
     gap_none: "Không", "None";
     gap_medium: "Vừa", "Medium";
     gap_wide: "Rộng", "Wide";
-    replay_put_off: "Arrodes dừng đột ngột khi đang giữ những giây vừa rồi, nên đã tắt phần này. Bạn có thể bật lại", "Arrodes ended while it kept the last moments, so this is off now. You can turn it on again";
     show_more: "Hiện thêm", "Show more";
     long_gif: "GIF dài sẽ mất nhiều thời gian và rất nặng. Nên cắt ngắn trước", "A long GIF takes long to make and gets very large. Trim it first";
     drag_to_order: "Kéo ảnh để đổi thứ tự", "Drag a picture to change the order";

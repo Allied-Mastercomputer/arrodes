@@ -4,6 +4,7 @@
 
 mod clip;
 mod encoder;
+mod fall;
 mod files;
 mod films;
 mod input;
@@ -19,6 +20,7 @@ mod webcam;
 
 mod window;
 
+pub use fall::stand_firm;
 pub use shell::{FirstCopy, WindowsShell};
 
 use std::path::PathBuf;

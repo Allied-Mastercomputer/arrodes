@@ -482,6 +482,7 @@ impl Capture {
             skipped: Duration::ZERO,
             beat: Instant::now(),
         }));
+        arrodes_core::log::note(format_args!("begin {} x {}, {fps} fps, {extras:?}", area.width, area.height));
         let settings = Settings::new(
             windows_capture::monitor::Monitor::from_raw_hmonitor(monitor.id as *mut _),
             CursorCaptureSettings::WithCursor,

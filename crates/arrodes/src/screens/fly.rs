@@ -34,6 +34,11 @@ fn time(of: Transition) -> Duration {
     Duration::from_secs(1) * of.duration_ms / 1000
 }
 
+/// The way across a monitor is long, so it gets the time of two movements: in one the eye would only see jumps.
+fn flight() -> Duration {
+    time(MOTION.slide) + time(MOTION.expand)
+}
+
 impl FlyScreen {
     /// Puts its window over the monitor.
     pub fn show(&self, monitor: &Monitor, system: &System, window: &Window, cx: &App) {
@@ -57,7 +62,7 @@ impl FlyScreen {
         }
         self.to = Some(self.view.bounds(to));
         cx.spawn(async move |fly, cx| {
-            cx.background_executor().timer(time(MOTION.slide)).await;
+            cx.background_executor().timer(flight()).await;
             let _ = fly.update(cx, |_, cx| cx.emit(Landed));
         })
         .detach();
@@ -76,7 +81,7 @@ impl Render for FlyScreen {
         let shown = match self.to {
             None => place(from).child(picture).into_any_element(),
             Some(to) => {
-                let way = Animation::new(time(MOTION.slide)).with_easing(|part| along(MOTION.slide.curve, part));
+                let way = Animation::new(flight()).with_easing(|part| along(MOTION.slide.curve, part));
                 place(from)
                     .child(picture)
                     .rounded(corner)

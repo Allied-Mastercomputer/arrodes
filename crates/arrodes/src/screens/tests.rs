@@ -158,7 +158,9 @@ fn draw_all(album: &mut Album) {
     });
     let s = studio.clone();
     album.take("04-card", page_size, |window, cx| {
-        cx.new(|cx| card::PictureCard::new(s, document(), "a.png".into(), false, MONITOR, window, cx))
+        let letters = s.read(cx).system().letters.clone();
+        let pictures = card::CardPictures::of(&document(), &*letters);
+        cx.new(|cx| card::PictureCard::new(s, document(), pictures, "a.png".into(), false, MONITOR, window, cx))
     });
     let s = studio.clone();
     album.take("06-done", page_size, |_, cx| {

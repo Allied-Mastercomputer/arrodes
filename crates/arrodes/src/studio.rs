@@ -26,6 +26,7 @@ use crate::words::Words;
 const RECORD_BPS: u32 = 8_000_000;
 /// The replay runs all day, so it asks less of the machine.
 const REPLAY_BPS: u32 = 4_000_000;
+const REPLAY_FPS: u32 = 15;
 
 /// So much of a window title goes into a file name: Windows allows only short paths in many programs.
 const LONGEST_TITLE: usize = 60;
@@ -51,8 +52,6 @@ pub enum Target {
 
 /// How long files can be taken back; a little longer than the answer with its button stays.
 const TAKE_BACK: Duration = Duration::from_secs(12);
-/// After this long, keeping the last moments has shown that it works on this machine.
-const TRUSTED: Duration = Duration::from_secs(60);
 
 /// How picking an area came to its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,13 +162,6 @@ pub struct Places {
     pub machine: String,
 }
 
-impl Places {
-    /// A file that is there while the last moments have only just begun to be kept.
-    fn keeping(&self) -> PathBuf {
-        self.settings.with_file_name("keeping")
-    }
-}
-
 /// A recording from its plan to its file.
 #[derive(Default)]
 struct Recording {
@@ -231,13 +223,8 @@ impl Studio {
                 (Settings::default(), Some(error.to_string()))
             }
         };
-        let (mut settings, keeping) = (settings, places.keeping());
-        let put_off = settings.replay && keeping.exists();
-        if put_off {
-            // it would bring the app down again, and again at the next start
-            settings.replay = false;
-            let _ = settings.save(&places.settings);
-        }
+        // it asks a lot of the machine, so it never begins behind the back of the person
+        let settings = Settings { replay: false, ..settings };
         let poll = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(POLL).await;
             if this.update(cx, Self::poll).is_err() {
@@ -273,11 +260,6 @@ impl Studio {
         let words = studio.shell.set_words(studio.words().tray());
         // nobody listens yet
         studio.early = problem.into_iter().chain(words.err().map(|error| error.to_string())).collect();
-        if put_off {
-            let said = studio.words().replay_put_off().to_owned();
-            studio.early.push(said);
-        }
-        studio.follow_replay_setting(cx);
         studio.throw_away_outdated(cx);
         studio
     }
@@ -889,22 +871,14 @@ impl Studio {
         if let Some(old) = self.replay.take() {
             cx.background_executor().spawn(async move { drop(old) }).detach();
         }
-        let keeping = self.places.keeping();
-        let _ = std::fs::remove_file(&keeping);
         if !self.settings.replay {
             return;
         }
-        // it stands there until keeping has gone well for a while; after a crash the next start finds it
-        let _ = std::fs::write(&keeping, "");
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(TRUSTED).await;
-            let _ = std::fs::remove_file(&keeping);
-        })
-        .detach();
         let monitors = self.system.screen.monitors();
         let Some(monitor) = monitors.iter().find(|m| m.primary).or(monitors.first()).copied() else { return };
         let (recorder, keep) = (self.system.recorder.clone(), self.settings.replay_length());
         let plan = self.plan_for(monitor, monitor.area, REPLAY_BPS);
+        let plan = RecordPlan { fps: plan.fps.min(REPLAY_FPS), ..plan };
         Self::work(
             cx,
             move || recorder.keep(plan, keep),
@@ -1193,7 +1167,6 @@ impl Studio {
 
     /// The app ends: what waits to go to the bin goes now.
     pub fn finish_leaving(&mut self) {
-        let _ = std::fs::remove_file(self.places.keeping());
         let files = self.system.files.clone();
         let paths: Vec<PathBuf> = self.leaving.drain(..).flat_map(|(paths, _)| paths).collect();
         // on a thread of its own: the system talks to the windows of the thread that asks, and those are busy now

@@ -5,6 +5,11 @@ name: windows
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release when everything went well
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -30,7 +35,7 @@ jobs:
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "arrodes") | .version')
           test -n "$version"
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
+          if ${{ inputs.publish }} && gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
             echo "::error::v$version is released already; raise the version in Cargo.toml"
             exit 1
           fi
@@ -40,7 +45,17 @@ jobs:
           # a later step that fails does not cost the next run its build
           cache-on-failure: true
       - run: cargo build --locked --release -p arrodes
+      # the tests only pretend to be Windows; here it records, types and opens files for real, and a crash stops the release
+      - run: cargo build --locked --release -p arrodes-windows --example check
+      - name: Try it on this Windows
+        timeout-minutes: 15
+        run: target/release/examples/check.exe target/release/arrodes.exe
+      - name: What Windows says about a crash
+        if: failure()
+        shell: pwsh
+        run: Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2} -MaxEvents 10 -ErrorAction SilentlyContinue | Format-List TimeCreated, ProviderName, Message
       - name: Publish the release
+        if: inputs.publish
         run: gh release create "$VERSION" target/release/arrodes.exe --target "$GITHUB_SHA" --title "Arrodes $VERSION" --generate-notes
       # only a help for builds from Linux: the release never waits for it
       - uses: actions/upload-artifact@v7

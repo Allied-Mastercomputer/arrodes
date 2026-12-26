@@ -1,5 +1,7 @@
 //! Turns a line of text into a shape, with the letters of the interface.
 
+use std::sync::Once;
+
 use arrodes_core::port::{Lettering, Letters};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, RECT};
@@ -18,12 +20,23 @@ impl Letters for GdiLetters {
     }
 }
 
+/// Says once that letters are drawn, and once that it went well: a fault between the two is a fault of this file.
+static BEGUN: Once = Once::new();
+static DRAWN: Once = Once::new();
+
 fn draw(text: &str, size: i32) -> Option<Lettering> {
+    if text.trim().is_empty() || size <= 0 {
+        return None;
+    }
+    BEGUN.call_once(|| arrodes_core::log::note("letters are drawn for the first time"));
     let mut letters: Vec<u16> = text.encode_utf16().collect();
     // SAFETY: every handle is released before the block ends; the pixels are read after GdiFlush and before the bitmap that
     // owns them is deleted, and it holds width × height × 4 bytes.
     unsafe {
         let canvas = CreateCompatibleDC(None);
+        if canvas.is_invalid() {
+            return None;
+        }
         let font = CreateFontW(
             -size,
             0,
@@ -76,6 +89,7 @@ fn draw(text: &str, size: i32) -> Option<Lettering> {
         SelectObject(canvas, old_font);
         let _ = DeleteObject(font.into());
         let _ = DeleteDC(canvas);
+        DRAWN.call_once(|| arrodes_core::log::note("letters were drawn"));
         label
     }
 }

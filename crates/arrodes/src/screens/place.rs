@@ -35,6 +35,11 @@ impl View {
         Self { origin, zoom }
     }
 
+    /// The same picture, further down in the window.
+    pub fn lowered(self, by: Pixels) -> Self {
+        Self { origin: (self.origin.0, self.origin.1 - f32::from(by) / self.zoom), ..self }
+    }
+
     pub fn to_picture(self, place: Point<Pixels>) -> Place {
         (f32::from(place.x) / self.zoom + self.origin.0, f32::from(place.y) / self.zoom + self.origin.1)
     }
@@ -72,8 +77,10 @@ pub fn round(place: Place) -> (i32, i32) {
 /// A part of a window that shows `monitor`, in pixels of the desktop.
 pub fn on_desktop(monitor: &Monitor, bounds: Bounds<Pixels>) -> Area {
     let pixels = |length: Pixels| whole(f32::from(length) * monitor.scale);
+    // a size is never made smaller, else the last line of pixels is cut off; a hair above a whole number is only a rounding
+    let room = |length: Pixels| whole((f32::from(length) * monitor.scale - 0.01).ceil());
     let (left, top) = (monitor.area.left + pixels(bounds.origin.x), monitor.area.top + pixels(bounds.origin.y));
-    Area::between((left, top), (left + pixels(bounds.size.width), top + pixels(bounds.size.height)))
+    Area::between((left, top), (left + room(bounds.size.width), top + room(bounds.size.height)))
 }
 
 /// A size of the interface in pixels of `monitor`.
@@ -100,6 +107,8 @@ mod tests {
     fn a_part_of_the_window_is_found_on_the_desktop() {
         let bounds = Bounds { origin: point(px(10.0), px(20.0)), size: size(px(100.0), px(50.0)) };
         assert_eq!(on_desktop(&LAPTOP, bounds), Area { left: -2865, top: 130, width: 150, height: 75 });
+        let odd = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(100.2), px(55.4)) };
+        assert_eq!((on_desktop(&LAPTOP, odd).width, on_desktop(&LAPTOP, odd).height), (151, 84), "nothing is cut off");
     }
 
     #[test]

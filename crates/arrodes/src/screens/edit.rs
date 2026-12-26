@@ -14,14 +14,14 @@ use arrodes_core::markup::{Document, Ink, Weight};
 use arrodes_core::port::Monitor;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    div, img, prelude::FluentBuilder, App, AppContext, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, RenderImage, Styled, Subscription, Window,
+    div, img, prelude::FluentBuilder, size, App, AppContext, Bounds, Context, CursorStyle, Entity, EventEmitter,
+    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Styled, Subscription, Window,
 };
 
 use super::marks::{self, Hidden};
 use super::place::View;
-use super::support::{act, change, everywhere, grip_cursor, keep_out, to_image};
+use super::support::{act, change, everywhere, grip_cursor, keep_out, title_bar, to_image};
 use crate::studio::Studio;
 
 /// What the person wants after the marks.
@@ -54,6 +54,8 @@ pub struct EditScreen {
     warned: bool,
     /// Whether the picture lies where it was taken, so another part of the desktop can be picked.
     in_place: bool,
+    /// Whether it stands in a window with a title, as an old picture does, and not over the monitor.
+    windowed: bool,
     /// The file that holds exactly what is shown.
     file: Option<PathBuf>,
     /// What of the frame the pointer is over.
@@ -84,6 +86,7 @@ impl EditScreen {
         let frame = document.frame();
         let place = Area { left: shot.area.left + frame.left, top: shot.area.top + frame.top, ..frame };
         let in_place = place.within(monitor.area).is_some() && frame != shot.picture.bounds();
+        let windowed = !document.is_taken();
         let view = if in_place {
             View::of_monitor(monitor, (shot.area.left, shot.area.top))
         } else {
@@ -105,11 +108,22 @@ impl EditScreen {
             writing: None,
             warned: false,
             in_place,
+            windowed,
             file,
             near: None,
             tools_away: Point::default(),
             tools_held: None,
             focus,
+        }
+    }
+
+    /// In a window the picture stays in the middle of the room under the title, also when the window gets another size.
+    fn follow_window(&mut self, window: &Window, cx: &App) {
+        if self.windowed {
+            let (title, room) = (Look::of(cx).part.shell_header, window.viewport_size());
+            let room = Bounds { origin: Point::default(), size: size(room.width, room.height - title) };
+            let view = View::centered(self.editor.document().shot().picture.bounds(), room, window.scale_factor());
+            self.view = view.lowered(title);
         }
     }
 
@@ -368,6 +382,7 @@ impl EditScreen {
 
 impl Render for EditScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.follow_window(window, cx);
         let look = Look::of(cx);
         let words = self.studio.read(cx).words();
         let area = self.editor.frame();
@@ -399,13 +414,23 @@ impl Render for EditScreen {
             (None, Tool::Text) => CursorStyle::IBeam,
             (None, _) => CursorStyle::Crosshair,
         };
+        // around a whole picture there is nothing to be shaded but the window
+        let whole = self.windowed && area == self.editor.document().shot().picture.bounds();
+        let around = SelectionFrame::new(frame).handles(true);
+        let title = self.windowed.then(|| {
+            let name =
+                self.file.as_ref().and_then(|file| file.file_stem()).map(|name| name.to_string_lossy().into_owned());
+            let close = act(cx, |screen: &mut Self, _, cx| screen.cancel(cx));
+            let bar = title_bar(name.unwrap_or_else(|| words.annotate().to_owned()), close, cx);
+            div().absolute().top_0().left_0().w_full().occlude().child(bar)
+        });
         div()
             .id("edit")
             .track_focus(&self.focus)
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(look.color.surface_sunken)
+            .bg(if self.windowed { look.color.surface_ground } else { look.color.surface_sunken })
             .cursor(cursor)
             .on_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| screen.key(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
@@ -421,7 +446,7 @@ impl Render for EditScreen {
             .children(pointer.map(|(area, image)| place(self.view.bounds(*area), image)))
             .children(self.hidden.draw(self.view))
             .child(marks::draw(marks, self.view, cx))
-            .child(SelectionFrame::new(frame).handles(true).shade())
+            .child(if whole { around } else { around.shade() })
             .children(chosen.map(SelectionFrame::new))
             .child(
                 div()
@@ -444,5 +469,6 @@ impl Render for EditScreen {
                     .child(div().relative().left(self.tools_away.x).top(self.tools_away.y).child(self.tools(cx)))
                     .child(ScreenNote::new(if self.warned { words.drop_marks() } else { words.done_hint() })),
             )
+            .children(title)
     }
 }

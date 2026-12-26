@@ -2,7 +2,8 @@
 //! the listener given; nothing is written down here.
 
 use std::cell::RefCell;
-use std::sync::mpsc;
+use std::panic::AssertUnwindSafe;
+use std::sync::{mpsc, Once};
 use std::thread::JoinHandle;
 
 use arrodes_core::port::{PortError, PortResult};
@@ -12,7 +13,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyNameTextW, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
-    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_PACKET, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
@@ -95,11 +96,17 @@ fn run_hooks(ready: &mpsc::Sender<windows::core::Result<u32>>) {
 
 /// Tells the listener of the hooks of this thread.
 fn tell(heard: Heard) {
-    LISTENER.with_borrow(|listener| {
-        if let Some(listener) = listener {
-            listener(heard);
-        }
-    });
+    // a panic must not go through Windows, which called this: it would end the app
+    let told = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        LISTENER.with_borrow(|listener| {
+            if let Some(listener) = listener {
+                listener(heard);
+            }
+        });
+    }));
+    if told.is_err() {
+        arrodes_core::log::note("a key or a click was lost");
+    }
 }
 
 fn is_down(key: VIRTUAL_KEY) -> bool {
@@ -118,7 +125,13 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESU
             let held = [(VK_CONTROL, "Ctrl"), (VK_LWIN, "Win"), (VK_MENU, "Alt"), (VK_SHIFT, "Shift")];
             let mut parts: Vec<String> =
                 held.into_iter().filter(|(k, _)| is_down(*k)).map(|(_, name)| name.to_owned()).collect();
-            parts.push(name_of(&key));
+            let name = name_of(&key);
+            HEARD.call_once(|| arrodes_core::log::note("the first key was heard"));
+            if name.is_empty() {
+                // SAFETY: every hook passes the event on.
+                return unsafe { CallNextHookEx(None, code, what, data) };
+            }
+            parts.push(name);
             tell(Heard::Keys { text: parts.join(" + "), command });
         }
     }
@@ -126,7 +139,14 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESU
     unsafe { CallNextHookEx(None, code, what, data) }
 }
 
+/// Says once that keys arrive, never which.
+static HEARD: Once = Once::new();
+
 fn name_of(key: &KBDLLHOOKSTRUCT) -> String {
+    if key.vkCode == u32::from(VK_PACKET.0) {
+        // programs for writing Vietnamese and other languages send letters instead of keys
+        return u16::try_from(key.scanCode).ok().map(|letter| String::from_utf16_lossy(&[letter])).unwrap_or_default();
+    }
     let extended = u32::from(key.flags.contains(LLKHF_EXTENDED));
     let place = (key.scanCode << 16) | (extended << 24);
     let mut name = [0_u16; 32];
