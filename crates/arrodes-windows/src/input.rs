@@ -7,18 +7,19 @@ use std::sync::{mpsc, Once};
 use std::thread::JoinHandle;
 
 use arrodes_core::port::{PortError, PortResult};
+use arrodes_core::typed::Press;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyNameTextW, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
-    VK_PACKET, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyNameTextW, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_MENU, VK_PACKET, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    LLKHF_EXTENDED, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
 };
 
 /// Something the person did.
@@ -26,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub enum Heard {
     /// The keys, such as `Ctrl + S`, and whether Ctrl, Alt or Win was held.
     Keys {
-        text: String,
+        press: Press,
         command: bool,
     },
     Down((i32, i32)),
@@ -123,16 +124,27 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESU
         if !modifiers.iter().any(|m| u32::from(m.0) == key.vkCode) {
             let command = [VK_CONTROL, VK_LWIN, VK_MENU].into_iter().any(is_down);
             let held = [(VK_CONTROL, "Ctrl"), (VK_LWIN, "Win"), (VK_MENU, "Alt"), (VK_SHIFT, "Shift")];
-            let mut parts: Vec<String> =
-                held.into_iter().filter(|(k, _)| is_down(*k)).map(|(_, name)| name.to_owned()).collect();
-            let name = name_of(&key);
+            let shift = is_down(VK_SHIFT);
             HEARD.call_once(|| arrodes_core::log::note("the first key was heard"));
-            if name.is_empty() {
-                // SAFETY: every hook passes the event on.
-                return unsafe { CallNextHookEx(None, code, what, data) };
-            }
-            parts.push(name);
-            tell(Heard::Keys { text: parts.join(" + "), command });
+            let name = name_of(&key);
+            let mut letters = name.chars();
+            let letter = letters.next().filter(|c| c.is_alphabetic() && letters.next().is_none());
+            let text = match letter {
+                _ if name.is_empty() => {
+                    // SAFETY: every hook passes the event on.
+                    return unsafe { CallNextHookEx(None, code, what, data) };
+                }
+                // sent letters are what they are; keys carry the name of the capital letter
+                Some(_) if key.vkCode == u32::from(VK_PACKET.0) => name,
+                Some(letter) if !command && shift => letter.to_uppercase().to_string(),
+                Some(letter) if !command => letter.to_lowercase().to_string(),
+                _ => {
+                    let held = held.into_iter().filter(|(k, _)| is_down(*k)).map(|(_, name)| name.to_owned());
+                    held.chain([name]).collect::<Vec<String>>().join(" + ")
+                }
+            };
+            let (back, sent) = (key.vkCode == u32::from(VK_BACK.0), key.flags.contains(LLKHF_INJECTED));
+            tell(Heard::Keys { press: Press { text, back, sent }, command });
         }
     }
     // SAFETY: every hook passes the event on.
@@ -145,7 +157,10 @@ static HEARD: Once = Once::new();
 fn name_of(key: &KBDLLHOOKSTRUCT) -> String {
     if key.vkCode == u32::from(VK_PACKET.0) {
         // programs for writing Vietnamese and other languages send letters instead of keys
-        return u16::try_from(key.scanCode).ok().map_or_else(String::new, |letter| String::from_utf16_lossy(&[letter]));
+        return u16::try_from(key.scanCode)
+            .ok()
+            .and_then(|letter| String::from_utf16(&[letter]).ok())
+            .unwrap_or_default();
     }
     let extended = u32::from(key.flags.contains(LLKHF_EXTENDED));
     let place = (key.scanCode << 16) | (extended << 24);

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Badge, Button, ButtonSize, Icon, Look, Note, NoteTone, OptionList, OptionRow, Progress, ProgressTone, Segmented,
-    Styling, Switch, Toast, Tone, TrimStrip, WindowBar, WindowFrame,
+    Badge, Button, ButtonSize, Icon, Look, Note, NoteTone, OptionList, OptionRow, Segmented, Styling, Switch, Toast,
+    Tone, TrimStrip, WindowBar, WindowFrame,
 };
 use arrodes_core::export::{Choice, Format};
 use gpui_kit::{
@@ -225,9 +225,6 @@ impl DoneScreen {
             _ if video => words.too_long().to_owned(),
             _ => words.gif_detail().to_owned(),
         };
-        #[allow(clippy::cast_precision_loss, reason = "a share of a bar")]
-        let share = choice.size().map_or(1.0, |bytes| bytes as f32 / choice.limit as f32);
-        let tone = if share > 1.0 { ProgressTone::Warning } else { ProgressTone::Success };
         let position = |all: &[u32], one: Option<u32>| all.iter().position(|v| Some(*v) == one).unwrap_or(0);
         let kind = Segmented::new(
             "format",
@@ -284,12 +281,7 @@ impl DoneScreen {
                 side.child(Note::new(words.long_gif()).tone(NoteTone::Warning))
             })
             .when(video, |side| {
-                side.child(
-                    div().flex().flex_col().gap(d.row_gap).child(Progress(share, tone)).child(
-                        div().flex().justify_between().child(hint("0", cx)).child(hint(words.limit_of(limit), cx)),
-                    ),
-                )
-                .when(choice.is_over_limit(), |side| {
+                side.when(choice.is_over_limit(), |side| {
                     side.child(Note::new(words.too_large(limit)).tone(NoteTone::Warning))
                 })
                 .child(OptionList::new([OptionRow::new(words.fit_limit(), fit).detail(words.fit_hint(limit))]))

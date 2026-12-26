@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+gif = "0.14"
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-decode", "safe-encode", "std"] }
 serde.workspace = true
 thiserror.workspace = true

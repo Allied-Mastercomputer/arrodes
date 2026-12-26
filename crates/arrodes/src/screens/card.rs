@@ -21,7 +21,7 @@ use super::place::physical;
 use super::stack::Stack;
 use super::support::{act, change, everywhere, keep_out, to_image, Floating};
 use super::thumbs::DRAGGED;
-use crate::studio::{Studio, StudioEvent};
+use crate::studio::{Purpose, Studio, StudioEvent};
 
 /// Pixels of the picture on a card: enough for a monitor at 200%.
 const WIDTH: u32 = 720;
@@ -438,8 +438,25 @@ impl Render for ReplayCard {
         });
         let status = if on { words.keeping_moments(seconds) } else { words.keeping_is_off().to_owned() };
         let chosen = LENGTHS.iter().position(|length| *length == seconds).unwrap_or(1);
+        let monitors = studio.system().screen.monitors();
+        let kept = studio.replay_place().map(|(_, area)| area);
+        let place = monitors.iter().position(|monitor| Some(monitor.area) == kept).unwrap_or(monitors.len());
+        let names = (1..=monitors.len()).map(|n| words.monitor_number(n)).chain([words.region().to_owned()]);
+        let places = Segmented::new(
+            "place",
+            names,
+            place,
+            change(cx, move |card: &mut Self, chosen: &usize, _, cx| {
+                let area = monitors.get(*chosen).map(|monitor| monitor.area);
+                card.studio.update(cx, |studio, cx| match area {
+                    Some(area) => studio.change_settings(|settings| settings.replay_area = Some(area.into()), cx),
+                    None => studio.begin(Purpose::Moments, cx),
+                });
+            }),
+        );
         let keep = FloatingCard::new(status, words.replay_hint(&hotkey))
             .framed()
+            .child(places.fill())
             .child(
                 Segmented::new(
                     "length",

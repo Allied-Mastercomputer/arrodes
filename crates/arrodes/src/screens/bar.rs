@@ -11,6 +11,7 @@ use allied_gpui::{
 use arrodes_core::area::Area;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::Monitor;
+use arrodes_core::session::Session;
 use arrodes_core::settings::Settings;
 use gpui_kit::{
     div, prelude::FluentBuilder, Context, CursorStyle, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -61,7 +62,9 @@ impl Render for RecordFrame {
         let keys = studio.settings().keys;
         self.follow_clicks(!idle, window, cx);
         let bounds = self.view.bounds(area);
-        let note = if session.recorded(now).is_some() {
+        let note = if session == Session::Closing {
+            words.saving_video().to_owned()
+        } else if session.recorded(now).is_some() {
             if keys { words.not_in_video() } else { words.keys_hidden() }.to_owned()
         } else if count.is_some() {
             words.get_ready().to_owned()
@@ -218,7 +221,7 @@ impl Render for RecordBar {
                 .child(ToolbarStatus {
                     live: !paused,
                     value: format!("{:02}:{:02}", seconds / 60, seconds % 60).into(),
-                    detail: if paused { words.paused() } else { words.recording() }.into(),
+                    detail: if paused { words.paused().to_owned() } else { words.recording_at(settings.fps) }.into(),
                 })
                 .child(ToolbarSeparator)
                 .children(switches)
@@ -236,6 +239,13 @@ impl Render for RecordBar {
                         .size(ButtonSize::Large)
                         .on_click(stop),
                 )
+        } else if session == Session::Closing {
+            // the file is being completed; the choices for the next recording have no place here
+            Toolbar::new().child(div().debug_selector(|| words.saving_video().into()).child(ToolbarStatus {
+                live: false,
+                value: words.saving_video().into(),
+                detail: "".into(),
+            }))
         } else {
             let counting = session.countdown(now).is_some();
             let start = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::start_recording));

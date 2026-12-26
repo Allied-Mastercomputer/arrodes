@@ -33,8 +33,11 @@ impl Watcher for HookWatcher {
                 }
                 match event {
                     Heard::Down(at) => tell(Action::Click { at, target: names.as_ref().and_then(|n| n.at(at)) }),
-                    Heard::Keys { text, command } if command || DOING.contains(&text.as_str()) => {
-                        tell(Action::Shortcut(text));
+                    // what a program sends belongs to the letters that were typed
+                    Heard::Keys { press, command }
+                        if !press.sent && (command || DOING.contains(&press.text.as_str())) =>
+                    {
+                        tell(Action::Shortcut(press.text));
                     }
                     Heard::Keys { .. } => tell(Action::Typing),
                     Heard::Up => {}

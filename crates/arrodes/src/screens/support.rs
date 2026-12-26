@@ -205,7 +205,8 @@ impl Floating {
             .flex()
             .child(everywhere(move |event: &MouseDownEvent, _, _| press.pressed.set(Some(event.position))))
             .child(everywhere(move |event: &MouseMoveEvent, window, cx| pull.pull(event, window, cx)))
-            .child(content.relative().child(self.fit(place)))
+            // as large as it wants to be: the window follows the content, and never presses it together
+            .child(content.relative().flex_none().child(self.fit(place)))
     }
 
     /// A press that goes on is a drag; a press that stays is meant for a button.

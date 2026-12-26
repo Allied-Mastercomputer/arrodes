@@ -58,6 +58,7 @@ pub struct Machine {
     /// What a recording has to say about itself in the end.
     pub problems: Mutex<Vec<String>>,
     places: Mutex<HashMap<isize, Area>>,
+    placed_last: Mutex<Option<Area>>,
 }
 
 fn is(flag: &AtomicBool) -> bool {
@@ -72,6 +73,11 @@ impl Machine {
     /// What it was asked for since the last time.
     pub fn did(&self) -> Vec<String> {
         std::mem::take(&mut *self.did.lock().unwrap())
+    }
+
+    /// Where it has put the window it placed last.
+    pub fn placed_last(&self) -> Option<Area> {
+        *self.placed_last.lock().unwrap()
     }
 
     /// Where the app has put its windows last, by their numbers.
@@ -242,8 +248,14 @@ impl Recorder for Parts {
         is(&self.0.faults.no_microphone).then(|| "none".to_owned())
     }
 
-    fn keep(&self, _: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>> {
-        self.0.note(format!("keep {} s", keep.as_secs()));
+    fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>> {
+        self.0.note(format!(
+            "keep {} s of {}x{} at {}",
+            keep.as_secs(),
+            plan.area.width,
+            plan.area.height,
+            plan.area.left
+        ));
         Ok(Box::new(Keeping(self.0.clone())))
     }
 }
@@ -340,6 +352,7 @@ impl OwnWindows for Parts {
 
     fn place(&self, window: isize, area: Area) {
         self.0.places.lock().unwrap().insert(window, area);
+        *self.0.placed_last.lock().unwrap() = Some(area);
     }
 
     fn resize(&self, _: isize, _: u32, _: u32) {}

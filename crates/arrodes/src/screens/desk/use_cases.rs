@@ -2019,6 +2019,91 @@ fn an_old_picture_opens_in_a_window(cx: &mut TestAppContext) {
     user.sees(&["Home"]);
 }
 
+/// While the file is being completed the bar says so. It does not offer to start again for the blink of an eye.
+#[gpui_kit::test]
+fn the_bar_says_that_the_video_is_being_saved(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-saving", cx, nothing_wrong);
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    assert!(user.can_press(Slot::Bar, "Start"));
+    user.presses(Slot::Bar, "Start");
+    assert!(!user.can_press(Slot::Bar, "30 fps"), "it cannot be changed any more");
+    // the moment in between, before anything else may go on
+    user.studio.update(user.cx, |studio, cx| studio.stop_recording(cx));
+    let bar = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Bar]);
+    user.cx.update_window(bar, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    assert!(user.can_press(Slot::Bar, "Saving the video…") && !user.can_press(Slot::Bar, "Start"));
+    user.settle();
+    user.sees(&["Done"]);
+}
+
+/// The window of the bar is as wide as the bar in every state, so the last button is never cut off.
+#[gpui_kit::test]
+fn the_whole_bar_is_seen_in_every_state(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-whole-bar", cx, nothing_wrong);
+    let whole = |user: &mut User<'_>, last: &str| {
+        let button = user.finds(Slot::Bar, last).unwrap();
+        let placed = user.machine.placed_last().unwrap();
+        #[allow(clippy::cast_precision_loss, reason = "a bar has a few hundred pixels")]
+        let (width, height) = (placed.width as f32, placed.height as f32);
+        assert!(
+            f32::from(button.right()) < width && f32::from(button.bottom()) < height,
+            "{last}: {button:?} in {placed:?}"
+        );
+    };
+    user.settings(|settings| settings.language = arrodes_core::settings::Language::Vietnamese);
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    whole(&mut user, "Bắt đầu");
+    user.presses(Slot::Bar, "Bắt đầu");
+    whole(&mut user, "Dừng");
+    user.waits(70);
+    whole(&mut user, "Dừng");
+    user.presses(Slot::Bar, "Tạm dừng");
+    whole(&mut user, "Dừng");
+}
+
+/// The last moments are kept of a monitor or of a region, the way a recording is chosen.
+#[gpui_kit::test]
+fn choose_what_the_last_moments_are_kept_of(cx: &mut TestAppContext) {
+    let mut user =
+        User::starts("uc-moments-place", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
+    let monitors = user.studio.read_with(user.cx, |studio, _| studio.system().screen.monitors());
+    let size =
+        |i: usize| format!("{}x{} at {}", monitors[i].area.width, monitors[i].area.height, monitors[i].area.left);
+    let main = monitors.iter().position(|monitor| monitor.primary).unwrap();
+    user.presses(Slot::Home, "Keep the last moments");
+    user.presses(Slot::Replay, "Turn on");
+    user.got(&[&format!("keep 30 s of {}", size(main))]);
+    let other = 1 - main;
+    let name = user.studio.read_with(user.cx, |studio, _| studio.words().monitor_number(other + 1));
+    user.presses(Slot::Replay, &name);
+    user.got(&[&format!("keep 30 s of {}", size(other))]);
+    // giving the choice up changes nothing
+    user.presses(Slot::Replay, "Region");
+    user.types(PICK, "escape");
+    user.got_nothing_like("keep");
+    user.presses(Slot::Replay, "Region");
+    assert!(!user.can_press(PICK, "Record"), "only a place is asked for");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.got(&["keep 30 s of 400x300"]);
+    let settings = settings(&mut user);
+    assert!(settings.replay_area.is_some() && settings.last_region.is_none());
+    assert!(user.windows().contains("Replay") && !user.windows().contains("Edit"));
+}
+
+/// The monitor that was chosen is unplugged later: the main one takes its place.
+#[gpui_kit::test]
+fn the_last_moments_of_a_monitor_that_is_gone(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-moments-gone", cx, nothing_wrong);
+    let gone = Area { left: 9000, top: 0, width: 800, height: 600 };
+    user.settings(|settings| settings.replay_area = Some(gone.into()));
+    user.presses(Slot::Home, "Keep the last moments");
+    user.presses(Slot::Replay, "Turn on");
+    let main = user.studio.read_with(user.cx, |studio, _| studio.system().screen.monitors()[0].area);
+    user.got(&[&format!("keep 30 s of {}x{}", main.width, main.height)]);
+}
+
 // ---- nothing in the app is without a use case ----
 
 /// Every button, switch and choice in the code of the screens is named somewhere above.

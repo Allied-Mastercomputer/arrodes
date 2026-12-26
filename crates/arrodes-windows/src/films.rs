@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use arrodes_core::bitmap::{fit_into, Bitmap};
 use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
+use arrodes_core::gifs::GifFile;
 use arrodes_core::port::{Film, Films, PortError, PortResult};
-use image::codecs::gif::{GifEncoder, Repeat};
 use windows::core::{Result, HSTRING};
 use windows::Foundation::TimeSpan;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat};
@@ -16,6 +16,8 @@ use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreferen
 use windows::Media::MediaProperties::{MediaEncodingProfile, VideoEncodingQuality};
 use windows::Media::Transcoding::{MediaTranscoder, TranscodeFailureReason};
 use windows::Storage::{CreationCollisionOption, StorageFile, StorageFolder};
+
+use windows_collections::IIterable;
 
 use crate::webcam::to_bitmap;
 
@@ -33,7 +35,7 @@ impl Films for MediaFoundation {
 
     fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>> {
         let reader = Reader::open(path, height).map_err(failed)?;
-        moments.iter().map(|moment| reader.picture(*moment).map_err(failed)).collect()
+        reader.pictures(moments).map_err(failed)
     }
 
     fn export(&self, from: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()> {
@@ -90,17 +92,28 @@ impl Reader {
         Ok(Self { film, size: fit_into((about.width, about.height), (u32::MAX, height)), length: about.length })
     }
 
-    fn picture(&self, moment: Duration) -> Result<Bitmap> {
+    fn pictures(&self, moments: &[Duration]) -> Result<Vec<Bitmap>> {
         // there is no picture at the very end
-        let moment = moment.min(self.length.saturating_sub(Duration::from_millis(1)));
+        let last = self.length.saturating_sub(Duration::from_millis(1));
+        let moments: Vec<TimeSpan> = moments.iter().map(|moment| span((*moment).min(last))).collect();
         let (width, height) = (self.size.0.cast_signed(), self.size.1.cast_signed());
-        let precision = VideoFramePrecision::NearestFrame;
-        let stream = self.film.GetThumbnailAsync(span(moment), width, height, precision)?.join()?;
-        let picture = BitmapDecoder::CreateAsync(&stream)?
-            .join()?
-            .GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied)?
-            .join()?;
-        Ok(to_bitmap(&picture)?.unwrap_or_else(|| Bitmap::filled(self.size.0, self.size.1, [0, 0, 0, 255])))
+        let all = self.film.GetThumbnailsAsync(
+            &IIterable::<TimeSpan>::from(moments),
+            width,
+            height,
+            VideoFramePrecision::NearestFrame,
+        )?;
+        let empty = || Bitmap::filled(self.size.0, self.size.1, [0, 0, 0, 255]);
+        all.join()?
+            .into_iter()
+            .map(|stream| {
+                let picture = BitmapDecoder::CreateAsync(&stream)?
+                    .join()?
+                    .GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied)?
+                    .join()?;
+                Ok(to_bitmap(&picture)?.unwrap_or_else(empty))
+            })
+            .collect()
     }
 }
 
@@ -136,23 +149,25 @@ fn write_mp4(from: &Path, cut: Cut, quality: Quality, to: &Path) -> Result<Optio
     Ok(None)
 }
 
+/// Pictures that are asked for together: one after the other takes many times as long.
+const AT_ONCE: usize = 12;
+
 fn write_gif(from: &Path, cut: Cut, quality: Quality, to: &Path) -> PortResult<()> {
-    let bad = |e: image::ImageError| PortError::failed("gif", e);
+    let bad = |e: gif::EncodingError| PortError::failed("gif", e);
     let reader = Reader::open(from, quality.max_height.min(GIF_HEIGHT)).map_err(failed)?;
     let pause = Duration::from_secs(1) / quality.fps.clamp(1, GIF_FPS);
     let file = File::create(to).map_err(|e| PortError::failed("gif", e))?;
-    let mut gif = GifEncoder::new_with_speed(BufWriter::new(file), 10);
-    gif.set_repeat(Repeat::Infinite).map_err(bad)?;
-    let mut moment = cut.from;
-    while moment < cut.to {
-        let picture = reader.picture(moment).map_err(failed)?;
-        let pixels = image::RgbaImage::from_raw(picture.width(), picture.height(), picture.rgba());
-        let pixels = pixels.ok_or(PortError::EmptyArea)?;
-        let delay = image::Delay::from_saturating_duration(pause);
-        gif.encode_frame(image::Frame::from_parts(pixels, 0, 0, delay)).map_err(bad)?;
-        moment += pause;
+    let mut gif = GifFile::new(BufWriter::new(file), reader.size).map_err(bad)?;
+    let mut moments = std::iter::successors(Some(cut.from), |last| Some(*last + pause)).take_while(|m| *m < cut.to);
+    loop {
+        let some: Vec<Duration> = moments.by_ref().take(AT_ONCE).collect();
+        if some.is_empty() {
+            return gif.finish().map_err(bad);
+        }
+        for picture in reader.pictures(&some).map_err(failed)? {
+            gif.add(&picture, pause).map_err(bad)?;
+        }
     }
-    Ok(())
 }
 
 /// Puts videos of the same format one after the other, without the first `skip`.

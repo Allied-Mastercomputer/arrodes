@@ -427,6 +427,7 @@ dependencies = [
 name = "arrodes-core"
 version = "0.2.2"
 dependencies = [
+ "gif",
  "lz4_flex",
  "serde",
  "thiserror 2.0.24",
@@ -439,12 +440,14 @@ version = "0.2.2"
 dependencies = [
  "arboard",
  "arrodes-core",
+ "gif",
  "global-hotkey",
  "image",
  "tray-icon",
  "wasapi",
  "windows 0.62.2",
  "windows-capture 2.0.1",
+ "windows-collections 0.3.2",
 ]
 
 [[package]]

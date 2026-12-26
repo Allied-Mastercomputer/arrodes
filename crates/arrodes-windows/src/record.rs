@@ -14,6 +14,7 @@ use arrodes_core::port::{
     Extras, Lettering, Letters, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take,
 };
 use arrodes_core::settings::KeysPlace;
+use arrodes_core::typed::Typed;
 use windows::core::Error;
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::GetCurrentProcess;
@@ -130,6 +131,7 @@ struct Hands {
     /// Counts what was heard.
     count: u64,
     keys: Option<(String, Instant)>,
+    typed: Typed,
     click: Option<((i32, i32), Instant)>,
     held: bool,
 }
@@ -146,7 +148,10 @@ impl Hands {
         let now = Instant::now();
         self.count += 1;
         match heard {
-            Heard::Keys { text, .. } => self.keys = Some((text, now)),
+            Heard::Keys { press, .. } => {
+                self.typed.press(&press, now);
+                self.keys = Some((self.typed.shown().to_owned(), now));
+            }
             Heard::Down(place) => (self.click, self.held) = (Some((place, now)), true),
             Heard::Up => {
                 self.held = false;

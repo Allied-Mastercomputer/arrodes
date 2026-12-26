@@ -135,8 +135,9 @@ impl PickScreen {
         if state.asked {
             return Toolbar::new().child(cancel.show_label());
         }
-        Toolbar::new()
-            .child(Segmented::new(
+        // for the last moments only a place is chosen
+        let purposes = (state.picking.purpose != Purpose::Moments).then(|| {
+            Segmented::new(
                 "purpose",
                 [words.capture(), words.record()],
                 purpose,
@@ -144,8 +145,12 @@ impl PickScreen {
                     let purpose = if *chosen == 0 { Purpose::Picture } else { Purpose::Video };
                     screen.tell(cx, |state, cx| state.set_purpose(purpose, cx));
                 }),
-            ))
-            .child(ToolbarSeparator)
+            )
+        });
+        let between = purposes.is_some().then_some(ToolbarSeparator);
+        Toolbar::new()
+            .children(purposes)
+            .children(between)
             .child(Segmented::new(
                 "source",
                 [words.region(), words.window(), words.monitor()],
@@ -174,7 +179,7 @@ impl PickScreen {
         let chosen = state.monitor.and_then(|id| ids.iter().position(|i| *i == id)).map_or(0, |i| i + 1);
         let names = std::iter::once(words.monitor_with_pointer().to_owned())
             .chain((1..=ids.len()).map(|n| words.monitor_number(n)));
-        let video = state.picking.purpose == Purpose::Video;
+        let video = state.picking.purpose != Purpose::Picture;
         Toolbar::new()
             .child(Segmented::new(
                 "monitor",

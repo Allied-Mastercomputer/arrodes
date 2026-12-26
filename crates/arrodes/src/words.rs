@@ -83,7 +83,7 @@ words! {
     keys_hidden: "Đang ẩn phím, gõ mật khẩu được", "Keys are hidden; it is safe to type a password";
     not_in_video: "Viền và thanh này không lọt vào video", "This bar and the frame are not in the video";
     trim_hint: "Kéo hai đầu để cắt", "Drag both ends to trim";
-    fit_limit: "Vừa Discord", "Fit Discord";
+    fit_limit: "Giữ nhẹ để dễ gửi", "Keep it small enough to send";
     too_long: "Dài quá để còn đọc được chữ. Hãy cắt bớt", "Too long to stay readable. Trim it first";
     show_folder: "Mở thư mục", "Open the folder";
     record_another: "Quay video khác", "Record another video";
@@ -102,7 +102,7 @@ words! {
     settings: "Cài đặt", "Settings";
     hotkeys: "Phím tắt", "Hotkeys";
     hotkey_taken: "Trùng với một app khác, bấm để đổi", "Used by another app; click to change";
-    limit_of_fit: "Giới hạn khi bật Vừa Discord", "Limit of Fit Discord";
+    limit_of_fit: "Dung lượng tối đa khi giữ nhẹ", "Largest size when kept small";
     limit_hint: "File xuất ra luôn nhỏ hơn mức này", "Exported files stay under it";
     frames_per_second: "Số hình mỗi giây", "Frames a second";
     keys_place: "Chỗ hiện phím", "Where keys show";
@@ -174,6 +174,7 @@ words! {
     picture_height: "Độ phân giải", "Resolution";
     video_copied: "Đã chép, Ctrl + V để gửi", "Copied; press Ctrl + V to send it";
     writing: "Đang xuất…", "Exporting…";
+    saving_video: "Đang lưu video…", "Saving the video…";
     copy_and_save: "Chép và lưu", "Copy and save";
     unreadable_video: "Không đọc được video này. File có thể đã hỏng hoặc bị xóa", "This video cannot be read. The file may be damaged or gone";
     reading_video: "Đang đọc video…", "Reading the video…";
@@ -293,6 +294,11 @@ impl Words {
     }
 
     #[must_use]
+    /// What is said beside the running time.
+    pub fn recording_at(self, fps: u32) -> String {
+        format!("{} · {fps} fps", self.recording())
+    }
+
     pub fn saved_moments(self, n: u64) -> String {
         say!(self, "Đã lưu và chép {n} giây vừa rồi", "The last {n} s are saved and copied")
     }
@@ -335,13 +341,8 @@ impl Words {
     }
 
     #[must_use]
-    pub fn limit_of(self, n: u64) -> String {
-        say!(self, "{n} MB, giới hạn Discord", "{n} MB, the Discord limit")
-    }
-
-    #[must_use]
     pub fn too_large(self, n: u64) -> String {
-        say!(self, "Quá {n} MB, Discord sẽ từ chối", "Over {n} MB; Discord will refuse it")
+        say!(self, "Lớn hơn {n} MB, có nơi sẽ không nhận", "Larger than {n} MB; some places will not take it")
     }
 
     #[must_use]

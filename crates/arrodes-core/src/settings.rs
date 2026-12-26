@@ -205,6 +205,9 @@ pub struct Settings {
     /// Whether the last moments are always kept, and how many seconds.
     pub replay: bool,
     pub replay_seconds: u64,
+    /// What of the desktop is kept: a monitor or a part of one. The main monitor when nothing was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_area: Option<Region>,
     pub ink: Ink,
     pub weight: Weight,
     /// Seconds the card after a picture stays; zero for until it is closed.
@@ -244,6 +247,7 @@ impl Default for Settings {
             limit_mb: 20,
             fit_limit: true,
             replay: false,
+            replay_area: None,
             replay_seconds: 30,
             ink: Ink::default(),
             weight: Weight::default(),

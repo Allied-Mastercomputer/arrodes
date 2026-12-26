@@ -36,6 +36,8 @@ const LONGEST_TITLE: usize = 60;
 pub enum Purpose {
     Picture,
     Video,
+    /// What the last moments are kept of.
+    Moments,
 }
 
 /// What of the source is taken.
@@ -369,10 +371,12 @@ impl Studio {
             return;
         };
         arrodes_core::log::note(format_args!("captured {} x {}", desktop.width, desktop.height));
-        let (source, windows) = (self.settings.source, self.system.screen.windows());
+        let moments = purpose == Purpose::Moments;
+        let source = if moments { Source::Region } else { self.settings.source };
+        let windows = self.system.screen.windows();
         arrodes_core::log::note(format_args!("{} windows", windows.len()));
         let picking = Picking { purpose, source, shot: Arc::new(shot), monitors, windows };
-        let known = self.known_target(&picking);
+        let known = if moments { None } else { self.known_target(&picking) };
         self.picking = Some(picking.clone());
         match known {
             Some(area) => self.take(area, false, cx),
@@ -514,15 +518,18 @@ impl Studio {
     fn take(&mut self, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
         let Some(picking) = self.picking.take() else { return };
         let delayed = self.settings.delay > 0;
-        let counting = delayed && picking.purpose == Purpose::Picture;
+        let moments = picking.purpose == Purpose::Moments;
+        // nothing comes in place of the picking screen when only the choice was wanted
+        let counting = delayed && picking.purpose == Purpose::Picture || moments;
         cx.emit(StudioEvent::PickingEnded(if counting { PickingEnd::Counting } else { PickingEnd::Replaced }));
-        if edit {
+        if edit && !moments {
             self.settings.last_region = Some(area.into());
             self.save_settings(cx);
         }
         match picking.purpose {
             Purpose::Picture if delayed => self.shoot(area, edit, cx),
             Purpose::Picture => self.keep_picture(&picking.shot, area, edit, cx),
+            Purpose::Moments => self.change_settings(|settings| settings.replay_area = Some(area.into()), cx),
             Purpose::Video => {
                 self.prepare_recording(area, &picking.monitors, cx);
                 // with a delay nothing else has to be pressed
@@ -734,7 +741,7 @@ impl Studio {
             }
             Effect::Finish => self.close_take(cx),
         }
-        self.shell.set_recording(self.recording.session.recorded(Instant::now()).is_some());
+        self.show_in_tray();
         cx.emit(StudioEvent::RecordingChanged);
     }
 
@@ -865,8 +872,28 @@ impl Studio {
 
     // ---- the last moments ----
 
+    /// The monitor and the part of it the last moments are kept of. What was chosen may be gone, as with an unplugged monitor.
+    #[must_use]
+    pub fn replay_place(&self) -> Option<(Monitor, Area)> {
+        let monitors = self.system.screen.monitors();
+        let chosen = self.settings.replay_area.map(Area::from).and_then(|area| {
+            let size = |part: Area| u64::from(part.width) * u64::from(part.height);
+            let parts = monitors.iter().filter_map(|monitor| Some((*monitor, area.within(monitor.area)?)));
+            parts.max_by_key(|(_, part)| size(*part))
+        });
+        let main = || monitors.iter().find(|monitor| monitor.primary).or(monitors.first());
+        chosen.or_else(|| main().map(|monitor| (*monitor, monitor.area)))
+    }
+
+    /// The tray shows whenever the screen is being recorded, also for the last moments.
+    fn show_in_tray(&mut self) {
+        let recording = self.recording.session.recorded(Instant::now()).is_some();
+        self.shell.set_recording(recording || self.settings.replay);
+    }
+
     /// Starts or stops keeping, whatever the settings now ask for.
     fn follow_replay_setting(&mut self, cx: &mut Context<'_, Self>) {
+        self.show_in_tray();
         // the old one is closed on a thread of its own: it waits for its files
         if let Some(old) = self.replay.take() {
             cx.background_executor().spawn(async move { drop(old) }).detach();
@@ -874,17 +901,19 @@ impl Studio {
         if !self.settings.replay {
             return;
         }
-        let monitors = self.system.screen.monitors();
-        let Some(monitor) = monitors.iter().find(|m| m.primary).or(monitors.first()).copied() else { return };
+        let Some((monitor, area)) = self.replay_place() else { return };
         let (recorder, keep) = (self.system.recorder.clone(), self.settings.replay_length());
-        let plan = self.plan_for(monitor, monitor.area, REPLAY_BPS);
+        let asked = self.settings.clone();
+        let plan = self.plan_for(monitor, area, REPLAY_BPS);
         let plan = RecordPlan { fps: plan.fps.min(REPLAY_FPS), ..plan };
         Self::work(
             cx,
             move || recorder.keep(plan, keep),
             move |studio, replay, cx| {
                 if let Some(replay) = Self::report(replay, cx) {
-                    if studio.settings.replay && studio.settings.replay_length() == keep {
+                    let now = &studio.settings;
+                    let same = (now.replay_seconds, now.replay_area) == (asked.replay_seconds, asked.replay_area);
+                    if now.replay && same {
                         studio.replay = Some(replay);
                     }
                 }
@@ -1210,7 +1239,8 @@ impl Studio {
         }
         self.save_settings(cx);
         let now = &self.settings;
-        let replay = (now.replay, now.replay_seconds) != (before.replay, before.replay_seconds);
+        let kept = |settings: &Settings| (settings.replay, settings.replay_seconds, settings.replay_area);
+        let replay = kept(now) != kept(&before);
         let language = now.language != before.language;
         let folder = (&now.picture_folder, &now.video_folder) != (&before.picture_folder, &before.video_folder);
         let (login, days) = (now.open_at_login != before.open_at_login, now.keep_days != before.keep_days);
