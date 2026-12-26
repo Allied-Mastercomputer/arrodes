@@ -7,4 +7,4 @@ Build notes: `README.md`. `docs/` holds local notes (scope, architecture): never
 - System APIs live only in backend crates; `arrodes-core` and the interface build on every system.
 - The interface asks `Capabilities` before it offers a control; a missing permission is shown, never skipped silently.
 - Screens are drawn and approved before their interface code is written.
-- Repo files in English; the interface speaks Vietnamese first, English second.
+- Repo files in English; the interface starts in English, with Vietnamese in the settings.

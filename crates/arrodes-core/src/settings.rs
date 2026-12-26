@@ -14,8 +14,8 @@ use crate::port::Extras;
 #[serde(rename_all = "lowercase")]
 pub enum Language {
     #[default]
-    Vietnamese,
     English,
+    Vietnamese,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -277,8 +277,8 @@ mod tests {
 
     #[test]
     fn an_old_file_with_few_entries_opens() {
-        let settings: Settings = toml::from_str("language = \"english\"\ngone = 1\n[hotkeys]\nvideo = \"F9\"").unwrap();
-        assert_eq!(settings.language, Language::English);
+        let settings: Settings = toml::from_str("language = \"vietnamese\"\ngone = 1\n[hotkeys]\nvideo = \"F9\"").unwrap();
+        assert_eq!(settings.language, Language::Vietnamese);
         assert_eq!(settings.hotkeys.video, "F9");
         assert_eq!(settings.hotkeys.picture, Hotkeys::default().picture);
         assert_eq!(settings.limit_mb, 20);
