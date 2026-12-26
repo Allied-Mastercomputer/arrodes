@@ -19,8 +19,8 @@ fn main() {
     let Some(first) = arrodes_windows::FirstCopy::claim() else { return };
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
-        let (settings, proposed) = arrodes_windows::folders();
-        let places = studio::Places { settings, proposed, machine: arrodes_windows::machine() };
+        let (settings, pictures, videos) = arrodes_windows::folders();
+        let places = studio::Places { settings, pictures, videos, machine: arrodes_windows::machine() };
         match arrodes_windows::WindowsShell::new(first) {
             Ok(shell) => {
                 let system = arrodes_windows::system();

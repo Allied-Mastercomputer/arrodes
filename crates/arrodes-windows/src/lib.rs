@@ -25,11 +25,13 @@ use std::sync::Arc;
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::port::System;
 
-/// Where the settings are kept, and the folder proposed for what the person makes.
+/// Where the settings are kept, and the folders proposed for pictures and for videos.
 #[must_use]
-pub fn folders() -> (PathBuf, PathBuf) {
+pub fn folders() -> (PathBuf, PathBuf, PathBuf) {
     let folder = |name| std::env::var_os(name).map_or_else(std::env::temp_dir, PathBuf::from);
-    (folder("APPDATA").join("Arrodes").join("settings.toml"), folder("USERPROFILE").join("Pictures").join("Arrodes"))
+    let home = folder("USERPROFILE");
+    let made = |kind| home.join(kind).join("Arrodes");
+    (folder("APPDATA").join("Arrodes").join("settings.toml"), made("Pictures"), made("Videos"))
 }
 
 /// One line about this machine, for a bug report.

@@ -24,6 +24,28 @@ pub enum Appearance {
     #[default]
     Dark,
     Light,
+    /// Whatever the system is set to.
+    System,
+}
+
+/// Where pressed keys are shown in a video, along its lower edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeysPlace {
+    #[default]
+    Center,
+    Left,
+    Right,
+}
+
+/// What a new file is called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Naming {
+    #[default]
+    Time,
+    /// The title of the window that was in front, then the time.
+    WindowAndTime,
 }
 
 /// What is captured.
@@ -145,8 +167,16 @@ pub struct Settings {
     pub weight: Weight,
     /// Seconds the card after a picture stays; zero for until it is closed.
     pub card_seconds: u64,
-    /// Where files go; empty for the folder the system proposes.
-    pub folder: PathBuf,
+    pub keys_place: KeysPlace,
+    /// Where pictures and steps go; empty for the folder the system proposes.
+    pub picture_folder: PathBuf,
+    /// Where videos go; empty for the folder the system proposes.
+    pub video_folder: PathBuf,
+    pub naming: Naming,
+    /// Days after which files of the app go to the bin; zero for never.
+    pub keep_days: u32,
+    /// Whether the app starts with the system, in the tray.
+    pub open_at_login: bool,
     pub hotkeys: Hotkeys,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_region: Option<Region>,
@@ -174,7 +204,12 @@ impl Default for Settings {
             ink: Ink::default(),
             weight: Weight::default(),
             card_seconds: 8,
-            folder: PathBuf::new(),
+            keys_place: KeysPlace::default(),
+            picture_folder: PathBuf::new(),
+            video_folder: PathBuf::new(),
+            naming: Naming::default(),
+            keep_days: 0,
+            open_at_login: false,
             hotkeys: Hotkeys::default(),
             last_region: None,
         }

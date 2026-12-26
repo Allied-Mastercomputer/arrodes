@@ -11,6 +11,7 @@ use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{
     Extras, Lettering, Letters, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take,
 };
+use arrodes_core::settings::KeysPlace;
 use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
 use windows_capture::encoder::{
     AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoEncoderError, VideoSettingsBuilder,
@@ -162,6 +163,7 @@ struct Keys {
     hands: Arc<Mutex<Hands>>,
     letters: Arc<dyn Letters>,
     scale: f32,
+    place: KeysPlace,
     /// The last text and its shape: the same keys are on many frames.
     drawn: Option<(String, Option<Lettering>)>,
 }
@@ -182,7 +184,12 @@ impl Layer for Keys {
         let Some((_, Some(shape))) = &self.drawn else { return };
         let (Ok(width), Ok(height)) = (i32::try_from(shape.width), i32::try_from(shape.height)) else { return };
         let (pad_x, pad_y) = (scaled(18, self.scale), scaled(10, self.scale));
-        let left = (frame.width().cast_signed() - width) / 2;
+        let (space, margin) = (frame.width().cast_signed(), pad_x + scaled(24, self.scale));
+        let left = match self.place {
+            KeysPlace::Center => (space - width) / 2,
+            KeysPlace::Left => margin,
+            KeysPlace::Right => space - width - margin,
+        };
         let top = frame.height().cast_signed() - height - pad_y - scaled(36, self.scale);
         let mut picture = frame.picture();
         picture.fill(left - pad_x, top - pad_y, width + 2 * pad_x, height + 2 * pad_y, KEYS_GROUND);
@@ -371,7 +378,7 @@ impl Capture {
         let layers: Vec<Box<dyn Layer>> = vec![
             Box::new(Face { camera: Arc::default(), opened: false, problems: problems.clone() }),
             Box::new(Clicks { hands: hands.clone(), area, scale }),
-            Box::new(Keys { hands, letters, scale, drawn: None }),
+            Box::new(Keys { hands, letters, scale, place: plan.keys_place, drawn: None }),
         ];
         let format = Format { width: area.width, height: area.height, fps: plan.fps, video_bps: plan.video_bps };
         let sink = sink(&plan, format).map_err(|e| PortError::failed("video file", e))?;

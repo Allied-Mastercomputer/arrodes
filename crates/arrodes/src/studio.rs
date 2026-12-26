@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
@@ -14,7 +14,7 @@ use arrodes_core::port::{
     Call, Extras, Film, Monitor, PortError, PortResult, RecordPlan, Replay, Report, Shell, Shot, System, Take, POLL,
 };
 use arrodes_core::session::{Effect, Session};
-use arrodes_core::settings::{Deed, Settings, Source};
+use arrodes_core::settings::{Deed, Naming, Settings, Source};
 use arrodes_core::steps::{Action, Steps};
 use gpui_kit::{Context, EventEmitter, Task};
 
@@ -24,6 +24,9 @@ use crate::words::Words;
 const RECORD_BPS: u32 = 8_000_000;
 /// The replay runs all day, so it asks less of the machine.
 const REPLAY_BPS: u32 = 4_000_000;
+
+/// So much of a window title goes into a file name: Windows allows only short paths in many programs.
+const LONGEST_TITLE: usize = 60;
 
 /// What a picked area is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +88,8 @@ pub enum StudioEvent {
 pub struct Places {
     pub settings: PathBuf,
     /// Used when the person has chosen no folder.
-    pub proposed: PathBuf,
+    pub pictures: PathBuf,
+    pub videos: PathBuf,
     pub machine: String,
 }
 
@@ -115,6 +119,8 @@ pub struct Studio {
     steps: Steps,
     watching: Option<Watching>,
     entries: Vec<Entry>,
+    /// The window that was in front when the capture began, for the name of the file.
+    front: Option<String>,
     /// Counts the changes of the open document, so that only the last one reaches the clipboard.
     changes: u64,
     _poll: Task<()>,
@@ -146,6 +152,7 @@ impl Studio {
             steps: Steps::default(),
             watching: None,
             entries: Vec::new(),
+            front: None,
             changes: 0,
             _poll: poll,
         };
@@ -156,7 +163,7 @@ impl Studio {
             cx.emit(StudioEvent::Notice(Notice::Failed(problem)));
         }
         studio.follow_replay_setting(cx);
-        studio.refresh_library(cx);
+        studio.throw_away_outdated(cx);
         studio
     }
 
@@ -215,12 +222,13 @@ impl Studio {
     }
 
     #[must_use]
-    pub fn folder(&self) -> &Path {
-        if self.settings.folder.as_os_str().is_empty() {
-            &self.places.proposed
-        } else {
-            &self.settings.folder
-        }
+    pub fn picture_folder(&self) -> &Path {
+        chosen(&self.settings.picture_folder, &self.places.pictures)
+    }
+
+    #[must_use]
+    pub fn video_folder(&self) -> &Path {
+        chosen(&self.settings.video_folder, &self.places.videos)
     }
 
     // ---- picking and pictures ----
@@ -243,6 +251,7 @@ impl Studio {
         if self.picking.is_some() || !self.recording.session.is_idle() {
             return;
         }
+        self.front = self.system.screen.front_title();
         let monitors = self.system.screen.monitors();
         let Some(desktop) = around(&monitors) else { return };
         let shot = self.system.screen.capture(desktop);
@@ -264,6 +273,7 @@ impl Studio {
 
     /// Every monitor in one picture.
     pub fn capture_everything(&mut self, cx: &mut Context<'_, Self>) {
+        self.front = self.system.screen.front_title();
         let monitors = self.system.screen.monitors();
         let Some(desktop) = around(&monitors) else { return };
         let shot = self.system.screen.capture(desktop);
@@ -277,6 +287,7 @@ impl Studio {
             self.begin(Purpose::Picture, cx);
             return;
         };
+        self.front = self.system.screen.front_title();
         let area = Area::from(region);
         let shot = self.system.screen.capture(area);
         if let Some(shot) = self.report(shot, cx) {
@@ -406,7 +417,7 @@ impl Studio {
 
     fn plan_for(&self, monitor: Monitor, area: Area, video_bps: u32) -> RecordPlan {
         let (path, fps, extras) = (self.new_path("mp4"), self.settings.fps, self.settings.extras());
-        RecordPlan { monitor, area, path, fps, video_bps, extras }
+        RecordPlan { monitor, area, path, fps, video_bps, extras, keys_place: self.settings.keys_place }
     }
 
     /// Changes the area of a recording that has not begun.
@@ -713,15 +724,29 @@ impl Studio {
     // ---- library ----
 
     pub fn refresh_library(&mut self, cx: &mut Context<'_, Self>) {
-        let folder = self.folder().to_owned();
+        let folders = [self.picture_folder().to_owned(), self.video_folder().to_owned()];
         self.work(
             cx,
-            move || library::scan(&folder),
+            move || library::scan_all(&folders),
             |studio, entries, cx| {
                 studio.entries = entries;
                 cx.emit(StudioEvent::LibraryChanged);
             },
         );
+    }
+
+    /// Moves the files of the app that are older than the settings allow to the bin.
+    fn throw_away_outdated(&mut self, cx: &mut Context<'_, Self>) {
+        let (days, files) = (self.settings.keep_days, self.system.files.clone());
+        let folders = [self.picture_folder().to_owned(), self.video_folder().to_owned()];
+        let job = move || {
+            let old = library::outdated(&library::scan_all(&folders), days, SystemTime::now());
+            old.iter().try_for_each(|path| files.discard(path))
+        };
+        self.work(cx, job, |studio, gone, cx| {
+            studio.report(gone, cx);
+            studio.refresh_library(cx);
+        });
     }
 
     /// Copies one entry: a picture as a picture, anything else as a file.
@@ -772,13 +797,21 @@ impl Studio {
         self.save_settings(cx);
         let now = &self.settings;
         let replay = (now.replay, now.replay_seconds) != (before.replay, before.replay_seconds);
-        let (folder, language) = (now.folder != before.folder, now.language != before.language);
+        let language = now.language != before.language;
+        let folder = (&now.picture_folder, &now.video_folder) != (&before.picture_folder, &before.video_folder);
+        let (login, days) = (now.open_at_login != before.open_at_login, now.keep_days != before.keep_days);
         self.switch_extras(before.extras(), cx);
         if language {
             let words = self.shell.set_words(self.words().tray());
             self.report(words, cx);
         }
-        if folder {
+        if login {
+            let set = self.shell.set_open_at_login(self.settings.open_at_login);
+            self.report(set, cx);
+        }
+        if days {
+            self.throw_away_outdated(cx);
+        } else if folder {
             self.refresh_library(cx);
         }
         if replay {
@@ -850,9 +883,18 @@ impl Studio {
         }
     }
 
-    /// A new file in the folder, named after the time.
+    /// A new file in the folder of its kind, named the way the settings say. Steps, a folder of their own, have no
+    /// extension and stand with the pictures.
     fn new_path(&self, extension: &str) -> PathBuf {
-        library::free_path(self.folder(), &crate::clock::stamp(), extension)
+        let folder = if matches!(extension, "mp4" | "gif") { self.video_folder() } else { self.picture_folder() };
+        let time = crate::clock::stamp();
+        let name = match (self.settings.naming, &self.front) {
+            (Naming::WindowAndTime, Some(front)) => {
+                format!("{} {time}", front.chars().take(LONGEST_TITLE).collect::<String>())
+            }
+            _ => time,
+        };
+        library::free_path(folder, &name, extension)
     }
 
     /// The value, or `None` after telling the person what went wrong.
@@ -882,6 +924,15 @@ impl Studio {
             let _ = this.update(cx, |studio, cx| then(studio, result, cx));
         })
         .detach();
+    }
+}
+
+/// The folder the person has chosen, else the proposed one.
+fn chosen<'a>(own: &'a Path, proposed: &'a Path) -> &'a Path {
+    if own.as_os_str().is_empty() {
+        proposed
+    } else {
+        own
     }
 }
 

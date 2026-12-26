@@ -1,7 +1,7 @@
 //! The files the person has made. The folder itself is the library: nothing is kept beside it that could disagree.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -68,6 +68,49 @@ pub fn scan(folder: &Path) -> Vec<Entry> {
     entries
 }
 
+/// Everything in several folders, the newest first. A folder named twice is read once.
+#[must_use]
+pub fn scan_all(folders: &[PathBuf]) -> Vec<Entry> {
+    let mut seen: Vec<&PathBuf> = Vec::new();
+    let mut entries = Vec::new();
+    for folder in folders {
+        if !seen.contains(&folder) {
+            seen.push(folder);
+            entries.extend(scan(folder));
+        }
+    }
+    entries.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| b.name.cmp(&a.name)));
+    entries
+}
+
+/// Whether the app gave this name: it ends with a time such as `2026-12-26 14.05.09`, maybe with a number behind it.
+/// The person may keep other pictures in the same folder, and those are never thrown away.
+#[must_use]
+pub fn is_own_name(name: &str) -> bool {
+    let fits = |text: &str| {
+        text.len() == STAMP.len()
+            && text.bytes().zip(STAMP.bytes()).all(|(c, p)| if p == b'0' { c.is_ascii_digit() } else { c == p })
+    };
+    let ends_with_stamp =
+        |text: &str| text.len().checked_sub(STAMP.len()).and_then(|at| text.get(at..)).is_some_and(fits);
+    ends_with_stamp(name)
+        || name
+            .rsplit_once(' ')
+            .is_some_and(|(before, number)| number.bytes().all(|c| c.is_ascii_digit()) && ends_with_stamp(before))
+}
+
+/// The form of a time in a name; a zero stands for any digit.
+const STAMP: &str = "0000-00-00 00.00.00";
+
+/// The files of the app that are older than `days`; none when `days` is zero.
+#[must_use]
+pub fn outdated(entries: &[Entry], days: u32, now: SystemTime) -> Vec<PathBuf> {
+    let age = Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+    let old = |entry: &&Entry| now.duration_since(entry.changed).is_ok_and(|passed| passed > age);
+    let own = |entry: &&Entry| days > 0 && is_own_name(&entry.name);
+    entries.iter().filter(own).filter(old).map(|entry| entry.path.clone()).collect()
+}
+
 /// A path in `folder` that is not taken: `name.kind`, else `name 2.kind` and so on.
 #[must_use]
 pub fn free_path(folder: &Path, name: &str, extension: &str) -> PathBuf {
@@ -115,6 +158,27 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, Kind::Picture);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_old_files_of_the_app_are_outdated() {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let now = SystemTime::UNIX_EPOCH + 100 * day;
+        let entry = |name: &str, age: u32| Entry {
+            path: name.into(),
+            kind: Kind::Picture,
+            name: name.into(),
+            changed: now - age * day,
+        };
+        let entries = [
+            entry("2026-12-26 14.05.09", 40),
+            entry("Giỏ hàng 2026-12-26 14.05.09 2", 40),
+            entry("2026-12-26 14.05.10", 10),
+            entry("Ảnh cưới", 90),
+        ];
+        let gone: Vec<PathBuf> = vec!["2026-12-26 14.05.09".into(), "Giỏ hàng 2026-12-26 14.05.09 2".into()];
+        assert_eq!(outdated(&entries, 30, now), gone);
+        assert!(outdated(&entries, 0, now).is_empty());
     }
 
     #[test]

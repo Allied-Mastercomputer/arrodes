@@ -1,13 +1,14 @@
 //! Hotkeys, the tray icon and the one running copy of the app.
 
-use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayWords};
+use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayWords, IN_TRAY};
 use arrodes_core::settings::{Deed, Hotkeys};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows::core::w;
+use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
 const ICON_SIDE: u32 = 32;
@@ -86,6 +87,22 @@ impl Shell for WindowsShell {
             .map_err(|e| PortError::failed("tray", e))?;
         self.tray = Some((tray, entries));
         Ok(())
+    }
+
+    fn set_open_at_login(&mut self, open: bool) -> PortResult<()> {
+        let (folder, name) = (w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("Arrodes"));
+        if !open {
+            // SAFETY: both texts are alive for the call. An entry that is not there is what was asked for.
+            let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, folder, name) };
+            return Ok(());
+        }
+        let program = std::env::current_exe().map_err(|e| PortError::failed("start with Windows", e))?;
+        let command = HSTRING::from(format!("\"{}\" {IN_TRAY}", program.display()));
+        let bytes = u32::try_from((command.len() + 1) * 2).unwrap_or_default();
+        // SAFETY: the texts are alive for the call, and `bytes` is the length of the command with its closing zero.
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, folder, name, REG_SZ.0, Some(command.as_ptr().cast()), bytes) }
+            .ok()
+            .map_err(|e| PortError::failed("start with Windows", e))
     }
 
     fn set_recording(&mut self, recording: bool) {

@@ -48,6 +48,10 @@ impl Screen for Pretend {
     fn pointer(&self) -> (i32, i32) {
         (-10, 10)
     }
+
+    fn front_title(&self) -> Option<String> {
+        Some("Giỏ hàng: 2/3".into())
+    }
 }
 
 impl Clipboard for Pretend {
@@ -126,8 +130,9 @@ impl Watcher for Pretend {
 }
 
 impl Files for Pretend {
-    fn save_picture(&self, _: &Bitmap, _: &Path) -> PortResult<()> {
+    fn save_picture(&self, _: &Bitmap, path: &Path) -> PortResult<()> {
         self.0.note("save");
+        self.0.note(format!("name {}", path.file_name().unwrap().to_string_lossy()));
         Ok(())
     }
 
@@ -153,6 +158,10 @@ impl Shell for PretendShell {
     }
 
     fn set_words(&mut self, _: TrayWords) -> PortResult<()> {
+        Ok(())
+    }
+
+    fn set_open_at_login(&mut self, _: bool) -> PortResult<()> {
         Ok(())
     }
 
@@ -192,8 +201,12 @@ fn stage(name: &str, cx: &mut TestAppContext) -> Stage {
         watcher: pretend.clone(),
         files: pretend,
     };
-    let places =
-        Places { settings: folder.join("settings.toml"), proposed: folder.join("made"), machine: "Test".into() };
+    let places = Places {
+        settings: folder.join("settings.toml"),
+        pictures: folder.join("pictures"),
+        videos: folder.join("videos"),
+        machine: "Test".into(),
+    };
     let calls = PretendShell::default();
     let shell = Box::new(calls.clone());
     let studio = cx.new(|cx| Studio::new(system, shell, places, cx));
@@ -280,6 +293,19 @@ fn a_recording_stopped_while_it_opens_is_still_closed(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(stage.asked.all().contains(&"finish".to_owned()), "{:?}", stage.asked.all());
+}
+
+#[gpui_kit::test]
+fn a_file_can_be_named_after_the_window(cx: &mut TestAppContext) {
+    let stage = stage("name", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.change_settings(|settings| settings.naming = Naming::WindowAndTime, cx);
+        studio.begin(Purpose::Picture, cx);
+        studio.picked(MAIN, cx);
+    });
+    cx.run_until_parked();
+    let asked = stage.asked.all();
+    assert!(asked.iter().any(|a| a.starts_with("name Giỏ hàng- 2-3 ") && a.ends_with(".png")), "{asked:?}");
 }
 
 #[gpui_kit::test]

@@ -9,7 +9,7 @@ use crate::area::Area;
 use crate::bitmap::Bitmap;
 use crate::capability::Capabilities;
 use crate::export::ExportPlan;
-use crate::settings::{Deed, Hotkeys};
+use crate::settings::{Deed, Hotkeys, KeysPlace};
 use crate::steps::Action;
 
 /// Why the system could not do what was asked.
@@ -61,6 +61,8 @@ pub trait Screen: Send + Sync {
     fn capture(&self, area: Area) -> PortResult<Shot>;
     /// Where the pointer is.
     fn pointer(&self) -> (i32, i32);
+    /// The title of the window in front, unless it is one of the app.
+    fn front_title(&self) -> Option<String>;
 }
 
 /// Puts things where the person can paste them.
@@ -103,6 +105,7 @@ pub struct RecordPlan {
     pub fps: u32,
     pub video_bps: u32,
     pub extras: Extras,
+    pub keys_place: KeysPlace,
 }
 
 /// What a finished recording was like.
@@ -189,10 +192,15 @@ pub trait Shell {
     /// Puts these hotkeys in place of the ones before, and returns those the system refused.
     fn set_hotkeys(&mut self, keys: &Hotkeys) -> Vec<Deed>;
     fn set_words(&mut self, words: TrayWords) -> PortResult<()>;
+    /// Whether the system starts the app, with `IN_TRAY`, when the person signs in.
+    fn set_open_at_login(&mut self, open: bool) -> PortResult<()>;
     /// The tray icon shows whether a recording runs.
     fn set_recording(&mut self, recording: bool);
     fn next_call(&mut self) -> Option<Call>;
 }
+
+/// The argument with which the app starts in the tray, without a window.
+pub const IN_TRAY: &str = "--tray";
 
 /// How often the app looks for calls and moves the countdown on. Short enough that a hotkey feels immediate.
 pub const POLL: Duration = Duration::from_millis(40);

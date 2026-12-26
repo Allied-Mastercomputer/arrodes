@@ -16,8 +16,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetIconInfo, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO, MONITORINFOF_PRIMARY,
+    DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO,
+    MONITORINFOF_PRIMARY,
 };
 
 /// A window smaller than this is a helper of some program, not something a person picks.
@@ -53,6 +54,21 @@ impl Screen for Desktop {
             Some((patch, (seen.left, seen.top)))
         });
         Ok(Shot { area, picture, pointer })
+    }
+
+    fn front_title(&self) -> Option<String> {
+        let (mut process, mut title) = (0, [0_u16; 256]);
+        // SAFETY: the calls only read; the title goes into a buffer passed with its length.
+        let length = unsafe {
+            let window = GetForegroundWindow();
+            GetWindowThreadProcessId(window, Some(&raw mut process));
+            if process == GetCurrentProcessId() {
+                return None;
+            }
+            GetWindowTextW(window, &mut title)
+        };
+        let title = String::from_utf16_lossy(&title[..usize::try_from(length).ok()?.min(title.len())]);
+        (!title.trim().is_empty()).then(|| title.trim().to_owned())
     }
 
     fn pointer(&self) -> (i32, i32) {
