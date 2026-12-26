@@ -4,6 +4,7 @@ description = "The Arrodes desktop app"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 allied-gpui.workspace = true

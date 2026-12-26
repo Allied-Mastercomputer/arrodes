@@ -25,3 +25,7 @@ Windows; on Linux the tests run, but there is no program to use yet.
 - `crates/arrodes`: the desktop app.
 
 Code that calls one system's API goes into a backend crate of its own, never into the core or the app.
+
+## License
+
+MIT OR Apache-2.0, at your option.

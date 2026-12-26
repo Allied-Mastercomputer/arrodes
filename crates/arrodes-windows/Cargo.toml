@@ -4,6 +4,7 @@ description = "The Windows backend of Arrodes: screen, recording, sound, keys an
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3", features = ["image-data"] }
