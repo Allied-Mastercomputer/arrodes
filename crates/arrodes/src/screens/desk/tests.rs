@@ -46,7 +46,8 @@ impl<'a> Walk<'a> {
 
     /// Lets everything that was begun come to rest. Two frames: the old windows go after the first of the new one.
     fn settle(&mut self) {
-        for _ in 0..3 {
+        for _ in 0..12 {
+            self.cx.executor().advance_clock(DRAWN / 2);
             self.cx.run_until_parked();
             let windows = self.cx.windows();
             for window in windows {

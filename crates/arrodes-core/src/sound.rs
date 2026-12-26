@@ -1,4 +1,6 @@
-//! Mixes the microphone and the system sound.
+//! Brings the microphone and the system sound into an even flow, and mixes them.
+
+use std::collections::VecDeque;
 
 /// Adds two streams of samples from -1 to 1 into `samples` samples of 16-bit sound. A stream that is too short is silent
 /// for the rest, so a source that sends nothing never holds the other one back.
@@ -15,9 +17,112 @@ pub fn mix(one: &[f32], other: &[f32], samples: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Sound of one device on its way. It comes in pieces of its own size and at its own time. A little is held back, so a piece
+/// that is late leaves no hole; without that every small delay would be heard as a crackle.
+#[derive(Debug)]
+pub struct Flow {
+    /// Pairs of 32-bit samples, left and right.
+    heard: VecDeque<u8>,
+    flowing: bool,
+    /// How often nothing new had come.
+    quiet: u8,
+    ready: usize,
+    most: usize,
+}
+
+/// Bytes of a pair of samples.
+const PAIR: usize = 8;
+/// After this many looks without anything new, what is left over belongs to a sound that has ended.
+const ENDED: u8 = 10;
+
+impl Flow {
+    /// `ready` samples are held back; with more than `most` waiting, the device runs ahead and the oldest are dropped.
+    #[must_use]
+    pub fn new(ready: usize, most: usize) -> Self {
+        Self { heard: VecDeque::new(), flowing: false, quiet: 0, ready, most }
+    }
+
+    pub fn hear(&mut self, new: &mut VecDeque<u8>) {
+        if !new.is_empty() {
+            self.quiet = 0;
+            self.heard.append(new);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.heard.clear();
+        self.flowing = false;
+    }
+
+    fn waiting(&self) -> usize {
+        self.heard.len() / PAIR * 2
+    }
+
+    /// At most `samples` samples from -1 to 1; none while too little has come to go on evenly.
+    pub fn take(&mut self, samples: usize) -> Vec<f32> {
+        if !self.flowing {
+            if self.waiting() < samples + self.ready {
+                self.quiet = self.quiet.saturating_add(1);
+                if self.quiet > ENDED {
+                    self.heard.clear();
+                }
+                return Vec::new();
+            }
+            self.flowing = true;
+        }
+        if self.waiting() > samples + self.most {
+            // whole pairs, so left and right never change places
+            let extra = (self.waiting() - samples - self.ready) / 2 * PAIR;
+            self.heard.drain(..extra);
+        }
+        self.flowing = self.waiting() >= samples;
+        let bytes: Vec<u8> = self.heard.drain(..self.waiting().min(samples) / 2 * PAIR).collect();
+        bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Samples that count up from `from`.
+    fn piece(from: u16, samples: u16) -> VecDeque<u8> {
+        (from..from + samples).flat_map(|i| f32::from(i).to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn a_piece_that_is_late_leaves_no_hole() {
+        let mut flow = Flow::new(8, 100);
+        flow.hear(&mut piece(0, 10));
+        assert!(flow.take(10).is_empty(), "too little to begin with");
+        flow.hear(&mut piece(10, 10));
+        let mut heard = flow.take(10);
+        // the next piece does not come in time
+        heard.extend(flow.take(8));
+        flow.hear(&mut piece(20, 10));
+        heard.extend(flow.take(10));
+        let all: Vec<f32> = (0..28).map(|i: u16| f32::from(i)).collect();
+        assert_eq!(heard, all);
+    }
+
+    #[test]
+    fn a_device_that_runs_ahead_is_brought_back() {
+        let mut flow = Flow::new(8, 20);
+        flow.hear(&mut piece(0, 100));
+        assert_eq!(flow.take(10).first(), Some(&82.0));
+        assert_eq!(flow.waiting(), 8);
+    }
+
+    #[test]
+    fn the_rest_of_an_old_sound_does_not_begin_the_next_one() {
+        let mut flow = Flow::new(8, 100);
+        flow.hear(&mut piece(0, 4));
+        for _ in 0..=ENDED {
+            assert_eq!(flow.take(10).len(), 0);
+        }
+        flow.hear(&mut piece(50, 20));
+        assert_eq!(flow.take(10).first(), Some(&50.0));
+    }
 
     fn samples(bytes: &[u8]) -> Vec<i16> {
         bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect()

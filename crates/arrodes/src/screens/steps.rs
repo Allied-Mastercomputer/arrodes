@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use allied_gpui::{Badge, Button, Checkbox, EmptyState, Icon, Look, StepRow, Styling, Tone, WindowBar, WindowFrame};
+use allied_gpui::{Button, Checkbox, EmptyState, Icon, Look, StepRow, Styling, Tone, WindowBar, WindowFrame};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     div, img, prelude::FluentBuilder, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
@@ -10,14 +10,13 @@ use gpui_kit::{
 };
 
 use super::support::{act, change, hint, title_bar, to_image};
-use crate::studio::{Notice, Studio, StudioEvent};
+use crate::studio::{Studio, StudioEvent};
 
 /// Pixels of the picture of a step on the screen: enough for a window at 200%.
 const SHOWN: u32 = 1200;
 
 struct Row {
     field: Entity<InputState>,
-    image: Arc<RenderImage>,
     _follow: Subscription,
 }
 
@@ -25,26 +24,23 @@ pub struct StepsScreen {
     studio: Entity<Studio>,
     rows: Vec<Row>,
     chosen: usize,
+    /// The picture of the chosen step. Only one is in memory: a hundred screens would fill it.
+    shown: Option<(usize, Arc<RenderImage>)>,
     machine: bool,
     copied: bool,
-    /// What just went well.
-    told: Option<&'static str>,
 }
 
 impl StepsScreen {
     pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
-        cx.subscribe_in(&studio, window, |screen, _, event: &StudioEvent, window, cx| match event {
-            StudioEvent::StepsChanged => screen.follow(window, cx),
-            StudioEvent::Notice(Notice::Done(text)) => {
-                screen.told = Some(*text);
-                cx.notify();
+        cx.subscribe_in(&studio, window, |screen, _, event: &StudioEvent, window, cx| {
+            if matches!(event, StudioEvent::StepsChanged) {
+                screen.follow(window, cx);
             }
-            _ => {}
         })
         .detach();
         // nobody could stop them without this window
         cx.on_release(|screen, cx| screen.studio.update(cx, Studio::stop_steps)).detach();
-        let mut screen = Self { studio, rows: Vec::new(), chosen: 0, machine: true, copied: false, told: None };
+        let mut screen = Self { studio, rows: Vec::new(), chosen: 0, shown: None, machine: true, copied: false };
         screen.follow(window, cx);
         screen
     }
@@ -54,10 +50,10 @@ impl StepsScreen {
         let steps: Vec<_> = {
             let steps = self.studio.read(cx).steps().all();
             self.rows.truncate(steps.len());
-            steps[self.rows.len()..].iter().map(|s| (s.sentence.clone(), s.picture.fitted(SHOWN, SHOWN))).collect()
+            steps[self.rows.len()..].iter().map(|step| step.sentence.clone()).collect()
         };
         let grew = !steps.is_empty();
-        for (sentence, picture) in steps {
+        for sentence in steps {
             let field = cx.new(|cx| InputState::new(window, cx).default_value(sentence));
             let follow = cx.subscribe_in(&field, window, |screen, field, event: &InputEvent, _, cx| {
                 let Some(index) = screen.rows.iter().position(|row| row.field == *field) else { return };
@@ -74,19 +70,32 @@ impl StepsScreen {
                 }
                 cx.notify();
             });
-            self.rows.push(Row { field, image: to_image(&picture), _follow: follow });
+            self.rows.push(Row { field, _follow: follow });
         }
         if grew {
             self.chosen = self.rows.len().saturating_sub(1);
-            (self.copied, self.told) = (false, None);
+            self.copied = false;
         }
         self.chosen = self.chosen.min(self.rows.len().saturating_sub(1));
         cx.notify();
     }
 
+    /// Makes the picture of the chosen step, and gives the memory of the one before back.
+    fn show_chosen(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.shown.as_ref().is_some_and(|(index, _)| *index == self.chosen && *index < self.rows.len()) {
+            return;
+        }
+        if let Some((_, old)) = self.shown.take() {
+            cx.drop_image(old, Some(window));
+        }
+        let picture = self.studio.read(cx).steps().all().get(self.chosen).map(|step| step.picture.open());
+        self.shown = picture.map(|picture| (self.chosen, to_image(&picture.fitted(SHOWN, SHOWN))));
+    }
+
     fn remove(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         // the row goes first: `follow` only cuts at the end
         self.rows.remove(index);
+        self.shown = None;
         if index <= self.chosen {
             self.chosen = self.chosen.saturating_sub(1);
         }
@@ -98,7 +107,8 @@ impl StepsScreen {
 
 impl Render for StepsScreen {
     #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.show_chosen(window, cx);
         let look = Look::of(cx);
         let (c, d) = (&look.color, &look.density);
         let studio = self.studio.read(cx);
@@ -145,14 +155,14 @@ impl Render for StepsScreen {
             .gap(d.stack_gap)
             .p(d.panel_padding)
             .bg(c.surface_sunken)
-            .children(self.rows.get(self.chosen).map(|row| {
+            .children(self.shown.clone().map(|(_, image)| {
                 div()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
                     .rounded(look.radius.control_lg)
                     .bg(c.surface_active)
-                    .child(img(row.image.clone()).size_full().object_fit(ObjectFit::Contain))
+                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
             }))
             .child(div().flex_none().text(&look.text.heading_14).child(caption))
             .child(
@@ -216,16 +226,18 @@ impl Render for StepsScreen {
                     .disabled(empty)
                     .on_click(act(cx, |screen: &mut Self, _, cx| {
                         let machine = screen.machine;
-                        screen.studio.update(cx, |studio, cx| studio.copy_steps(machine, cx));
-                        screen.copied = true;
-                        cx.notify();
+                        let this = cx.weak_entity();
+                        screen.studio.update(cx, |studio, cx| {
+                            studio.copy_steps(machine, cx, move |copied, cx| {
+                                let _ = this.update(cx, |screen, cx| {
+                                    screen.copied = copied;
+                                    cx.notify();
+                                });
+                            });
+                        });
                     })),
             );
         let title = title_bar(words.record_steps(), |window, _| window.remove_window(), cx);
-        let title = match self.told {
-            Some(text) => title.status(Badge::done(text)),
-            None => title,
-        };
         WindowFrame::new().child(title).child(div().flex().flex_1().min_h_0().child(list).child(shown)).child(bar)
     }
 }

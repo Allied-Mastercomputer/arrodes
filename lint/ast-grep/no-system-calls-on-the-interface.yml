@@ -1,0 +1,21 @@
+id: no-system-calls-on-the-interface
+language: rust
+severity: error
+message: the system is asked on the thread of the interface
+note: |
+  Opening, deleting and copying can wait for another program, and the system may enter the interface again while it works,
+  which ends the app. Clone the port and call it in `Studio::work`.
+files:
+  - crates/arrodes/src/**/*.rs
+rule:
+  any:
+    - pattern: $S.system.files.$CALL($$$A)
+    - pattern: $S.system.clipboard.$CALL($$$A)
+    - pattern: $S.system.films.$CALL($$$A)
+    - pattern: $S.system.recorder.$CALL($$$A)
+    - pattern: $S.system().files.$CALL($$$A)
+    - pattern: $S.system().clipboard.$CALL($$$A)
+constraints:
+  CALL:
+    not:
+      regex: ^clone$

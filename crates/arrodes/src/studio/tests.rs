@@ -6,8 +6,9 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use arrodes_core::capability::{Capabilities, Support};
+use arrodes_core::cue::Cue;
 use arrodes_core::port::{
-    Clipboard, Files, Films, Lettering, Letters, OwnWindows, Recorder, Screen, TrayWords, Watcher,
+    Clipboard, Files, Films, Lettering, Letters, OwnWindows, Recorder, Screen, Speaker, TrayWords, Watcher,
 };
 use arrodes_core::settings::Hotkeys;
 use gpui_kit::{AppContext, Entity, TestAppContext};
@@ -150,13 +151,21 @@ impl Files for Pretend {
         Ok(())
     }
 
+    fn reveal(&self, _: &Path) -> PortResult<()> {
+        Ok(())
+    }
+
     fn discard(&self, _: &Path) -> PortResult<()> {
         Ok(())
     }
 
-    fn drag_out(&self, _: &[PathBuf], _: Option<&Bitmap>) -> PortResult<()> {
-        Ok(())
+    fn drag_out(&self, _: &[PathBuf], _: Option<&Bitmap>) -> PortResult<bool> {
+        Ok(false)
     }
+}
+
+impl Speaker for Pretend {
+    fn play(&self, _: Cue, _: bool) {}
 }
 
 impl OwnWindows for Pretend {
@@ -167,6 +176,12 @@ impl OwnWindows for Pretend {
     fn place(&self, _: isize, _: Area) {}
 
     fn resize(&self, _: isize, _: u32, _: u32) {}
+
+    fn show_quietly(&self, _: isize, _: Area) {}
+
+    fn wants_motion(&self) -> bool {
+        true
+    }
 
     fn start_move(&self, _: isize) {}
 
@@ -224,7 +239,8 @@ pub fn system(asked: &Arc<Asked>) -> System {
         films: pretend.clone(),
         watcher: pretend.clone(),
         files: pretend.clone(),
-        own_windows: pretend,
+        own_windows: pretend.clone(),
+        speaker: pretend,
     }
 }
 

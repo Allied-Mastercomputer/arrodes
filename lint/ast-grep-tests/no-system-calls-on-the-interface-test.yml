@@ -1,0 +1,13 @@
+id: no-system-calls-on-the-interface
+valid:
+  - |
+    fn f() { let files = self.system.files.clone(); }
+  - |
+    fn f() { Self::work(cx, move || system.clipboard.put_files(&paths), then) }
+invalid:
+  - |
+    fn f() { self.system.files.show(path); }
+  - |
+    fn f() { let copied = self.system.clipboard.put_files(&paths); }
+  - |
+    fn f() { studio.system().files.discard(path); }

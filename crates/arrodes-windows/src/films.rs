@@ -65,7 +65,7 @@ fn film(clip: &MediaClip) -> Result<Film> {
 }
 
 /// A new, empty file for Windows to write into; an old one of that name is replaced.
-fn target(path: &Path) -> Result<StorageFile> {
+pub fn target(path: &Path) -> Result<StorageFile> {
     let folder = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default();
     StorageFolder::GetFolderFromPathAsync(&HSTRING::from(folder))?

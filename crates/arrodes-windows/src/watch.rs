@@ -6,7 +6,9 @@ use arrodes_core::port::{PortResult, Watcher};
 use arrodes_core::steps::Action;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint};
 
 use crate::input::{Heard, Input};
 
@@ -25,6 +27,10 @@ impl Watcher for HookWatcher {
         std::thread::spawn(move || {
             let names = Names::new();
             for event in incoming {
+                // pressing "Stop" or putting a step into words is not part of the way to the bug
+                if is_own(&event) {
+                    continue;
+                }
                 match event {
                     Heard::Down(at) => tell(Action::Click { at, target: names.as_ref().and_then(|n| n.at(at)) }),
                     Heard::Keys { text, command } if command || DOING.contains(&text.as_str()) => {
@@ -39,6 +45,20 @@ impl Watcher for HookWatcher {
             let _ = heard.send(event);
         })?;
         Ok(Box::new(input))
+    }
+}
+
+/// Whether it happened in a window of this program.
+fn is_own(event: &Heard) -> bool {
+    let mut process = 0;
+    // SAFETY: the calls only read which window is where and whose it is.
+    unsafe {
+        let window = match event {
+            Heard::Down((x, y)) => WindowFromPoint(POINT { x: *x, y: *y }),
+            Heard::Keys { .. } | Heard::Up => GetForegroundWindow(),
+        };
+        GetWindowThreadProcessId(window, Some(&raw mut process));
+        process == GetCurrentProcessId()
     }
 }
 

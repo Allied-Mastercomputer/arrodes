@@ -8,9 +8,14 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FOR
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, PostMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, GWL_EXSTYLE, HTCAPTION, LWA_ALPHA, SC_MOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    WDA_EXCLUDEFROMCAPTURE, WM_SYSCOMMAND, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE,
+    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_SYSCOMMAND, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
+
+/// A place left of and above the window: -1, -1 as the two halves of the number.
+pub const OUTSIDE: LPARAM = LPARAM(0xFFFF_FFFF);
 
 /// The windows of this process.
 pub struct AppWindows;
@@ -40,13 +45,36 @@ impl OwnWindows for AppWindows {
         };
     }
 
+    fn show_quietly(&self, window: isize, area: Area) {
+        let (width, height) = (area.width.cast_signed(), area.height.cast_signed());
+        // SAFETY: a wrong handle only makes the call fail.
+        let _ = unsafe {
+            let (window, how) = (HWND(window as *mut _), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(window, Some(HWND_TOPMOST), area.left, area.top, width, height, how)
+        };
+    }
+
+    fn wants_motion(&self) -> bool {
+        let mut wanted = BOOL::from(true);
+        // SAFETY: for this question Windows writes a BOOL to the pointer, which lives for the call.
+        let _ = unsafe {
+            let answer = Some((&raw mut wanted).cast());
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, answer, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))
+        };
+        wanted.as_bool()
+    }
+
     fn start_move(&self, window: isize) {
         // the command Windows gives itself when a title bar is dragged
         let command = WPARAM((SC_MOVE | HTCAPTION) as usize);
         // SAFETY: the message is only posted; a wrong handle makes the call fail.
         unsafe {
             let _ = ReleaseCapture();
-            let _ = PostMessageW(Some(HWND(window as *mut _)), WM_SYSCOMMAND, command, LPARAM(0));
+            let window = Some(HWND(window as *mut _));
+            // Windows keeps the end of the press to itself while it moves the window. The interface is told of it here, or it
+            // would wait for it and take no other press; the place lies outside, so nothing is clicked
+            let _ = PostMessageW(window, WM_LBUTTONUP, WPARAM(0), OUTSIDE);
+            let _ = PostMessageW(window, WM_SYSCOMMAND, command, LPARAM(0));
         }
     }
 

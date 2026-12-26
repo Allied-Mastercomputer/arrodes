@@ -9,7 +9,7 @@ const SHORTEST: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tool {
-    /// Moves the frame and pulls its edges.
+    /// Moves the frame and pulls its edges, and takes hold of marks.
     #[default]
     Select,
     Line,
@@ -51,6 +51,7 @@ impl Tool {
 enum Hold {
     Drawing(Mark),
     Framing { grip: Grip, from: (i32, i32), before: Area, now: Area },
+    Carrying { index: usize, from: Place, before: Mark, now: Mark },
 }
 
 /// A text that is being typed.
@@ -69,12 +70,14 @@ pub struct Editor {
     pub weight: Weight,
     hold: Option<Hold>,
     typing: Option<Typing>,
+    /// The mark that was pressed last, to be moved or taken away.
+    chosen: Option<usize>,
 }
 
 impl Editor {
     #[must_use]
     pub fn new(document: Document, ink: Ink, weight: Weight) -> Self {
-        Self { document, tool: Tool::default(), ink, weight, hold: None, typing: None }
+        Self { document, tool: Tool::default(), ink, weight, hold: None, typing: None, chosen: None }
     }
 
     #[must_use]
@@ -87,8 +90,42 @@ impl Editor {
     pub fn draft(&self) -> Option<&Mark> {
         match &self.hold {
             Some(Hold::Drawing(mark)) => Some(mark),
+            // what is hidden is only worked out again when it is let go; until then its edge is shown
+            Some(Hold::Carrying { now, .. }) if now.shape == Shape::Blur => Some(now),
             _ => None,
         }
+    }
+
+    /// The marks as they are now, also while one is being carried.
+    #[must_use]
+    pub fn marks(&self) -> Vec<Mark> {
+        let mut marks = self.document.marks().to_vec();
+        if let Some(Hold::Carrying { index, now, .. }) = &self.hold {
+            marks[*index] = now.clone();
+        }
+        marks
+    }
+
+    /// The mark that is chosen, where it is now.
+    #[must_use]
+    pub fn chosen(&self) -> Option<Mark> {
+        self.chosen.filter(|_| self.tool == Tool::Select).and_then(|index| self.marks().get(index).cloned())
+    }
+
+    /// Lets go of the chosen mark. Whether there was one.
+    pub fn unchoose(&mut self) -> bool {
+        let chosen = self.chosen().is_some();
+        self.chosen = None;
+        chosen
+    }
+
+    /// Takes the chosen mark away. Whether there was one.
+    pub fn remove_chosen(&mut self) -> bool {
+        let there = self.chosen().is_some();
+        if let Some(index) = self.chosen.take().filter(|_| there) {
+            self.document.remove(index);
+        }
+        there
     }
 
     /// The frame as it is now, also while it is being pulled.
@@ -112,12 +149,50 @@ impl Editor {
         grip.filter(|grip| self.tool == Tool::Select || *grip != Grip::Inside)
     }
 
+    /// Moves the region by some pixels, or its lower right corner when `corner` is set, as the arrow keys do.
+    pub fn nudge(&mut self, (x, y): (i32, i32), corner: bool) -> bool {
+        if self.tool != Tool::Select {
+            return false;
+        }
+        if let (Some(mark), Some(index)) = (self.chosen(), self.chosen) {
+            #[allow(clippy::cast_precision_loss, reason = "a few pixels")]
+            self.document.change(index, mark.moved((x as f32, y as f32)));
+            return true;
+        }
+        let frame = self.document.frame();
+        let (width, height) = (frame.width.cast_signed(), frame.height.cast_signed());
+        let (grip, from) = if corner {
+            (
+                Grip::Edges { left: false, top: false, right: true, bottom: true },
+                (frame.left + width, frame.top + height),
+            )
+        } else {
+            (Grip::Inside, (frame.left + width / 2, frame.top + height / 2))
+        };
+        self.finish_typing();
+        self.hold = Some(Hold::Framing { grip, from, before: frame, now: frame });
+        #[allow(clippy::cast_precision_loss, reason = "a picture has a few thousand pixels a side")]
+        let to = ((from.0 + x) as f32, (from.1 + y) as f32);
+        self.move_to(to);
+        self.release(to)
+    }
+
     /// `reach` is how near the pointer has to be to an edge.
     pub fn press(&mut self, at: Place, reach: i32) {
         self.finish_typing();
         let whole = round(at);
         let frame = self.document.frame();
-        if let Some(grip) = self.grip(at, reach) {
+        let grip = self.grip(at, reach);
+        #[allow(clippy::cast_precision_loss, reason = "a few pixels")]
+        let near = reach as f32;
+        // the one drawn last lies on top
+        let marks = self.document.marks().iter();
+        let index = marks.enumerate().rev().find(|(_, mark)| mark.is_at(at, near)).map(|(index, _)| index);
+        self.chosen = index.filter(|_| self.tool == Tool::Select && !matches!(grip, Some(Grip::Edges { .. })));
+        if let Some(index) = self.chosen {
+            let mark = self.document.marks()[index].clone();
+            self.hold = Some(Hold::Carrying { index, from: at, before: mark.clone(), now: mark });
+        } else if let Some(grip) = grip {
             self.hold = Some(Hold::Framing { grip, from: whole, before: frame, now: frame });
         } else if self.tool == Tool::Text {
             self.typing = Some(Typing { at, text: String::new() });
@@ -131,6 +206,7 @@ impl Editor {
         match &mut self.hold {
             Some(Hold::Drawing(mark)) => mark.to = at,
             Some(Hold::Framing { grip, from, before, now }) => *now = grip.drag(*before, *from, round(at), bounds),
+            Some(Hold::Carrying { from, before, now, .. }) => *now = before.moved((at.0 - from.0, at.1 - from.1)),
             None => {}
         }
     }
@@ -150,6 +226,14 @@ impl Editor {
                 self.document.reframe(now);
                 now != before
             }
+            Some(Hold::Carrying { index, from, now, .. }) => {
+                // a press only chooses it
+                let carried = (at.0 - from.0).hypot(at.1 - from.1) >= SHORTEST;
+                if carried {
+                    self.document.change(index, now);
+                }
+                carried
+            }
             None => false,
         }
     }
@@ -158,6 +242,7 @@ impl Editor {
     pub fn cancel(&mut self) {
         self.hold = None;
         self.typing = None;
+        self.chosen = None;
     }
 
     pub fn type_text(&mut self, text: String) {
@@ -217,6 +302,66 @@ mod tests {
         assert!(drag(&mut editor, (20.0, 20.0), (60.0, 50.0)));
         let mark = &editor.document().marks()[0];
         assert_eq!((mark.shape.clone(), mark.ink, mark.weight), (Shape::Frame, Ink::Blue, Weight::Small));
+    }
+
+    #[test]
+    fn the_arrow_keys_move_the_region_and_its_corner() {
+        let mut editor = editor(Tool::Select);
+        // away from the edges of the picture first
+        editor.nudge((-10, -10), true);
+        let before = editor.document().frame();
+        editor.nudge((3, 2), false);
+        let moved = editor.document().frame();
+        assert_eq!((moved.left, moved.top), (before.left + 3, before.top + 2));
+        assert_eq!((moved.width, moved.height), (before.width, before.height));
+        editor.nudge((-5, -4), true);
+        let smaller = editor.document().frame();
+        assert_eq!((smaller.width, smaller.height), (before.width - 5, before.height - 4));
+        assert_eq!((smaller.left, smaller.top), (moved.left, moved.top));
+        editor.tool = Tool::Arrow;
+        assert!(!editor.nudge((1, 0), false));
+    }
+
+    #[test]
+    fn a_mark_is_carried_taken_away_and_brought_back() {
+        let mut editor = editor(Tool::Arrow);
+        drag(&mut editor, (20.0, 20.0), (60.0, 20.0));
+        editor.tool = Tool::Select;
+        assert!(!drag(&mut editor, (40.0, 20.0), (41.0, 20.0)), "a press only chooses it");
+        assert_eq!(editor.chosen().unwrap().from, (20.0, 20.0));
+        assert!(drag(&mut editor, (40.0, 20.0), (50.0, 30.0)));
+        assert_eq!(editor.document().marks()[0].from, (30.0, 30.0));
+        assert!(editor.nudge((1, 0), false));
+        assert_eq!(editor.document().marks()[0].from, (31.0, 30.0));
+        assert!(editor.remove_chosen() && editor.document().marks().is_empty());
+        assert!(!editor.remove_chosen());
+        editor.undo();
+        assert_eq!(editor.document().marks()[0].from, (31.0, 30.0));
+        editor.undo();
+        editor.undo();
+        assert_eq!(editor.document().marks()[0].from, (20.0, 20.0));
+        editor.redo();
+        assert_eq!(editor.document().marks()[0].from, (30.0, 30.0));
+        // beside every mark the press is for the region again
+        editor.press((40.0, 60.0), 4);
+        assert!(editor.chosen().is_none());
+    }
+
+    #[test]
+    fn a_text_and_a_hidden_part_are_taken_from_within() {
+        let mut editor = editor(Tool::Blur);
+        drag(&mut editor, (20.0, 20.0), (60.0, 50.0));
+        editor.tool = Tool::Text;
+        editor.press((20.0, 60.0), 4);
+        editor.type_text("here".to_owned());
+        editor.finish_typing();
+        editor.tool = Tool::Select;
+        for (at, index) in [((40.0, 35.0), 0), ((30.0, 68.0), 1)] {
+            editor.press(at, 2);
+            assert_eq!(editor.chosen(), Some(editor.document().marks()[index].clone()));
+            editor.release(at);
+        }
+        assert!(editor.unchoose() && !editor.unchoose());
     }
 
     #[test]

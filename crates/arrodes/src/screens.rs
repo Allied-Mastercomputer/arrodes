@@ -6,6 +6,7 @@ mod card;
 mod desk;
 mod done;
 mod edit;
+mod fly;
 mod home;
 mod library;
 #[cfg(test)]
@@ -15,6 +16,7 @@ mod merge;
 mod pick;
 mod place;
 mod preferences;
+mod stack;
 mod steps;
 mod support;
 #[cfg(test)]

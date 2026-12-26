@@ -215,6 +215,26 @@ impl EditScreen {
             "z" if held.control && !held.shift => self.undo(cx),
             "y" | "z" if held.control => self.redo(cx),
             "enter" => self.done(cx),
+            // done copies and saves, which is what both ask for
+            "c" | "s" if held.control => self.done(cx),
+            "left" | "right" | "up" | "down" if !held.alt => {
+                let far = if held.control { 10 } else { 1 };
+                let by = match key {
+                    "left" => (-far, 0),
+                    "right" => (far, 0),
+                    "up" => (0, -far),
+                    _ => (0, far),
+                };
+                if self.editor.nudge(by, held.shift) {
+                    self.changed(cx);
+                }
+            }
+            "delete" | "backspace" => {
+                if self.editor.remove_chosen() {
+                    self.changed(cx);
+                }
+            }
+            "escape" if self.editor.unchoose() => cx.notify(),
             // the first one only puts the tool down: marks are not lost by one press
             "escape" if self.editor.tool != Tool::Select => self.take(Tool::Select, cx),
             "escape" => self.cancel(cx),
@@ -353,14 +373,13 @@ impl Render for EditScreen {
         let area = self.editor.frame();
         let frame = self.view.bounds(area);
         let picture = self.view.bounds(self.editor.document().shot().picture.bounds());
+        let chosen = self.editor.chosen().map(|mark| self.view.bounds(mark.bounds()));
         let marks: Vec<_> = self
             .editor
-            .document()
             .marks()
-            .iter()
+            .into_iter()
             .filter(|mark| mark.shape != arrodes_core::markup::Shape::Blur)
-            .chain(self.editor.draft())
-            .cloned()
+            .chain(self.editor.draft().cloned())
             .collect();
         let pointer = self.pointer.as_ref().filter(|_| self.editor.document().shows_pointer());
         let place = |bounds: Bounds<Pixels>, image: &Arc<RenderImage>| {
@@ -403,6 +422,7 @@ impl Render for EditScreen {
             .children(self.hidden.draw(self.view))
             .child(marks::draw(marks, self.view, cx))
             .child(SelectionFrame::new(frame).handles(true).shade())
+            .children(chosen.map(SelectionFrame::new))
             .child(
                 div()
                     .absolute()

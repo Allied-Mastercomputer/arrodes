@@ -7,14 +7,16 @@ use std::time::{Duration, Instant, SystemTime};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::compose::{join, Layout};
+use arrodes_core::cue::Cue;
 use arrodes_core::export::ExportPlan;
 use arrodes_core::library::{self, Entry};
 use arrodes_core::markup::Document;
 use arrodes_core::port::{
-    Call, Extras, Film, Monitor, PortError, PortResult, RecordPlan, Replay, Report, Shell, Shot, System, Take, POLL,
+    Call, Extras, Film, Monitor, PortError, PortResult, RecordPlan, Replay, Report, Shell, Shot, Speaker, System, Take,
+    POLL,
 };
 use arrodes_core::session::{Effect, Session};
-use arrodes_core::settings::{Deed, Naming, Settings, Source};
+use arrodes_core::settings::{hotkey_text, Deed, Naming, Settings, Source};
 use arrodes_core::steps::{Action, Steps};
 use gpui_kit::{Context, EventEmitter, Task};
 
@@ -46,6 +48,11 @@ pub enum Target {
     FrontWindow,
     LastRegion,
 }
+
+/// How long files can be taken back; a little longer than the answer with its button stays.
+const TAKE_BACK: Duration = Duration::from_secs(12);
+/// After this long, keeping the last moments has shown that it works on this machine.
+const TRUSTED: Duration = Duration::from_secs(60);
 
 /// How picking an area came to its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +98,26 @@ impl Picking {
 /// Something to tell the person in passing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
-    Done(&'static str),
+    Done(Answer),
     Failed(String),
+    /// A picture did not get to the disk; another folder may help.
+    NotSaved(String),
+}
+
+/// What went well, and what can be done next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub text: String,
+    pub next: Next,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    Nothing,
+    /// Look at the folder in which it was put.
+    Folder(PathBuf),
+    /// Take the files back that were just thrown away.
+    Undo,
 }
 
 /// What happened. Each screen follows the ones it shows.
@@ -117,6 +142,8 @@ pub enum StudioEvent {
     ReplaySaved(PathBuf),
     StepsChanged,
     LibraryChanged,
+    /// Another program has taken these files.
+    Dropped(Vec<PathBuf>),
     SettingsChanged,
     /// The last moments are wanted, but they are not being kept.
     ReplayWanted,
@@ -134,6 +161,13 @@ pub struct Places {
     pub pictures: PathBuf,
     pub videos: PathBuf,
     pub machine: String,
+}
+
+impl Places {
+    /// A file that is there while the last moments have only just begun to be kept.
+    fn keeping(&self) -> PathBuf {
+        self.settings.with_file_name("keeping")
+    }
 }
 
 /// A recording from its plan to its file.
@@ -162,6 +196,8 @@ pub struct Studio {
     steps: Steps,
     watching: Option<Watching>,
     entries: Vec<Entry>,
+    /// Files on their way to the bin, the oldest first.
+    leaving: Vec<(Vec<PathBuf>, Task<()>)>,
     /// The window that was in front when the capture began, for the name of the file.
     front: Option<String>,
     target: Target,
@@ -169,6 +205,8 @@ pub struct Studio {
     typing_hotkey: bool,
     /// While files are being dragged out.
     dragging: bool,
+    /// Whether the last picture did not get to the disk.
+    unsaved: bool,
     /// The seconds of the countdown and of the recording the screens know of.
     told: (Option<u64>, Option<u64>),
     /// What went wrong before anybody could be told.
@@ -193,6 +231,13 @@ impl Studio {
                 (Settings::default(), Some(error.to_string()))
             }
         };
+        let (mut settings, keeping) = (settings, places.keeping());
+        let put_off = settings.replay && keeping.exists();
+        if put_off {
+            // it would bring the app down again, and again at the next start
+            settings.replay = false;
+            let _ = settings.save(&places.settings);
+        }
         let poll = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(POLL).await;
             if this.update(cx, Self::poll).is_err() {
@@ -211,10 +256,12 @@ impl Studio {
             steps: Steps::default(),
             watching: None,
             entries: Vec::new(),
+            leaving: Vec::new(),
             front: None,
             target: Target::default(),
             typing_hotkey: false,
             dragging: false,
+            unsaved: false,
             told: (None, None),
             early: Vec::new(),
             waiting: None,
@@ -226,6 +273,10 @@ impl Studio {
         let words = studio.shell.set_words(studio.words().tray());
         // nobody listens yet
         studio.early = problem.into_iter().chain(words.err().map(|error| error.to_string())).collect();
+        if put_off {
+            let said = studio.words().replay_put_off().to_owned();
+            studio.early.push(said);
+        }
         studio.follow_replay_setting(cx);
         studio.throw_away_outdated(cx);
         studio
@@ -304,7 +355,7 @@ impl Studio {
 
     /// Starts a picture or a video from the source that is set. While a count runs, it ends the count instead.
     pub fn begin(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
-        crate::log::note(format_args!("begin {purpose:?}"));
+        arrodes_core::log::note(format_args!("begin {purpose:?}"));
         if self.counting.is_some() {
             self.end_count(cx);
             return;
@@ -315,7 +366,12 @@ impl Studio {
             self.shoot_now(area, false, cx);
             return;
         }
-        if self.picking.is_some() || self.recording.plan.is_some() {
+        // the same key again takes it back
+        if self.picking.is_some() {
+            self.cancel_picking(cx);
+            return;
+        }
+        if self.recording.plan.is_some() {
             return;
         }
         if purpose == Purpose::Picture && self.target == Target::Everything {
@@ -330,9 +386,9 @@ impl Studio {
             cx.emit(StudioEvent::PickingEnded(PickingEnd::Cancelled));
             return;
         };
-        crate::log::note(format_args!("captured {} x {}", desktop.width, desktop.height));
+        arrodes_core::log::note(format_args!("captured {} x {}", desktop.width, desktop.height));
         let (source, windows) = (self.settings.source, self.system.screen.windows());
-        crate::log::note(format_args!("{} windows", windows.len()));
+        arrodes_core::log::note(format_args!("{} windows", windows.len()));
         let picking = Picking { purpose, source, shot: Arc::new(shot), monitors, windows };
         let known = self.known_target(&picking);
         self.picking = Some(picking.clone());
@@ -373,7 +429,13 @@ impl Studio {
     }
 
     pub fn capture_last_region(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(region) = self.settings.last_region else {
+        // its monitor may have been unplugged since
+        let there = self.system.screen.monitors();
+        let last = self.settings.last_region.filter(|region| {
+            let area = Area::from(*region);
+            there.iter().any(|monitor| area.within(monitor.area).is_some())
+        });
+        let Some(region) = last else {
             self.begin(Purpose::Picture, cx);
             return;
         };
@@ -393,6 +455,7 @@ impl Studio {
             for left in (1..=delay).rev() {
                 let told = this.update(cx, |studio, cx| {
                     studio.waiting = Some(Waiting { left, area });
+                    studio.cue(Cue::Tick);
                     cx.emit(StudioEvent::WaitingChanged);
                 });
                 if told.is_err() {
@@ -432,7 +495,7 @@ impl Studio {
             move || recorder.microphone_problem(),
             |studio, problem, cx| {
                 if let Some(problem) = &problem {
-                    crate::log::note(format_args!("microphone: {problem}"));
+                    arrodes_core::log::note(format_args!("microphone: {problem}"));
                 }
                 if std::mem::replace(&mut studio.mute, problem.is_some()) != problem.is_some() {
                     cx.emit(StudioEvent::SettingsChanged);
@@ -488,6 +551,12 @@ impl Studio {
         }
     }
 
+    /// Whether the last picture did not get to the disk. It is told until one does.
+    #[must_use]
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved
+    }
+
     #[must_use]
     pub fn is_picking(&self) -> bool {
         self.picking.is_some()
@@ -527,6 +596,7 @@ impl Studio {
             Self::report::<()>(Err(PortError::EmptyArea), cx);
             return;
         };
+        self.cue(Cue::Shutter);
         let file = (!edit).then(|| {
             self.copy_document(&document, cx);
             self.save_document(&document, cx)
@@ -572,10 +642,15 @@ impl Studio {
             cx,
             move || system.files.save_picture(&document.render(&*system.letters), &path),
             |studio, saved, cx| match saved {
-                Ok(()) => studio.refresh_library(cx),
+                Ok(()) => {
+                    studio.unsaved = false;
+                    studio.refresh_library(cx);
+                }
                 Err(error) => {
+                    studio.unsaved = true;
                     let text = format!("{error}. {}", studio.words().still_on_clipboard());
-                    cx.emit(StudioEvent::Notice(Notice::Failed(text)));
+                    cx.emit(StudioEvent::Notice(Notice::NotSaved(text)));
+                    cx.emit(StudioEvent::LibraryChanged);
                 }
             },
         );
@@ -683,11 +758,18 @@ impl Studio {
 
     fn open_take(&mut self, cx: &mut Context<'_, Self>) {
         let Some(mut plan) = self.recording.plan.clone() else { return };
-        plan.extras = self.settings.extras();
-        let recorder = self.system.recorder.clone();
+        // both can be changed in the bar until the start
+        (plan.extras, plan.fps) = (self.settings.extras(), self.settings.fps);
+        let (recorder, speaker) = (self.system.recorder.clone(), self.speaker());
         Self::work(
             cx,
-            move || recorder.start(plan),
+            move || {
+                // to its end: the recording may hear what the machine plays
+                if let Some(speaker) = speaker {
+                    speaker.play(Cue::Start, true);
+                }
+                recorder.start(plan)
+            },
             |studio, take, cx| {
                 let Some(mut take) = Self::report(take, cx) else {
                     studio.recording = Recording::default();
@@ -707,9 +789,12 @@ impl Studio {
     fn close_take(&mut self, cx: &mut Context<'_, Self>) {
         // still opening: `open_take` closes it as soon as it is there
         let Some(take) = self.recording.take.take() else { return };
-        let clipboard = self.system.clipboard.clone();
+        let (clipboard, speaker) = (self.system.clipboard.clone(), self.speaker());
         let job = move || {
             let report = take.finish()?;
+            if let Some(speaker) = speaker {
+                speaker.play(Cue::Stop, false);
+            }
             clipboard.put_files(std::slice::from_ref(&report.path))?;
             Ok(report)
         };
@@ -717,12 +802,24 @@ impl Studio {
             studio.recording = Recording::default();
             if let Some(report) = Self::report(report, cx) {
                 Self::tell_problems(&report, cx);
-                studio.notice(Words::video_ready, cx);
                 cx.emit(StudioEvent::Recorded(report.path));
             }
             studio.refresh_library(cx);
             studio.follow(Effect::Nothing, cx);
         });
+    }
+
+    /// The speaker, unless the person wants it quiet.
+    fn speaker(&self) -> Option<Arc<dyn Speaker>> {
+        self.settings.sounds.then(|| self.system.speaker.clone())
+    }
+
+    fn cue(&self, cue: Cue) {
+        // a recording would hear it
+        let heard = self.recording.take.is_some() && self.settings.system_sound;
+        if let Some(speaker) = self.speaker().filter(|_| !heard) {
+            speaker.play(cue, false);
+        }
     }
 
     fn tell_problems(report: &Report, cx: &mut Context<'_, Self>) {
@@ -766,14 +863,18 @@ impl Studio {
         let system = self.system.clone();
         let to = self.new_path(plan.format.extension());
         let job = move || {
-            system.films.export(&from, &plan, &to)?;
+            if let Err(error) = system.films.export(&from, &plan, &to) {
+                // half a file is worth nothing and would stand in the library
+                let _ = std::fs::remove_file(&to);
+                return Err(error);
+            }
             system.clipboard.put_files(std::slice::from_ref(&to))?;
             Ok(to)
         };
         Self::work(cx, job, |studio, written, cx| {
             let written = Self::report(written, cx);
             if written.is_some() {
-                studio.notice(Words::video_ready, cx);
+                studio.answer(studio.words().video_ready(), Next::Folder(studio.video_folder().to_owned()), cx);
                 studio.refresh_library(cx);
             }
             then(studio, written, cx);
@@ -788,9 +889,18 @@ impl Studio {
         if let Some(old) = self.replay.take() {
             cx.background_executor().spawn(async move { drop(old) }).detach();
         }
+        let keeping = self.places.keeping();
+        let _ = std::fs::remove_file(&keeping);
         if !self.settings.replay {
             return;
         }
+        // it stands there until keeping has gone well for a while; after a crash the next start finds it
+        let _ = std::fs::write(&keeping, "");
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(TRUSTED).await;
+            let _ = std::fs::remove_file(&keeping);
+        })
+        .detach();
         let monitors = self.system.screen.monitors();
         let Some(monitor) = monitors.iter().find(|m| m.primary).or(monitors.first()).copied() else { return };
         let (recorder, keep) = (self.system.recorder.clone(), self.settings.replay_length());
@@ -830,7 +940,6 @@ impl Studio {
             }
             if let Some(report) = Self::report(saved, cx) {
                 Self::tell_problems(&report, cx);
-                studio.notice(Words::replay_saved, cx);
                 cx.emit(StudioEvent::ReplaySaved(report.path));
                 studio.refresh_library(cx);
             }
@@ -902,11 +1011,26 @@ impl Studio {
         self.steps.markdown(self.settings.language, false, with_machine.then_some(self.places.machine.as_str()))
     }
 
-    pub fn copy_steps(&mut self, with_machine: bool, cx: &mut Context<'_, Self>) {
-        let copied = self.system.clipboard.put_text(&self.steps_text(with_machine));
-        if Self::report(copied, cx).is_some() {
-            self.notice(Words::copied, cx);
-        }
+    /// Copies the text of the steps. `then` hears whether it worked.
+    pub fn copy_steps(
+        &mut self,
+        with_machine: bool,
+        cx: &mut Context<'_, Self>,
+        then: impl FnOnce(bool, &mut Context<'_, Self>) + 'static,
+    ) {
+        let (clipboard, text) = (self.system.clipboard.clone(), self.steps_text(with_machine));
+        let said = self.words().copied_text();
+        Self::work(
+            cx,
+            move || clipboard.put_text(&text),
+            move |studio, copied, cx| {
+                let copied = Self::report(copied, cx).is_some();
+                if copied {
+                    studio.answer(said, Next::Nothing, cx);
+                }
+                then(copied, cx);
+            },
+        );
     }
 
     /// Writes the text and the pictures into a folder of their own.
@@ -916,7 +1040,7 @@ impl Studio {
         let (steps, files, folder) = (self.steps.clone(), self.system.files.clone(), self.new_path(""));
         let job = move || {
             for (i, step) in steps.all().iter().enumerate() {
-                files.save_picture(&step.picture, &folder.join(Steps::picture_name(i)))?;
+                files.save_picture(&step.picture.open(), &folder.join(Steps::picture_name(i)))?;
             }
             std::fs::create_dir_all(&folder)
                 .and_then(|()| std::fs::write(folder.join(library::STEPS_FILE), text))
@@ -924,7 +1048,7 @@ impl Studio {
         };
         Self::work(cx, job, |studio, saved, cx| {
             if Self::report(saved, cx).is_some() {
-                studio.notice(Words::steps_saved, cx);
+                studio.answer(studio.words().steps_saved(), Next::Folder(studio.picture_folder().to_owned()), cx);
                 studio.refresh_library(cx);
             }
         });
@@ -939,6 +1063,9 @@ impl Studio {
             move || library::scan_all(&folders),
             |studio, entries, cx| {
                 studio.entries = entries;
+                // what is on its way to the bin is not shown again
+                let leaving: Vec<&PathBuf> = studio.leaving.iter().flat_map(|(paths, _)| paths).collect();
+                studio.entries.retain(|entry| !leaving.contains(&&entry.path));
                 cx.emit(StudioEvent::LibraryChanged);
             },
         );
@@ -949,6 +1076,10 @@ impl Studio {
         let (days, files) = (self.settings.keep_days, self.system.files.clone());
         let folders = [self.picture_folder().to_owned(), self.video_folder().to_owned()];
         let job = move || {
+            for cut_off in library::unfinished(&folders[1]) {
+                arrodes_core::log::note("a video that a crash has cut off is thrown away");
+                files.discard(&cut_off)?;
+            }
             let old = library::outdated(&library::scan_all(&folders), days, SystemTime::now());
             old.iter().try_for_each(|path| files.discard(path))
         };
@@ -970,9 +1101,30 @@ impl Studio {
         };
         Self::work(cx, job, |studio, copied, cx| {
             if Self::report(copied, cx).is_some() {
-                studio.notice(Words::copied, cx);
+                studio.answer(studio.words().copied_files(1), Next::Nothing, cx);
             }
         });
+    }
+
+    /// Copies files as they are. `then` hears whether it worked.
+    pub fn copy_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<'_, Self>,
+        then: impl FnOnce(bool, &mut Context<'_, Self>) + 'static,
+    ) {
+        let (clipboard, count) = (self.system.clipboard.clone(), paths.len());
+        Self::work(
+            cx,
+            move || clipboard.put_files(&paths),
+            move |studio, copied, cx| {
+                let copied = Self::report(copied, cx).is_some();
+                if copied {
+                    studio.answer(studio.words().copied_files(count), Next::Nothing, cx);
+                }
+                then(copied, cx);
+            },
+        );
     }
 
     /// Copies entries: one as [`Self::copy_entry`] does, several as files.
@@ -981,11 +1133,7 @@ impl Studio {
             self.copy_entry(entry, cx);
             return;
         }
-        let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
-        let copied = self.system.clipboard.put_files(&paths);
-        if Self::report(copied, cx).is_some() {
-            self.notice(Words::copied, cx);
-        }
+        self.copy_files(entries.iter().map(|entry| entry.path.clone()).collect(), cx, |_, _| {});
     }
 
     /// Lets the person drop files into another program. Call it while the mouse button is held.
@@ -999,14 +1147,39 @@ impl Studio {
             let dropped = files.drag_out(&paths, picture.as_deref());
             let _ = this.update(cx, |studio, cx| {
                 studio.dragging = false;
-                Self::report(dropped, cx);
+                if Self::report(dropped, cx) == Some(true) {
+                    cx.emit(StudioEvent::Dropped(paths));
+                }
             });
         })
         .detach();
     }
 
-    /// Moves files to the bin, from which the person can take them back.
+    /// Takes files out of the library. They go to the bin of the system when the time to take them back is over.
     pub fn discard(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
+        self.entries.retain(|entry| !paths.contains(&entry.path));
+        let count = paths.len();
+        let going = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TAKE_BACK).await;
+            let _ = this.update(cx, |studio, cx| {
+                // the oldest goes first; this ends the task that runs here
+                let (paths, _task) = studio.leaving.remove(0);
+                studio.throw_away(paths, cx);
+            });
+        });
+        self.leaving.push((paths, going));
+        cx.emit(StudioEvent::LibraryChanged);
+        self.answer(self.words().thrown_away(count), Next::Undo, cx);
+    }
+
+    /// Takes back what was thrown away last.
+    pub fn take_back(&mut self, cx: &mut Context<'_, Self>) {
+        if self.leaving.pop().is_some() {
+            self.refresh_library(cx);
+        }
+    }
+
+    fn throw_away(&self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
         let files = self.system.files.clone();
         Self::work(
             cx,
@@ -1018,10 +1191,39 @@ impl Studio {
         );
     }
 
+    /// The app ends: what waits to go to the bin goes now.
+    pub fn finish_leaving(&mut self) {
+        let _ = std::fs::remove_file(self.places.keeping());
+        let files = self.system.files.clone();
+        let paths: Vec<PathBuf> = self.leaving.drain(..).flat_map(|(paths, _)| paths).collect();
+        // on a thread of its own: the system talks to the windows of the thread that asks, and those are busy now
+        let going = std::thread::spawn(move || paths.iter().for_each(|path| drop(files.discard(path))));
+        let _ = going.join();
+    }
+
+    /// Opens the folder of a file, with the file chosen in it.
+    pub fn reveal(&mut self, path: &Path, cx: &mut Context<'_, Self>) {
+        let (files, path) = (self.system.files.clone(), path.to_owned());
+        Self::work(
+            cx,
+            move || files.reveal(&path),
+            |_, shown, cx| {
+                Self::report(shown, cx);
+            },
+        );
+    }
+
     /// Opens a file with its program, or a folder.
     pub fn show(&mut self, path: &Path, cx: &mut Context<'_, Self>) {
-        let shown = self.system.files.show(path);
-        Self::report(shown, cx);
+        // another program has to start; the windows do not wait for it
+        let (files, path) = (self.system.files.clone(), path.to_owned());
+        let job = move || {
+            arrodes_core::log::note("open a file or a folder with its program");
+            files.show(&path)
+        };
+        Self::work(cx, job, |_, shown, cx| {
+            Self::report(shown, cx);
+        });
     }
 
     // ---- settings ----
@@ -1076,6 +1278,10 @@ impl Studio {
         self.refused = self.shell.set_hotkeys(&self.settings.hotkeys);
         self.save_settings(cx);
         cx.emit(StudioEvent::SettingsChanged);
+        if !self.refused.contains(&deed) {
+            let keys = hotkey_text(self.settings.hotkeys.get(deed));
+            self.answer(self.words().keys_changed(&keys, deed), Next::Nothing, cx);
+        }
         Ok(())
     }
 
@@ -1107,6 +1313,9 @@ impl Studio {
         if effect != Effect::Nothing {
             self.follow(effect, cx);
         } else if seconds != self.told {
+            if seconds.0.is_some() {
+                self.cue(Cue::Tick);
+            }
             cx.emit(StudioEvent::RecordingChanged);
         }
         self.told = seconds;
@@ -1151,8 +1360,9 @@ impl Studio {
         result.map_err(|error| cx.emit(StudioEvent::Notice(Notice::Failed(error.to_string())))).ok()
     }
 
-    fn notice(&self, text: impl FnOnce(Words) -> &'static str, cx: &mut Context<'_, Self>) {
-        cx.emit(StudioEvent::Notice(Notice::Done(text(self.words()))));
+    /// Says in the window at hand that something went well.
+    pub fn answer(&self, text: impl Into<String>, next: Next, cx: &mut Context<'_, Self>) {
+        cx.emit(StudioEvent::Notice(Notice::Done(Answer { text: text.into(), next })));
     }
 
     /// Runs `job` away from the interface and hands its result back to the studio.

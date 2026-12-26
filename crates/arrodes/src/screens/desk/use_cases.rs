@@ -201,7 +201,7 @@ fn go_on_from_the_card(cx: &mut TestAppContext) {
     user.desk.update(user.cx, |desk, cx| desk.close(Slot::Home, cx));
     user.has_a_picture();
     user.presses(Slot::Card, "Folder");
-    user.got(&["show pictures"]);
+    user.got(&["reveal png"]);
     user.presses(Slot::Card, "Annotate");
     user.sees(&["Edit"]);
     user.presses(Slot::Edit, "Done");
@@ -400,18 +400,33 @@ fn find_choose_and_use_what_was_made(cx: &mut TestAppContext) {
     user.presses(Slot::Library, "All");
     user.types(Slot::Library, "escape ctrl-a");
     user.presses(Slot::Library, "Move to the bin");
+    assert_eq!(count(&mut user), 0);
+    user.got_nothing_like("bin");
+    user.waits(13);
     user.got(&["bin"]);
     assert_eq!(count(&mut user), 0);
 }
 
 #[gpui_kit::test]
-fn copy_a_recent_thing_from_the_main_window(cx: &mut TestAppContext) {
+fn open_a_recent_thing_from_the_main_window(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-recent", cx, nothing_wrong);
     user.has_a_picture();
-    user.machine.did();
+    user.presses(Slot::Card, "Close the card");
     let name = newest(&mut user);
     user.presses(Slot::Home, &name);
-    user.got(&["copy picture"]);
+    user.sees(&["Edit", "Home"]);
+    user.presses(Slot::Edit, "Cancel");
+    // the two would have the same name, and the person of this test finds things by their names
+    std::thread::sleep(Duration::from_secs(1));
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.presses(Slot::Done, "window-close");
+    let name = newest(&mut user);
+    assert!(!user.can_press(Slot::Home, "toast"), "it would lie over the tile");
+    user.presses(Slot::Home, &name);
+    user.sees(&["Done", "Home"]);
 }
 
 // ---- settings and the tray ----
@@ -465,6 +480,19 @@ fn a_full_disk_is_told_and_the_picture_can_still_be_pasted(cx: &mut TestAppConte
     user.has_a_picture();
     user.got(&["copy picture"]);
     assert!(user.windows().contains("Notice"));
+    let unsaved = |user: &User<'_>| user.studio.read_with(user.cx, |studio, _| studio.is_unsaved());
+    assert!(unsaved(&user));
+    // another folder, where there is room
+    user.presses(Slot::Notice, "Choose another folder");
+    let folder = std::env::temp_dir().join(format!("arrodes-room-{}", std::process::id()));
+    let chosen = folder.clone();
+    user.cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    user.settle();
+    user.machine.faults.disk_full.store(false, Ordering::Relaxed);
+    user.has_a_picture();
+    assert!(!unsaved(&user));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[gpui_kit::test]
@@ -613,8 +641,11 @@ const EVERYTHING: &[&str] = &[
     "limit",
     "20 MB",
     "50 MB",
-    "fps",
-    "60",
+    "15 fps",
+    "30 fps",
+    "60 fps",
+    "Undo",
+    "Close",
     "naming",
     "keep",
     "Never",
@@ -763,7 +794,7 @@ fn drag_the_card_and_the_bar_out_of_the_way(cx: &mut TestAppContext) {
     user.drags_onto(Slot::Card, "Folder", "Annotate");
     user.got(&["move the window"]);
     user.presses(Slot::Card, "Folder");
-    user.got(&["show pictures"]);
+    user.got(&["reveal png"]);
     user.presses(Slot::Home, "Record");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.drags_onto(Slot::Bar, "Keys", "Clicks");
@@ -781,8 +812,14 @@ fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
     for switch in ["Microphone", "System sound", "Keys", "Clicks", "Webcam"] {
         user.presses(Slot::Bar, switch);
     }
+    user.presses(Slot::Bar, "60 fps");
     user.presses(Slot::Bar, "Start");
-    user.got(&["record 500x300 microphone false"]);
+    user.got(&["record 500x300 microphone false 60 fps"]);
+    user.presses(Slot::Bar, "Stop");
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "15 fps");
+    user.presses(Slot::Bar, "30 fps");
 }
 
 // ---- the rest of the settings, the library and the steps ----
@@ -1090,7 +1127,7 @@ fn turn_the_last_moments_off_again(cx: &mut TestAppContext) {
     user.calls(Call::Deed(Deed::Replay));
     user.got(&["save the last 15 s"]);
     user.presses(Slot::Replay, "Folder");
-    user.got(&["show videos"]);
+    user.got(&["reveal mp4"]);
     user.presses(Slot::Replay, "Turn off");
     assert!(!settings(&mut user).replay);
     user.presses(Slot::Replay, "Close the card");
@@ -1143,7 +1180,8 @@ fn old_files_go_to_the_bin_at_the_start(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&places.pictures).unwrap();
     std::fs::write(&places.settings, "keep_days = 30").unwrap();
     for file in ["2020-01-01 10.00.00.png", "holiday.png"] {
-        let file = std::fs::File::create(places.pictures.join(file)).unwrap();
+        std::fs::write(places.pictures.join(file), "x").unwrap();
+        let file = std::fs::File::options().append(true).open(places.pictures.join(file)).unwrap();
         file.set_modified(std::time::SystemTime::now() - Duration::from_hours(24 * 90)).unwrap();
     }
     let mut user = User::starts_in(places, cx, nothing_wrong);
@@ -1160,7 +1198,7 @@ fn every_choice_of_the_settings(cx: &mut TestAppContext) {
     });
     user.presses(Slot::Home, "Settings");
     let pages: [(&str, &[(&str, &str)]); 3] = [
-        ("Recording and export", &[("limit", "10 MB"), ("fps", "60"), ("keys-place", "Bottom, right")]),
+        ("Recording and export", &[("limit", "10 MB"), ("keys-place", "Bottom, right")]),
         ("Files", &[("naming", "Window name + time"), ("keep", "After 90 days"), ("keep", "Never")]),
         ("General", &[("card", "Until closed"), ("appearance", "As Windows"), ("appearance", "Dark")]),
     ];
@@ -1172,7 +1210,7 @@ fn every_choice_of_the_settings(cx: &mut TestAppContext) {
         }
     }
     let s = settings(&mut user);
-    assert_eq!((s.limit_mb, s.fps, s.keep_days, s.card_seconds), (10, 60, 0, 0));
+    assert_eq!((s.limit_mb, s.keep_days, s.card_seconds), (10, 0, 0));
     user.has_a_picture();
     assert!(newest(&mut user).starts_with("Cart "));
     user.leaves(Slot::Card);
@@ -1586,6 +1624,376 @@ fn join_one_picture_after_the_other(cx: &mut TestAppContext) {
     }
     user.sees(&["Home", "Merge"]);
     assert!(user.can_press(Slot::Merge, "piece 2") && !user.can_press(Slot::Merge, "piece 3"));
+}
+
+/// Everything that is copied is answered where it was asked for, and nothing is said when it did not work.
+#[gpui_kit::test]
+fn every_copy_is_answered(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-answers", cx, nothing_wrong);
+    user.has_a_picture();
+    user.presses(Slot::Card, "Close the card");
+    let name = newest(&mut user);
+    let broken = |user: &User<'_>, broken: bool| user.machine.faults.no_clipboard.store(broken, Ordering::Relaxed);
+
+    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Library, &name);
+    broken(&user, true);
+    user.presses(Slot::Library, "Copy");
+    assert!(!user.can_press(Slot::Library, "toast"));
+    broken(&user, false);
+    user.presses(Slot::Library, "Copy");
+    assert!(user.can_press(Slot::Library, "toast"));
+    user.leaves(Slot::Library);
+    user.waits(12);
+    assert!(!user.can_press(Slot::Library, "toast"), "it goes by itself");
+    user.types(Slot::Library, "escape ctrl-c");
+    assert!(!user.can_press(Slot::Library, "toast"), "nothing was chosen, so nothing was copied");
+    user.types(Slot::Library, "ctrl-a ctrl-c");
+    assert!(user.can_press(Slot::Library, "toast"));
+
+    user.presses(Slot::Home, "Record steps");
+    user.presses(Slot::Steps, "Start");
+    user.machine.elsewhere(Action::Typing);
+    user.settle();
+    user.presses(Slot::Steps, "Stop");
+    broken(&user, true);
+    user.presses(Slot::Steps, "Copy as Markdown");
+    assert!(!user.can_press(Slot::Steps, "Copied"));
+    broken(&user, false);
+    user.presses(Slot::Steps, "Copy as Markdown");
+    assert!(user.can_press(Slot::Steps, "Copied") && user.can_press(Slot::Steps, "toast"));
+    user.presses(Slot::Steps, "Save as a folder");
+    user.presses(Slot::Steps, "Open the folder");
+    user.got(&["show pictures"]);
+}
+
+#[gpui_kit::test]
+fn take_back_what_was_thrown_away(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-undo", cx, nothing_wrong);
+    for _ in 0..2 {
+        user.has_a_picture();
+        user.presses(Slot::Card, "Close the card");
+    }
+    user.presses(Slot::Home, "Open the library");
+    user.types(Slot::Library, "ctrl-a");
+    user.presses(Slot::Library, "Move to the bin");
+    assert_eq!(count(&mut user), 0);
+    user.presses(Slot::Library, "Undo");
+    assert_eq!(count(&mut user), 2);
+    user.waits(20);
+    user.got_nothing_like("bin");
+    // what is thrown away just before the end of the app still goes
+    let name = newest(&mut user);
+    user.types(Slot::Library, "escape");
+    user.presses(Slot::Library, &name);
+    user.presses(Slot::Library, "Move to the bin");
+    user.calls(Call::Quit);
+    user.got(&["bin"]);
+}
+
+#[gpui_kit::test]
+fn a_card_goes_when_its_picture_was_taken(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-taken-card", cx, nothing_wrong);
+    user.has_a_picture();
+    user.drags_onto(Slot::Card, "the picture", "Folder");
+    user.sees(&["Card", "Home"]);
+    user.machine.taken.store(true, Ordering::Relaxed);
+    user.drags_onto(Slot::Card, "the picture", "Folder");
+    user.sees(&["Home"]);
+}
+
+#[gpui_kit::test]
+fn drag_a_recent_thing_into_a_chat(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-drag-recent", cx, nothing_wrong);
+    user.has_a_picture();
+    user.presses(Slot::Card, "Close the card");
+    let name = newest(&mut user);
+    user.machine.did();
+    user.drags_onto(Slot::Home, &name, "Capture");
+    user.got(&["drag png with picture true"]);
+    user.sees(&["Home"]);
+}
+
+#[gpui_kit::test]
+fn a_changed_video_is_not_closed_by_accident(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-close-changed", cx, nothing_wrong);
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.presses(Slot::Done, "GIF picture");
+    user.presses(Slot::Done, "window-close");
+    user.sees(&["Done"]);
+    user.presses(Slot::Done, "Copy and save");
+    user.presses(Slot::Done, "Open the folder");
+    user.presses(Slot::Done, "MP4 video");
+    user.presses(Slot::Done, "window-close");
+    user.presses(Slot::Done, "Close");
+    user.sees(&[]);
+}
+
+#[gpui_kit::test]
+fn the_hotkey_again_takes_the_picking_back(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-twice", cx, nothing_wrong);
+    user.desk.update(user.cx, |desk, cx| desk.close(Slot::Home, cx));
+    user.calls(Call::Deed(Deed::Picture));
+    user.sees(&["Pick(1)"]);
+    user.calls(Call::Deed(Deed::Picture));
+    user.sees(&[]);
+}
+
+/// The shutter, the count, the start and the end can be heard, and none of it gets into the video.
+#[gpui_kit::test]
+fn what_is_done_can_be_heard(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-sounds", cx, nothing_wrong);
+    user.has_a_picture();
+    user.got(&["sound Shutter"]);
+    user.presses(Slot::Card, "Close the card");
+    user.settings(|settings| settings.delay = 2);
+    user.presses(Slot::Home, "Capture");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.got_nothing_like("Shutter");
+    user.waits(3);
+    user.got(&["sound Tick", "sound Shutter"]);
+    user.presses(Slot::Edit, "Cancel");
+
+    user.settings(|settings| settings.delay = 0);
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.machine.did();
+    user.presses(Slot::Bar, "Start");
+    let did = user.machine.did();
+    let at = |what: &str| did.iter().position(|did| did.contains(what)).unwrap();
+    assert!(at("sound Start to its end") < at("record 400x300"), "{did:?}");
+    // the recording hears the machine, so a picture is taken in silence
+    user.calls(Call::Deed(Deed::Picture));
+    user.got_nothing_like("sound");
+    user.presses(Slot::Bar, "Stop");
+    let did = user.machine.did();
+    let at = |what: &str| did.iter().position(|did| did.contains(what)).unwrap();
+    assert!(at("finish") < at("sound Stop"), "{did:?}");
+
+    user.presses(Slot::Done, "window-close");
+    user.calls(Call::Open);
+    user.presses(Slot::Home, "Settings");
+    user.presses(Slot::Preferences, "General");
+    user.presses(Slot::Preferences, "sounds");
+    user.has_a_picture();
+    user.got_nothing_like("sound");
+}
+
+#[gpui_kit::test]
+fn a_notice_goes_by_itself_when_nobody_touches_it(cx: &mut TestAppContext) {
+    let mut user =
+        User::starts("uc-notice", cx, |machine, _| machine.faults.no_screenshot.store(true, Ordering::Relaxed));
+    user.presses(Slot::Home, "Capture");
+    user.sees(&["Home", "Notice"]);
+    // the pointer lies on it
+    user.waits(20);
+    user.sees(&["Home", "Notice"]);
+    user.leaves(Slot::Notice);
+    user.waits(10);
+    user.sees(&["Home", "Notice"]);
+    user.waits(6);
+    user.sees(&["Home"]);
+}
+
+/// The card has the shape of its picture: nothing is empty above, below or beside it.
+#[gpui_kit::test]
+fn the_card_fits_the_picture(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-shape", cx, nothing_wrong);
+    for (to, shape) in
+        [((700.0, 425.0), 9.0 / 16.0), ((400.0, 600.0), 1.0), ((1100.0, 240.0), 0.05), ((340.0, 240.0), 1.0)]
+    {
+        user.calls(Call::Deed(Deed::Picture));
+        user.drags(PICK, (300.0, 200.0), to);
+        user.presses(Slot::Edit, "Done");
+        let picture = user.finds(Slot::Card, "the picture").unwrap().size;
+        let least = user.cx.update(|cx| Look::of(cx).part.shell_header);
+        let wanted = (picture.width * shape).max(least);
+        assert!((picture.height - wanted).abs() <= look_line(user.cx), "{picture:?} for {shape}");
+        user.presses(Slot::Card, "Close the card");
+    }
+}
+
+fn look_line(cx: &mut TestAppContext) -> Pixels {
+    cx.update(|cx| Look::of(cx).border.focus)
+}
+
+#[gpui_kit::test]
+fn the_picture_flies_to_its_card(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-fly", cx, nothing_wrong);
+    user.calls(Call::Deed(Deed::Picture));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    // "Done" without the rest that every other press takes
+    user.desk.update(user.cx, |desk, cx| {
+        let window = desk.windows[&Slot::Edit];
+        let _ = cx.update_window(window, |_, window, cx| {
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("enter").unwrap(), cx)
+        });
+    });
+    user.cx.run_until_parked();
+    let flies = user.desk.read_with(user.cx, |desk, _| desk.fly.is_some());
+    assert!(flies, "it stands where it was taken and waits for its card");
+    user.settle();
+    user.sees(&["Card", "Home"]);
+    user.presses(Slot::Card, "Close the card");
+    // who has switched animations off gets the card at once
+    user.cx.update(|cx| cx.set_reduce_motion(true));
+    user.has_a_picture();
+    user.sees(&["Card", "Home"]);
+}
+
+#[gpui_kit::test]
+fn cards_stand_above_each_other_and_close_in_any_order(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-stack", cx, nothing_wrong);
+    user.presses(Slot::Home, "Keep the last moments");
+    user.machine.faults.no_clipboard.store(true, Ordering::Relaxed);
+    user.has_a_picture();
+    user.sees(&["Card", "Home", "Notice", "Replay"]);
+    let places = user.machine.places();
+    let cards: Vec<_> = places.values().filter(|area| area.width < 600).collect();
+    assert_eq!(cards.len(), 3, "{places:?}");
+    for (i, card) in cards.iter().enumerate() {
+        for other in &cards[i + 1..] {
+            assert!(card.within(**other).is_none(), "{card:?} lies over {other:?}");
+        }
+    }
+    // the middle one first, then the others in no order
+    user.presses(Slot::Card, "Close the card");
+    user.presses(Slot::Replay, "Close the card");
+    user.presses(Slot::Notice, "Close the card");
+    user.sees(&["Home"]);
+}
+
+#[gpui_kit::test]
+fn a_large_library_is_shown_a_page_at_a_time(cx: &mut TestAppContext) {
+    let places = crate::studio::tests::places("uc-large");
+    std::fs::create_dir_all(&places.pictures).unwrap();
+    for i in 0..70 {
+        std::fs::write(places.pictures.join(format!("2026-12-26 10.{:02}.{:02}.png", i / 60, i % 60)), "x").unwrap();
+    }
+    // the rest of a video that a crash has cut off, and a file that was never written
+    std::fs::create_dir_all(&places.videos).unwrap();
+    std::fs::write(places.videos.join(".unfinished 2026-12-26 09.00.00.mp4"), "x").unwrap();
+    std::fs::write(places.videos.join("2026-12-26 09.10.00.mp4"), "").unwrap();
+    let mut user = User::starts_in(places, cx, nothing_wrong);
+    assert_eq!(count(&mut user), 70);
+    user.presses(Slot::Home, "Open the library");
+    let known = |user: &User<'_>| user.desk.read_with(user.cx, |desk, cx| desk.thumbs.read(cx).count());
+    assert_eq!(known(&user), 60);
+    assert!(user.finds(Slot::Library, "Show more").is_some());
+    user.machine.did();
+}
+
+#[gpui_kit::test]
+fn a_long_gif_is_warned_of(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-long-gif", cx, nothing_wrong);
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.presses(Slot::Done, "GIF picture");
+    user.presses(Slot::Done, "Copy and save");
+    user.got(&["copy files gif"]);
+}
+
+/// A video from the library is not on the clipboard, and nothing says that it is.
+#[gpui_kit::test]
+fn an_opened_video_does_not_claim_to_be_copied(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-honest", cx, nothing_wrong);
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    assert!(user.can_press(Slot::Done, "Copied"), "it was just made and copied");
+    user.presses(Slot::Done, "window-close");
+    user.calls(Call::Open);
+    user.machine.did();
+    let name = newest(&mut user);
+    user.presses(Slot::Home, &name);
+    assert!(!user.can_press(Slot::Done, "Copied"));
+    user.got_nothing_like("copy");
+    user.presses(Slot::Done, "Copy");
+    let did = user.machine.did();
+    assert!(did.iter().any(|did| did == "copy files mp4") && !did.iter().any(|did| did.contains("export")), "{did:?}");
+    assert!(user.can_press(Slot::Done, "Copied"));
+    // looked at only, so it closes without a question
+    user.presses(Slot::Done, "window-close");
+    user.sees(&["Home"]);
+}
+
+/// The last moments brought the app down. The next start does not begin the same again behind the person's back.
+#[gpui_kit::test]
+fn keeping_does_not_start_again_after_a_crash(cx: &mut TestAppContext) {
+    let places = crate::studio::tests::places("uc-crash-keep");
+    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
+    arrodes_core::settings::Settings { replay: true, ..Default::default() }.save(&places.settings).unwrap();
+    let mark = places.settings.with_file_name("keeping");
+    std::fs::write(&mark, "").unwrap();
+    let mut user = User::starts_in(places, cx, nothing_wrong);
+    user.sees(&["Home", "Notice"]);
+    user.got_nothing_like("keep");
+    assert!(!settings(&mut user).replay && !mark.exists());
+    // it can be turned on again, and is trusted once it has gone well
+    user.presses(Slot::Home, "Keep the last moments");
+    user.presses(Slot::Replay, "Turn on");
+    user.got(&["keep 30 s"]);
+    assert!(mark.exists());
+    user.waits(61);
+    assert!(!mark.exists() && settings(&mut user).replay);
+}
+
+#[gpui_kit::test]
+fn the_keys_everybody_knows(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-known-keys", cx, nothing_wrong);
+    for done in ["ctrl-c", "ctrl-s"] {
+        user.presses(Slot::Home, "Capture");
+        user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
+        user.types(Slot::Edit, "left ctrl-up shift-right ctrl-shift-down right down");
+        user.machine.did();
+        user.types(Slot::Edit, done);
+        user.got(&["copy picture"]);
+        user.presses(Slot::Card, "Close the card");
+        user.calls(Call::Open);
+    }
+    user.presses(Slot::Home, "Open the library");
+    user.types(Slot::Library, "delete");
+    assert_eq!(count(&mut user), 2, "nothing was chosen");
+    user.types(Slot::Library, "ctrl-a delete");
+    assert_eq!(count(&mut user), 0);
+    user.presses(Slot::Library, "Undo");
+    assert_eq!(count(&mut user), 2);
+}
+
+#[gpui_kit::test]
+fn a_mark_is_moved_and_taken_away(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-move-mark", cx, nothing_wrong);
+    user.presses(Slot::Home, "Capture");
+    user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
+    user.presses(Slot::Edit, "Arrow");
+    user.drags(Slot::Edit, (400.0, 300.0), (600.0, 300.0));
+    user.presses(Slot::Edit, "Select");
+    user.drags(Slot::Edit, (500.0, 300.0), (520.0, 400.0));
+    user.types(Slot::Edit, "up escape");
+    user.sees(&["Edit"]);
+    user.clicks(Slot::Edit, (520.0, 399.0));
+    user.types(Slot::Edit, "delete");
+    // no mark is left, so nothing is asked
+    user.types(Slot::Edit, "escape");
+    assert!(!user.windows().contains("Edit"), "{:?}", user.windows());
+}
+
+/// The last region lay on a monitor that is gone: a new one is asked for, and no empty picture is made.
+#[gpui_kit::test]
+fn the_last_region_on_an_unplugged_monitor(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-unplugged", cx, nothing_wrong);
+    let gone = Area { left: 9000, top: 100, width: 300, height: 200 };
+    user.settings(|settings| settings.last_region = Some(gone.into()));
+    user.calls(Call::Deed(Deed::LastRegion));
+    assert!(user.windows().iter().any(|name| name.starts_with("Pick")), "{:?}", user.windows());
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.sees(&["Edit", "Home"]);
 }
 
 // ---- nothing in the app is without a use case ----

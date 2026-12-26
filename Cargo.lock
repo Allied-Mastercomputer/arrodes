@@ -233,8 +233,8 @@ dependencies = [
 
 [[package]]
 name = "allied-gpui"
-version = "0.17.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.17.0#b258be73d0f6119727bf35c76922e9b38856f8bd"
+version = "0.18.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.18.0#f1d78ac6c63ebbf5837a63754144e4eb794362b1"
 dependencies = [
  "am-tokens",
  "gpui-kit",
@@ -257,8 +257,8 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "am-tokens"
-version = "0.17.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.17.0#b258be73d0f6119727bf35c76922e9b38856f8bd"
+version = "0.18.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.18.0#f1d78ac6c63ebbf5837a63754144e4eb794362b1"
 
 [[package]]
 name = "android_system_properties"
@@ -322,7 +322,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -333,7 +333,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -408,7 +408,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "arrodes"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "allied-gpui",
  "am-tokens",
@@ -425,8 +425,9 @@ dependencies = [
 
 [[package]]
 name = "arrodes-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
+ "lz4_flex",
  "serde",
  "thiserror 2.0.24",
  "toml 1.2.3+spec-1.1.0",
@@ -434,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-windows"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arboard",
  "arrodes-core",
@@ -4321,6 +4322,12 @@ dependencies = [
  "lyon_geom",
  "num-traits",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.11.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
 
 [[package]]
 name = "mac"

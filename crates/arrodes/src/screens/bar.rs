@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use allied_gpui::{
-    Button, ButtonSize, Countdown, Icon, Look, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip,
-    ToolbarSeparator, ToolbarStatus,
+    Button, ButtonSize, Countdown, Icon, Look, ScreenNote, Segmented, SelectionFrame, Tone, ToolButton, Toolbar,
+    ToolbarGrip, ToolbarSeparator, ToolbarStatus,
 };
 use arrodes_core::area::Area;
 use arrodes_core::gesture::Grip;
@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::place::{physical, round, View};
-use super::support::{act, grip_cursor, keep_out, number, Floating};
+use super::support::{act, change, grip_cursor, keep_out, number, Floating};
 use crate::studio::Studio;
 
 /// The frame around the area, over the whole monitor.
@@ -135,6 +135,9 @@ impl Render for RecordFrame {
     }
 }
 
+/// Pictures a second that are offered.
+const RATES: [u32; 3] = [15, 30, 60];
+
 /// A setting that is on or off.
 type Field = fn(&mut Settings) -> &mut bool;
 
@@ -246,6 +249,19 @@ impl Render for RecordBar {
                 .child(ToolbarGrip::new(|_, _, _| {}))
                 .children(switches)
                 .child(ToolbarSeparator)
+                .child(
+                    Segmented::new(
+                        "fps",
+                        RATES.map(|rate| format!("{rate} fps")),
+                        RATES.iter().position(|rate| *rate == settings.fps).unwrap_or(1),
+                        change(cx, |bar: &mut Self, chosen: &usize, _, cx| {
+                            let fps = RATES[*chosen];
+                            bar.studio.update(cx, |studio, cx| studio.change_settings(|s| s.fps = fps, cx));
+                        }),
+                    )
+                    .disabled(counting),
+                )
+                .child(ToolbarSeparator)
                 .when(!counting, |bar| {
                     let cancel = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::stop_recording));
                     let button = Button::new("cancel", words.cancel()).tone(Tone::Secondary);
@@ -253,8 +269,8 @@ impl Render for RecordBar {
                 })
                 .child(again)
         };
-        let (monitor, gap) = (self.monitor, physical(&self.monitor, look.density.section_gap));
-        // the shadow of the bar needs room inside the window
+        let (monitor, gap) = (self.monitor, physical(&self.monitor, look.density.region_gap));
+        // the window ends where the bar ends: only the line around the bar needs room
         let content = div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|bar, event: &KeyDownEvent, _, cx| {
@@ -263,9 +279,9 @@ impl Render for RecordBar {
                     bar.studio.update(cx, Studio::stop_recording);
                 }
             }))
-            .p(look.density.inset_wide)
+            .p(look.border.default)
             .child(bar);
-        self.floating.hold(content, move |content| beside(area, content, monitor.area, gap))
+        self.floating.hold(content, move |content, _| beside(area, content, monitor.area, gap))
     }
 }
 

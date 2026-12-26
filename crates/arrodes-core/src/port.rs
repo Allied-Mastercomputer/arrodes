@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::area::Area;
 use crate::bitmap::Bitmap;
 use crate::capability::Capabilities;
+use crate::cue::Cue;
 use crate::export::ExportPlan;
 use crate::settings::{Deed, Hotkeys, KeysPlace};
 use crate::steps::Action;
@@ -168,11 +169,14 @@ pub trait Files: Send + Sync {
     fn save_picture(&self, picture: &Bitmap, path: &Path) -> PortResult<()>;
     fn load_picture(&self, path: &Path) -> PortResult<Bitmap>;
     fn show(&self, path: &Path) -> PortResult<()>;
+    /// Opens the folder of a file with the file chosen in it.
+    fn reveal(&self, path: &Path) -> PortResult<()>;
     fn discard(&self, path: &Path) -> PortResult<()>;
     /// Drags files out of the app until the mouse button goes up; another program takes them as an upload. It needs the
     /// thread of the interface and holds it, while the windows go on being drawn.
     /// `picture` goes along with the pointer.
-    fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<()>;
+    /// Whether another program has taken them.
+    fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<bool>;
 }
 
 /// What reaches the app from outside its windows.
@@ -216,6 +220,12 @@ pub const IN_TRAY: &str = "--tray";
 /// How often the app looks for calls and moves the countdown on. Short enough that a hotkey feels immediate.
 pub const POLL: Duration = Duration::from_millis(40);
 
+/// Plays the short sounds of the app.
+pub trait Speaker: Send + Sync {
+    /// `wait`: returns when the sound is over, so that a recording that begins next does not hear it.
+    fn play(&self, cue: Cue, wait: bool);
+}
+
 /// What the app asks for its own windows. A window is named by the number the system has for it.
 pub trait OwnWindows: Send + Sync {
     /// Keeps a window out of every picture and recording.
@@ -226,6 +236,10 @@ pub trait OwnWindows: Send + Sync {
     fn place(&self, window: isize, area: Area);
     /// Gives a window a size and leaves it where it is.
     fn resize(&self, window: isize, width: u32, height: u32);
+    /// Shows a window that was opened hidden, over everything, and leaves the keyboard to whoever has it.
+    fn show_quietly(&self, window: isize, area: Area);
+    /// Whether the person wants things to move; some have it switched off in the system.
+    fn wants_motion(&self) -> bool;
     /// The window follows the pointer until the mouse button goes up. Returns at once.
     fn start_move(&self, window: isize);
     /// The window comes and goes without the animation of the system.
@@ -244,4 +258,5 @@ pub struct System {
     pub watcher: Arc<dyn Watcher>,
     pub files: Arc<dyn Files>,
     pub own_windows: Arc<dyn OwnWindows>,
+    pub speaker: Arc<dyn Speaker>,
 }

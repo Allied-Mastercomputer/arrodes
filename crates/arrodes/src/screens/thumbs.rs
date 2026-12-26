@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arrodes_core::bitmap::Bitmap;
@@ -33,11 +33,18 @@ pub struct Thumbs {
     system: System,
     /// `None` while it is being read.
     known: HashMap<PathBuf, Option<Thumb>>,
+    /// One is read at a time: a whole screen is in memory while its small picture is made.
+    turn: Arc<Mutex<()>>,
 }
 
 impl Thumbs {
     pub fn new(system: System) -> Self {
-        Self { system, known: HashMap::new() }
+        Self { system, known: HashMap::new(), turn: Arc::default() }
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.known.len()
     }
 
     pub fn get(&self, entry: &Entry) -> Option<&Thumb> {
@@ -52,7 +59,11 @@ impl Thumbs {
             }
             self.known.insert(entry.path.clone(), None);
             let (system, path) = (self.system.clone(), entry.path.clone());
-            let reading = cx.background_executor().spawn(async move { read(&system, &entry) });
+            let turn = self.turn.clone();
+            let reading = cx.background_executor().spawn(async move {
+                let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                read(&system, &entry)
+            });
             cx.spawn(async move |this, cx| {
                 let thumb = reading.await;
                 let _ = this.update(cx, |thumbs, cx| {

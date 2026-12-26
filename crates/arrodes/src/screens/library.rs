@@ -24,13 +24,13 @@ use crate::words::Words;
 
 /// Tiles in one row.
 const COLUMNS: u16 = 4;
+/// Tiles that are shown at first, and again with every press on `Show more`.
+const PAGE: usize = 60;
 
 pub enum LibraryEvent {
     Merge(Vec<PathBuf>),
-    Watch(PathBuf),
-    Annotate(PathBuf),
-    /// Opens a folder of steps.
-    Show(PathBuf),
+    /// The marks for a picture, the strip for a video, the folder for steps.
+    Open(Kind, PathBuf),
 }
 
 pub struct LibraryScreen {
@@ -39,6 +39,8 @@ pub struct LibraryScreen {
     filter: Filter,
     search: Entity<InputState>,
     chosen: Vec<PathBuf>,
+    /// How many pages of tiles are shown.
+    pages: usize,
     /// Where each tile stands in the window.
     places: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
     /// Where the room for the tiles stands in the window.
@@ -77,6 +79,8 @@ impl LibraryScreen {
         cx.subscribe(&search, |screen: &mut Self, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 screen.filter.text = search.read(cx).value().to_string();
+                screen.pages = 1;
+                screen.read_thumbs(cx);
                 cx.notify();
             }
         })
@@ -87,6 +91,7 @@ impl LibraryScreen {
             filter: Filter::default(),
             search,
             chosen: Vec::new(),
+            pages: 1,
             places: Rc::default(),
             room: Rc::default(),
             hold: None,
@@ -101,7 +106,19 @@ impl LibraryScreen {
     fn follow(&mut self, cx: &mut Context<'_, Self>) {
         let entries = self.studio.read(cx).entries().to_vec();
         self.chosen.retain(|path| entries.iter().any(|entry| entry.path == *path));
-        self.thumbs.update(cx, |thumbs, cx| thumbs.read(entries, cx));
+        self.read_thumbs(cx);
+    }
+
+    /// What is shown: the newest that fit the filter, a page at a time.
+    fn page(&self, cx: &App) -> Vec<Entry> {
+        let entries = self.studio.read(cx).entries().iter();
+        entries.filter(|entry| self.filter.takes(entry)).take(self.pages * PAGE).cloned().collect()
+    }
+
+    /// Small pictures of what is shown, and of nothing else: a full library would fill the memory.
+    fn read_thumbs(&self, cx: &mut Context<'_, Self>) {
+        let page = self.page(cx);
+        self.thumbs.update(cx, |thumbs, cx| thumbs.read(page, cx));
     }
 
     fn chosen_entries(&self, cx: &App) -> Vec<Entry> {
@@ -151,7 +168,7 @@ impl LibraryScreen {
                     if event.click_count == 2 {
                         screen.hold = None;
                         let path = dragged.clone();
-                        cx.emit(opening(kind, path));
+                        cx.emit(LibraryEvent::Open(kind, path));
                     } else {
                         screen.hold = Some(Hold::Tile(dragged.clone(), event.position));
                     }
@@ -202,6 +219,21 @@ impl LibraryScreen {
         self.studio.update(cx, |studio, cx| studio.drag_out(paths, small, cx));
     }
 
+    /// It can be taken back for a while.
+    fn discard(&mut self, cx: &mut Context<'_, Self>) {
+        let paths = std::mem::take(&mut self.chosen);
+        if !paths.is_empty() {
+            self.studio.update(cx, |studio, cx| studio.discard(paths, cx));
+        }
+    }
+
+    fn copy(&mut self, cx: &mut Context<'_, Self>) {
+        let chosen = self.chosen_entries(cx);
+        if !chosen.is_empty() {
+            self.studio.update(cx, |studio, cx| studio.copy_entries(&chosen, cx));
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
         match event.keystroke.key.as_str() {
             "a" if event.keystroke.modifiers.control => {
@@ -210,9 +242,11 @@ impl LibraryScreen {
             }
             "enter" => {
                 if let [entry] = self.chosen_entries(cx).as_slice() {
-                    cx.emit(opening(entry.kind, entry.path.clone()));
+                    cx.emit(LibraryEvent::Open(entry.kind, entry.path.clone()));
                 }
             }
+            "c" if event.keystroke.modifiers.control => self.copy(cx),
+            "delete" => self.discard(cx),
             "escape" => self.chosen.clear(),
             _ => return,
         }
@@ -225,15 +259,6 @@ impl LibraryScreen {
         let room = self.room.get();
         let frame = between(*from, *to).intersect(&room);
         (from != to).then(|| Bounds { origin: frame.origin - room.origin, ..frame })
-    }
-}
-
-/// What opens a file: marks for a picture, the strip for a video, the folder for steps.
-fn opening(kind: Kind, path: PathBuf) -> LibraryEvent {
-    match kind {
-        Kind::Picture => LibraryEvent::Annotate(path),
-        Kind::Video => LibraryEvent::Watch(path),
-        Kind::Steps => LibraryEvent::Show(path),
     }
 }
 
@@ -262,7 +287,8 @@ impl Render for LibraryScreen {
         let d = &look.density;
         let studio = self.studio.read(cx);
         let words = studio.words();
-        let shown: Vec<Entry> = studio.entries().iter().filter(|entry| self.filter.takes(entry)).cloned().collect();
+        let shown = self.page(cx);
+        let more = studio.entries().iter().filter(|entry| self.filter.takes(entry)).count() > shown.len();
         let kinds = [None, Some(Kind::Picture), Some(Kind::Video), Some(Kind::Steps)];
         let shown_kind = kinds.iter().position(|kind| *kind == self.filter.kind).unwrap_or_default();
         self.places.borrow_mut().clear();
@@ -280,8 +306,11 @@ impl Render for LibraryScreen {
                 "kind",
                 [words.everything(), words.pictures(), words.videos(), words.steps()],
                 shown_kind,
-                change(cx, move |screen: &mut Self, chosen: &usize, _, cx| {
+                change(cx, move |screen: &mut Self, chosen: &usize, window, cx| {
+                    window.focus(&screen.focus, cx);
                     screen.filter.kind = kinds[*chosen];
+                    screen.pages = 1;
+                    screen.read_thumbs(cx);
                     cx.notify();
                 }),
             ))
@@ -295,9 +324,10 @@ impl Render for LibraryScreen {
         let bottom = WindowBar::bottom().child(hint(tip, cx)).when(count > 0, |bar| {
             bar.end(Button::new("discard", words.discard()).tone(Tone::Ghost).on_click(act(
                 cx,
-                |screen: &mut Self, _, cx| {
-                    let paths = std::mem::take(&mut screen.chosen);
-                    screen.studio.update(cx, |studio, cx| studio.discard(paths, cx));
+                |screen: &mut Self, window, cx| {
+                    screen.discard(cx);
+                    // the button goes, and the keys would go with it
+                    window.focus(&screen.focus, cx);
                 },
             )))
             .when(pictures, |bar| {
@@ -306,25 +336,27 @@ impl Render for LibraryScreen {
                 bar.end(button.on_click(merge))
             })
             .when_some(picture, |bar, path| {
-                let annotate = act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Annotate(path.clone())));
+                let annotate =
+                    act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Open(Kind::Picture, path.clone())));
                 let button = Button::new("annotate", words.annotate()).icon(Icon::Arrow).tone(Tone::Secondary);
                 bar.end(button.on_click(annotate))
             })
             .when_some(video, |bar, path| {
-                let watch = act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Watch(path.clone())));
+                let watch = act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Open(Kind::Video, path.clone())));
                 let button = Button::new("watch", words.watch_and_trim()).icon(Icon::Play).tone(Tone::Secondary);
                 bar.end(button.on_click(watch))
             })
             .end(Button::new("copy", words.copy()).icon(Icon::Copy).on_click(act(
                 cx,
-                |screen: &mut Self, _, cx| {
-                    let chosen = screen.chosen_entries(cx);
-                    screen.studio.update(cx, |studio, cx| studio.copy_entries(&chosen, cx));
+                |screen: &mut Self, window, cx| {
+                    screen.copy(cx);
+                    window.focus(&screen.focus, cx);
                 },
             )))
         });
+        let title = title_bar(words.library(), |window, _| window.remove_window(), cx);
         WindowFrame::new()
-            .child(title_bar(words.library(), |window, _| window.remove_window(), cx))
+            .child(title)
             .child(top)
             .child(
                 div()
@@ -363,6 +395,16 @@ impl Render for LibraryScreen {
                             .overflow_y_scroll()
                             .p(d.panel_padding)
                             .child(div().grid().grid_cols(COLUMNS).gap(d.section_gap).children(tiles))
+                            .when(more, |tiles| {
+                                let show = act(cx, |screen: &mut Self, _, cx| {
+                                    screen.pages += 1;
+                                    screen.read_thumbs(cx);
+                                    cx.notify();
+                                });
+                                let button =
+                                    Button::new("more", words.show_more()).tone(Tone::Secondary).on_click(show);
+                                tiles.child(div().flex().justify_center().pt(d.section_gap).child(button))
+                            })
                             .when(none, |tiles| {
                                 tiles.child(EmptyState {
                                     title: words.nothing_found().into(),

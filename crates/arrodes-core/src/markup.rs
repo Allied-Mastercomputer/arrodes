@@ -128,6 +128,35 @@ impl Mark {
         Area::between(whole(self.from), whole(self.to))
     }
 
+    /// The mark at another place.
+    #[must_use]
+    pub fn moved(&self, (x, y): Place) -> Self {
+        let by = |place: Place| (place.0 + x, place.1 + y);
+        Self { from: by(self.from), to: by(self.to), ..self.clone() }
+    }
+
+    /// The room it takes. That of a text is guessed: how wide it is only shows when it is drawn.
+    #[must_use]
+    pub fn bounds(&self) -> Area {
+        let Shape::Text(text) = &self.shape else { return self.area() };
+        let (size, letters) = (self.weight.text(), i32::try_from(text.chars().count()).unwrap_or(i32::MAX));
+        #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
+        let (left, top) = (self.from.0.round() as i32, self.from.1.round() as i32);
+        let width = letters.saturating_mul(size).saturating_mul(3) / 5;
+        Area::between((left, top), (left.saturating_add(width), top + size * 4 / 3))
+    }
+
+    /// Whether a press at `at` is meant for it: on its lines, or on the text or the hidden part itself.
+    #[must_use]
+    pub fn is_at(&self, at: Place, reach: f32) -> bool {
+        if matches!(self.shape, Shape::Blur | Shape::Text(_)) {
+            #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
+            let point = Area { left: at.0 as i32, top: at.1 as i32, width: 1, height: 1 };
+            return point.within(self.bounds()).is_some();
+        }
+        self.strokes().into_iter().any(|line| away_from(at, line) <= reach + self.weight.line() / 2.0)
+    }
+
     fn draw(&self, picture: &mut Picture<'_>, letters: &dyn Letters) {
         for (from, to) in self.strokes() {
             picture.line(from, to, self.weight.line(), self.ink.bgra());
@@ -142,10 +171,21 @@ impl Mark {
     }
 }
 
+/// How far a place is from a straight line between two others.
+fn away_from(at: Place, (from, to): (Place, Place)) -> f32 {
+    let (x, y) = (to.0 - from.0, to.1 - from.1);
+    let length = x * x + y * y;
+    let along = if length > 0.0 { ((at.0 - from.0) * x + (at.1 - from.1) * y) / length } else { 0.0 };
+    let along = along.clamp(0.0, 1.0);
+    (at.0 - from.0 - along * x).hypot(at.1 - from.1 - along * y)
+}
+
 /// One change to a document.
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
     Add(Mark),
+    Change { index: usize, before: Mark, after: Mark },
+    Remove { index: usize, mark: Mark },
     Frame { before: Area, after: Area },
     Pointer,
 }
@@ -158,6 +198,7 @@ pub struct Document {
     frame: Area,
     marks: Vec<Mark>,
     pointer: bool,
+    taken: bool,
     done: Vec<Command>,
     undone: Vec<Command>,
 }
@@ -168,7 +209,7 @@ impl Document {
     pub fn new(shot: Arc<Shot>, frame: Area, pointer: bool) -> Option<Self> {
         let local = Area { left: frame.left - shot.area.left, top: frame.top - shot.area.top, ..frame };
         let frame = local.within(shot.picture.bounds())?;
-        Some(Self { shot, frame, marks: Vec::new(), pointer, done: Vec::new(), undone: Vec::new() })
+        Some(Self { shot, frame, marks: Vec::new(), pointer, taken: true, done: Vec::new(), undone: Vec::new() })
     }
 
     /// A picture opened from a file, whole.
@@ -176,12 +217,18 @@ impl Document {
     pub fn of_picture(picture: Bitmap) -> Self {
         let frame = picture.bounds();
         let shot = Arc::new(Shot { area: frame, picture, pointer: None });
-        Self { shot, frame, marks: Vec::new(), pointer: false, done: Vec::new(), undone: Vec::new() }
+        Self { shot, frame, marks: Vec::new(), pointer: false, taken: false, done: Vec::new(), undone: Vec::new() }
     }
 
     #[must_use]
     pub fn shot(&self) -> &Arc<Shot> {
         &self.shot
+    }
+
+    /// Whether it was taken from the desktop, and not read from a file or put together.
+    #[must_use]
+    pub fn is_taken(&self) -> bool {
+        self.taken
     }
 
     #[must_use]
@@ -213,6 +260,19 @@ impl Document {
         self.run(Command::Add(mark));
     }
 
+    /// Puts another mark in the place of one.
+    pub fn change(&mut self, index: usize, after: Mark) {
+        if let Some(before) = self.marks.get(index).filter(|before| **before != after).cloned() {
+            self.run(Command::Change { index, before, after });
+        }
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if let Some(mark) = self.marks.get(index).cloned() {
+            self.run(Command::Remove { index, mark });
+        }
+    }
+
     /// Changes the wanted part. A frame outside the shot changes nothing.
     pub fn reframe(&mut self, frame: Area) {
         if let Some(after) = frame.within(self.shot.picture.bounds()).filter(|after| *after != self.frame) {
@@ -233,6 +293,8 @@ impl Document {
     fn apply(&mut self, command: &Command) {
         match command {
             Command::Add(mark) => self.marks.push(mark.clone()),
+            Command::Change { index, after, .. } => self.marks[*index] = after.clone(),
+            Command::Remove { index, .. } => drop(self.marks.remove(*index)),
             Command::Frame { after, .. } => self.frame = *after,
             Command::Pointer => self.pointer = !self.pointer,
         }
@@ -242,6 +304,8 @@ impl Document {
         let Some(command) = self.done.pop() else { return };
         match &command {
             Command::Add(_) => drop(self.marks.pop()),
+            Command::Change { index, before, .. } => self.marks[*index] = before.clone(),
+            Command::Remove { index, mark } => self.marks.insert(*index, mark.clone()),
             Command::Frame { before, .. } => self.frame = *before,
             Command::Pointer => self.pointer = !self.pointer,
         }

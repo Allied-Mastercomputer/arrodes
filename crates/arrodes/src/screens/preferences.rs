@@ -154,15 +154,6 @@ impl PreferencesScreen {
                 Self::choice("limit", words.limit_of_fit(), &megabytes, s.limit_mb, |s, v| s.limit_mb = v, cx)
                     .detail(words.limit_hint()),
                 Self::choice(
-                    "fps",
-                    words.frames_per_second(),
-                    &[30, 60, 15].map(|n: u32| (n, n.to_string())),
-                    s.fps,
-                    |s, v| s.fps = v,
-                    cx,
-                )
-                .detail(words.without_fit()),
-                Self::choice(
                     "keys-place",
                     words.keys_place(),
                     &[
@@ -244,6 +235,18 @@ impl PreferencesScreen {
                     ),
                 )
                 .detail(words.open_at_login_hint()),
+                OptionRow::new(
+                    words.sounds(),
+                    Switch::new(
+                        "sounds",
+                        s.sounds,
+                        change(cx, |screen: &mut Self, on: &bool, _, cx| {
+                            let on = *on;
+                            screen.set(|settings| settings.sounds = on, cx);
+                        }),
+                    ),
+                )
+                .detail(words.sounds_hint()),
                 Self::choice(
                     "card",
                     words.quick_card(),

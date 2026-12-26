@@ -172,6 +172,38 @@ pub fn fit_into(size: (u32, u32), space: (u32, u32)) -> (u32, u32) {
     (u32::try_from(w).unwrap_or(1).max(1), u32::try_from(h).unwrap_or(1).max(1))
 }
 
+/// A picture that is only kept, and not looked at now. Most of a screen is of one colour, so little of it is left.
+#[derive(Clone)]
+pub struct Packed {
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for Packed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Packed({} × {}, {} bytes)", self.width, self.height, self.bytes.len())
+    }
+}
+
+impl From<&Bitmap> for Packed {
+    fn from(picture: &Bitmap) -> Self {
+        let bytes = lz4_flex::compress_prepend_size(&picture.bgra);
+        Self { width: picture.width, height: picture.height, bytes }
+    }
+}
+
+impl Packed {
+    /// The picture as it was.
+    #[must_use]
+    pub fn open(&self) -> Bitmap {
+        let pixels = lz4_flex::decompress_size_prepended(&self.bytes).unwrap_or_default();
+        // it was packed here, so it always opens
+        Bitmap::new(self.width, self.height, pixels)
+            .unwrap_or_else(|| Bitmap::filled(self.width, self.height, [0, 0, 0, 255]))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +257,14 @@ mod tests {
         let picture = Bitmap::new(1, 1, vec![1, 2, 3, 4]).unwrap();
         assert_eq!(picture.rgba(), [3, 2, 1, 4]);
         assert_eq!(format!("{picture:?}"), "Bitmap(1 × 1)");
+    }
+
+    #[test]
+    fn a_packed_screen_is_small_and_opens_as_it_was() {
+        let mut screen = Bitmap::filled(640, 360, [240, 240, 240, 255]);
+        screen.put(&halves(), 40, 40);
+        let packed = Packed::from(&screen);
+        assert!(packed.bytes.len() < screen.bgra().len() / 50, "{packed:?}");
+        assert_eq!(packed.open().bgra(), screen.bgra());
     }
 }

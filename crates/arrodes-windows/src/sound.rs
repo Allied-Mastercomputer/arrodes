@@ -6,28 +6,36 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use arrodes_core::sound::mix;
+use arrodes_core::sound::{mix, Flow};
 use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
+use windows::core::w;
+use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 
 /// Samples a second, for each of the two channels.
 pub const RATE: u32 = 48_000;
 pub const CHANNELS: u32 = 2;
 /// How often the mixed sound goes out.
 const TICK: Duration = Duration::from_millis(20);
+/// When no time was given to this program for so long, the machine was asleep.
+pub const ASLEEP: Duration = Duration::from_secs(5);
 /// How often a source that is switched off looks whether it is on again.
 const REST: Duration = Duration::from_millis(100);
+/// Sound that is held back, so that a late piece leaves no hole: 40 ms.
+const READY: usize = (RATE * CHANNELS / 25) as usize;
+/// How often it looks for a device again after the old one was unplugged: every ten rests.
+const AGAIN: u32 = 10;
 /// A source may run this far ahead of the clock before its oldest sound is dropped.
 const MOST_AHEAD: usize = (RATE * CHANNELS / 4) as usize;
 
 /// One source of sound: its switch, and what it has heard and nobody has taken yet.
 struct Source {
     on: AtomicBool,
-    heard: Mutex<VecDeque<u8>>,
+    heard: Mutex<Flow>,
 }
 
 impl Source {
     fn new(on: bool) -> Arc<Self> {
-        Arc::new(Self { on: AtomicBool::new(on), heard: Mutex::default() })
+        Arc::new(Self { on: AtomicBool::new(on), heard: Mutex::new(Flow::new(READY, MOST_AHEAD)) })
     }
 
     /// At most `samples` samples from -1 to 1.
@@ -36,12 +44,7 @@ impl Source {
         if !self.on.load(Ordering::Relaxed) {
             heard.clear();
         }
-        let extra = (heard.len() / 4).saturating_sub(samples + MOST_AHEAD);
-        // whole pairs of samples, so left and right never change places
-        heard.drain(..extra / 2 * 8);
-        let ready = (heard.len() / 8 * 2).min(samples);
-        let bytes: Vec<u8> = heard.drain(..ready * 4).collect();
-        bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+        heard.take(samples)
     }
 }
 
@@ -71,19 +74,23 @@ impl Sound {
         ] {
             let (stop, problem) = (stop.clone(), problem.clone());
             threads.push(std::thread::spawn(move || {
-                if let Err(error) = follow(&source, direction, &stop) {
-                    problem(format!("{name}: {error}"));
-                }
+                follow(&source, direction, &stop, |error| problem(format!("{name}: {error}")));
             }));
         }
         let (voice, machine, stopped) = (microphone.clone(), system.clone(), stop.clone());
         threads.push(std::thread::spawn(move || {
+            prefer_sound();
             let begin = Instant::now();
             let mut sent = 0_u64;
             while !stopped.load(Ordering::Relaxed) {
                 std::thread::sleep(TICK);
                 let elapsed = u64::try_from(begin.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let due = (elapsed * u64::from(RATE) / 1000).saturating_sub(sent);
+                if due > u64::from(RATE) * ASLEEP.as_secs() {
+                    // silence for the whole night would fill the memory; the recording leaves this time out
+                    sent += due;
+                    continue;
+                }
                 let samples = usize::try_from(due).unwrap_or_default() * CHANNELS as usize;
                 out(&mix(&voice.take(samples), &machine.take(samples), samples));
                 sent += due;
@@ -121,17 +128,30 @@ pub fn microphone_problem() -> Option<String> {
     open().err().map(|error| error.to_string())
 }
 
-/// Listens whenever the source is on. The device is closed while it is off, so Windows shows no microphone in use.
-fn follow(source: &Source, direction: Direction, stop: &AtomicBool) -> Result<(), WasapiError> {
+/// Listens whenever the source is on. The device is closed while it is off, so Windows shows no microphone in use. When the
+/// device goes, as when a headset is unplugged, the one Windows uses then is taken.
+fn follow(source: &Source, direction: Direction, stop: &AtomicBool, problem: impl Fn(WasapiError)) {
     let _ = wasapi::initialize_mta();
+    prefer_sound();
     while !stop.load(Ordering::Relaxed) {
-        if source.on.load(Ordering::Relaxed) {
-            listen(source, direction, stop)?;
-        } else {
+        if !source.on.load(Ordering::Relaxed) {
             std::thread::sleep(REST);
+        } else if let Err(error) = listen(source, direction, stop) {
+            problem(error);
+            for _ in 0..AGAIN {
+                if !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(REST);
+                }
+            }
         }
     }
-    Ok(())
+}
+
+/// Lets Windows run this thread in time for sound, also while the encoder uses the whole machine.
+fn prefer_sound() {
+    let mut task = 0;
+    // SAFETY: the text and the number are alive for the call. The wish ends with the thread.
+    let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &raw mut task) };
 }
 
 fn listen(source: &Source, direction: Direction, stop: &AtomicBool) -> Result<(), WasapiError> {
@@ -149,7 +169,7 @@ fn listen(source: &Source, direction: Direction, stop: &AtomicBool) -> Result<()
         // a machine that plays nothing sends no event; that is silence, not a fault
         if event.wait_for_event(200).is_ok() {
             reader.read_from_device_to_deque(&mut new)?;
-            source.heard.lock().unwrap_or_else(PoisonError::into_inner).append(&mut new);
+            source.heard.lock().unwrap_or_else(PoisonError::into_inner).hear(&mut new);
         }
     }
     client.stop_stream()

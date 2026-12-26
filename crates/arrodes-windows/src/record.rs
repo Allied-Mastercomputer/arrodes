@@ -7,16 +7,17 @@ use std::time::{Duration, Instant};
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
+use arrodes_core::library::UNFINISHED;
+use arrodes_core::pace::Pace;
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{
     Extras, Lettering, Letters, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take,
 };
 use arrodes_core::settings::KeysPlace;
+use windows::core::Error;
+use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
-use windows_capture::encoder::{
-    AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoEncoderError, VideoSettingsBuilder,
-    VideoSettingsSubType,
-};
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl};
 use windows_capture::settings::{
@@ -24,9 +25,10 @@ use windows_capture::settings::{
     SecondaryWindowSettings, Settings,
 };
 
+use crate::encoder::{Encoder, Pixels};
 use crate::input::{Heard, Input};
 use crate::replay::Rolling;
-use crate::sound::{Sound, CHANNELS, RATE};
+use crate::sound::{Sound, ASLEEP};
 use crate::webcam::Webcam;
 
 /// Marks that end up inside the video, the same in every theme: blue, green, red, alpha.
@@ -40,6 +42,8 @@ const KEYS_STAY: Duration = Duration::from_millis(1500);
 const CLICK_STAYS: Duration = Duration::from_millis(350);
 /// A still screen sends no pictures; after this long the last one is written again, so the video goes on with the sound.
 const STILL: Duration = Duration::from_millis(500);
+/// How long the last frame waits for room at the end.
+const LAST_FRAME: Duration = Duration::from_secs(1);
 /// Windows counts time in steps of 100 nanoseconds.
 const TICKS_PER_SECOND: u64 = 10_000_000;
 
@@ -71,10 +75,12 @@ impl Problems {
 /// Where finished frames and sound go.
 pub trait Sink: Send {
     /// A frame with its rows from bottom to top, `at` ticks after the first one.
-    fn frame(&mut self, pixels: &[u8], at: i64) -> Result<(), VideoEncoderError>;
-    fn sound(&mut self, bytes: &[u8]) -> Result<(), VideoEncoderError>;
+    fn frame(&mut self, pixels: Pixels, at: i64) -> Result<(), Error>;
+    /// Whether a frame would be taken now. The encoder may be busy with the ones before.
+    fn has_room(&self) -> bool;
+    fn sound(&mut self, bytes: &[u8]) -> Result<(), Error>;
     /// Ends the file and waits until it is complete.
-    fn close(&mut self) -> Result<(), VideoEncoderError>;
+    fn close(&mut self) -> Result<(), Error>;
 }
 
 /// The format of the video.
@@ -87,31 +93,29 @@ pub struct Format {
 }
 
 impl Format {
-    pub fn encoder(self, path: &Path) -> Result<VideoEncoder, VideoEncoderError> {
-        let video = VideoSettingsBuilder::new(self.width, self.height)
-            .sub_type(VideoSettingsSubType::H264)
-            .bitrate(self.video_bps)
-            .frame_rate(self.fps);
-        let sound =
-            AudioSettingsBuilder::new().sample_rate(RATE).channel_count(CHANNELS).bit_per_sample(16).bitrate(96_000);
-        VideoEncoder::new(video, sound, ContainerSettingsBuilder::new(), path)
+    pub fn encoder(self, path: &Path) -> Result<Encoder, Error> {
+        Encoder::new(self, path)
     }
 }
 
 /// One file.
-struct SingleFile(Option<VideoEncoder>);
+struct SingleFile(Option<Encoder>);
 
 impl Sink for SingleFile {
-    fn frame(&mut self, pixels: &[u8], at: i64) -> Result<(), VideoEncoderError> {
-        self.0.as_mut().map_or(Ok(()), |encoder| encoder.send_frame_buffer(pixels, at))
+    fn frame(&mut self, pixels: Pixels, at: i64) -> Result<(), Error> {
+        self.0.as_mut().map_or(Ok(()), |encoder| encoder.frame(pixels, at))
     }
 
-    fn sound(&mut self, bytes: &[u8]) -> Result<(), VideoEncoderError> {
-        self.0.as_mut().map_or(Ok(()), |encoder| encoder.send_audio_buffer(bytes, 0))
+    fn has_room(&self) -> bool {
+        self.0.as_ref().is_none_or(Encoder::has_room)
     }
 
-    fn close(&mut self) -> Result<(), VideoEncoderError> {
-        self.0.take().map_or(Ok(()), VideoEncoder::finish)
+    fn sound(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.0.as_mut().map_or(Ok(()), |encoder| encoder.sound(bytes))
+    }
+
+    fn close(&mut self) -> Result<(), Error> {
+        self.0.take().map_or(Ok(()), Encoder::finish)
     }
 }
 
@@ -123,14 +127,24 @@ trait Layer: Send {
 /// What the person did last, told by the hooks and read by the layers.
 #[derive(Default)]
 struct Hands {
+    /// Counts what was heard.
+    count: u64,
     keys: Option<(String, Instant)>,
     click: Option<((i32, i32), Instant)>,
     held: bool,
 }
 
 impl Hands {
+    /// What of it is on the picture now. When this changes, the picture is drawn again, also while the screen stands still.
+    fn seen(&self) -> (u64, bool, bool) {
+        let keys = self.keys.as_ref().is_some_and(|(_, at)| at.elapsed() < KEYS_STAY);
+        let click = self.click.is_some_and(|(_, at)| self.held || at.elapsed() < CLICK_STAYS);
+        (self.count, keys, click)
+    }
+
     fn hear(&mut self, heard: Heard) {
         let now = Instant::now();
+        self.count += 1;
         match heard {
             Heard::Keys { text, .. } => self.keys = Some((text, now)),
             Heard::Down(place) => (self.click, self.held) = (Some((place, now)), true),
@@ -224,18 +238,61 @@ fn scaled(size: i32, scale: f32) -> i32 {
     pixels
 }
 
+/// The memory this program holds, in bytes.
+pub fn memory() -> u64 {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).unwrap_or_default();
+    // SAFETY: the pointer and the size describe `counters`; the longer form of the structure is allowed here.
+    let _ = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) };
+    counters.PrivateUsage as u64
+}
+
+/// What became of the frames, for the log.
+#[derive(Default)]
+struct Counts {
+    came: u64,
+    written: u64,
+    left_out: u64,
+    told: Option<Duration>,
+}
+
+impl Counts {
+    /// A line every five seconds.
+    fn tell(&mut self, now: Duration) {
+        if self.told.is_none_or(|told| now.saturating_sub(told) >= Duration::from_secs(5)) {
+            self.told = Some(now);
+            let (Self { came, written, left_out, .. }, held) = (&*self, memory() / (1024 * 1024));
+            arrodes_core::log::note(format_args!(
+                "recording {} s: {came} frames came, {written} written, {left_out} left out, {held} MB",
+                now.as_secs()
+            ));
+        }
+    }
+}
+
 /// Everything a frame passes through.
 struct Pipeline {
     plan: RecordPlan,
     layers: Vec<Box<dyn Layer>>,
     sink: Box<dyn Sink>,
     extras: Extras,
+    hands: Arc<Mutex<Hands>>,
+    /// The last frame as it came from the screen, and what was drawn into it.
+    screen: Option<Vec<u8>>,
+    drawn: (u64, bool, bool),
+    /// Whether `screen` is newer than what was written.
+    fresh: bool,
+    pace: Pace,
+    counts: Counts,
     /// The last frame as it was written, when it was written, and its time in the video.
-    last: Option<(Vec<u8>, Instant, i64)>,
+    last: Option<(Pixels, Instant, i64)>,
     begun: Option<Instant>,
+    born: Instant,
     /// When the pause began, and how long earlier pauses were.
     paused: Option<Instant>,
     skipped: Duration,
+    /// When the sound came last. It comes all the time, also as silence.
+    beat: Instant,
 }
 
 impl Pipeline {
@@ -245,9 +302,28 @@ impl Pipeline {
         ticks(begun.elapsed().saturating_sub(self.skipped))
     }
 
-    fn frame(&mut self, pixels: Vec<u8>) -> Result<(), VideoEncoderError> {
+    fn frame(&mut self, pixels: Vec<u8>) -> Result<(), Error> {
+        // also in a pause: what the screen shows then is what the video goes on with
+        self.counts.came += 1;
+        (self.screen, self.fresh) = (Some(pixels), true);
+        self.draw_when_due()
+    }
+
+    /// Writes the newest frame when its time has come and there is something new on it.
+    fn draw_when_due(&mut self) -> Result<(), Error> {
+        let (now, seen) = (self.born.elapsed(), lock(&self.hands).seen());
+        if self.paused.is_some() || !(self.fresh || seen != self.drawn) || !self.pace.is_due(now) {
+            return Ok(());
+        }
+        if !self.sink.has_room() {
+            // the frame stays the newest one and is written when the encoder has room again
+            self.counts.left_out += 1;
+            self.pace.written(now);
+            return Ok(());
+        }
         let area = self.plan.area;
-        let Some(mut frame) = Bitmap::new(area.width, area.height, pixels).filter(|_| self.paused.is_none()) else {
+        let Some(mut frame) = self.screen.clone().and_then(|pixels| Bitmap::new(area.width, area.height, pixels))
+        else {
             return Ok(());
         };
         for layer in &mut self.layers {
@@ -255,30 +331,43 @@ impl Pipeline {
         }
         let mut pixels = frame.into_bgra();
         flip_rows(&mut pixels, area.width);
-        self.write(pixels)
+        (self.fresh, self.drawn) = (false, seen);
+        self.pace.written(now);
+        self.write(Arc::new(pixels))
     }
 
-    fn write(&mut self, pixels: Vec<u8>) -> Result<(), VideoEncoderError> {
+    fn write(&mut self, pixels: Pixels) -> Result<(), Error> {
         // two frames never share a time: the encoder refuses that
         let at = self.last.as_ref().map_or(0, |(_, _, last)| last + 1).max(self.now());
-        self.sink.frame(&pixels, at)?;
+        self.sink.frame(pixels.clone(), at)?;
+        self.counts.written += 1;
         self.last = Some((pixels, Instant::now(), at));
         Ok(())
     }
 
-    fn sound(&mut self, bytes: &[u8]) -> Result<(), VideoEncoderError> {
+    fn sound(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let gap = std::mem::replace(&mut self.beat, Instant::now()).elapsed();
+        if gap > ASLEEP && self.paused.is_none() {
+            arrodes_core::log::note(format_args!(
+                "the machine was away for {} s; the recording leaves it out",
+                gap.as_secs()
+            ));
+            self.skipped += gap;
+        }
         // sound before the first picture would shift everything after it
         if self.paused.is_some() || self.last.is_none() {
             return Ok(());
         }
         self.sink.sound(bytes)?;
+        self.counts.tell(self.born.elapsed());
+        self.draw_when_due()?;
         self.hold(STILL)
     }
 
     /// Writes the last frame again when it is older than `age`.
-    fn hold(&mut self, age: Duration) -> Result<(), VideoEncoderError> {
+    fn hold(&mut self, age: Duration) -> Result<(), Error> {
         match self.last.take() {
-            Some((pixels, seen, _)) if seen.elapsed() >= age => self.write(pixels),
+            Some((pixels, seen, _)) if seen.elapsed() >= age && self.sink.has_room() => self.write(pixels),
             last => {
                 self.last = last;
                 Ok(())
@@ -297,8 +386,13 @@ impl Pipeline {
         }
     }
 
-    fn close(&mut self) -> Result<(), VideoEncoderError> {
+    fn close(&mut self) -> Result<(), Error> {
         if self.paused.is_none() {
+            // the last frame gives the video its length, so it is worth a moment
+            let until = Instant::now() + LAST_FRAME;
+            while !self.sink.has_room() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             self.hold(Duration::ZERO)?;
         }
         self.sink.close()
@@ -351,7 +445,7 @@ impl Capture {
     fn start(
         mut plan: RecordPlan,
         letters: Arc<dyn Letters>,
-        sink: impl FnOnce(&RecordPlan, Format) -> Result<Box<dyn Sink>, VideoEncoderError>,
+        sink: impl FnOnce(&RecordPlan, Format) -> Result<Box<dyn Sink>, Error>,
     ) -> PortResult<Self> {
         plan.area = plan.area.within(plan.monitor.area).ok_or(PortError::EmptyArea)?.even();
         if plan.area.width == 0 || plan.area.height == 0 {
@@ -359,7 +453,7 @@ impl Capture {
         }
         let problems = Problems::default();
         let hands = Arc::new(Mutex::new(Hands::default()));
-        let heard = hands.clone();
+        let (heard, heard_hands) = (hands.clone(), hands.clone());
         let input = Input::listen(move |event| lock(&heard).hear(event))?;
         let (area, scale) = (plan.area, plan.monitor.scale);
         let layers: Vec<Box<dyn Layer>> = vec![
@@ -375,10 +469,18 @@ impl Capture {
             layers,
             sink,
             extras,
+            hands: heard_hands,
+            screen: None,
+            drawn: (0, false, false),
+            fresh: false,
+            pace: Pace::new(fps),
+            counts: Counts::default(),
             last: None,
             begun: None,
+            born: Instant::now(),
             paused: None,
             skipped: Duration::ZERO,
+            beat: Instant::now(),
         }));
         let settings = Settings::new(
             windows_capture::monitor::Monitor::from_raw_hmonitor(monitor.id as *mut _),
@@ -412,7 +514,16 @@ impl Capture {
             self.problems.note(error.to_string());
         }
         let mut pipeline = lock(&self.pipeline);
-        pipeline.close().map_err(|e| PortError::failed("video file", e))?;
+        pipeline.counts.told = None;
+        let age = pipeline.born.elapsed();
+        pipeline.counts.tell(age);
+        let empty = pipeline.last.is_none();
+        let closed = pipeline.close();
+        if empty {
+            // a window that is protected, or a graphics driver that gives nothing; an empty file would only look broken
+            return Err(PortError::failed("screen capture", "Windows sent no picture"));
+        }
+        closed.map_err(|e| PortError::failed("video file", e))?;
         let ticks = pipeline.last.as_ref().map_or(0, |(_, _, at)| at.unsigned_abs());
         Ok((Duration::from_nanos(ticks * (1_000_000_000 / TICKS_PER_SECOND)), self.problems.take()))
     }
@@ -442,6 +553,7 @@ pub struct WindowsRecorder {
 
 impl WindowsRecorder {
     pub fn new(letters: Arc<dyn Letters>) -> Self {
+        crate::replay::forget_old();
         Self { letters }
     }
 }
@@ -452,10 +564,19 @@ impl Recorder for WindowsRecorder {
             std::fs::create_dir_all(folder).map_err(|e| PortError::failed("folder", e))?;
         }
         let path = plan.path.clone();
-        let capture = Capture::start(plan, self.letters.clone(), |plan, format| {
-            Ok(Box::new(SingleFile(Some(format.encoder(&plan.path)?))))
-        })?;
-        Ok(Box::new(WindowsTake { capture, path }))
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let writing = path.with_file_name(format!("{UNFINISHED}{name}"));
+        let at = writing.clone();
+        let started = Capture::start(plan, self.letters.clone(), move |_, format| {
+            Ok(Box::new(SingleFile(Some(format.encoder(&at)?))))
+        });
+        match started {
+            Ok(capture) => Ok(Box::new(WindowsTake { capture, writing, path })),
+            Err(error) => {
+                let _ = std::fs::remove_file(&writing);
+                Err(error)
+            }
+        }
     }
 
     fn microphone_problem(&self) -> Option<String> {
@@ -473,6 +594,8 @@ impl Recorder for WindowsRecorder {
 
 struct WindowsTake {
     capture: Capture,
+    /// The file until it is whole, and its name from then on.
+    writing: PathBuf,
     path: PathBuf,
 }
 
@@ -493,7 +616,14 @@ impl Take for WindowsTake {
     }
 
     fn finish(self: Box<Self>) -> PortResult<Report> {
-        let (length, problems) = self.capture.stop()?;
+        let (length, problems) = match self.capture.stop() {
+            Ok(ended) => ended,
+            Err(error) => {
+                let _ = std::fs::remove_file(&self.writing);
+                return Err(error);
+            }
+        };
+        std::fs::rename(&self.writing, &self.path).map_err(|e| PortError::failed("video file", e))?;
         Ok(Report { path: self.path, length, problems })
     }
 }

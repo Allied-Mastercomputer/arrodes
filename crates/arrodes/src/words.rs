@@ -65,6 +65,10 @@ words! {
     pick_again: "Chọn lại", "Pick again";
     copy: "Chép", "Copy";
     copied: "Đã chép", "Copied";
+    undo: "Lấy lại", "Undo";
+    copied_text: "Đã chép, Ctrl + V để dán", "Copied; press Ctrl + V to paste";
+    drop_changes: "Chưa lưu bản đã chỉnh. Đóng luôn?", "The changed version is not saved. Close anyway?";
+    close_anyway: "Đóng", "Close";
     done_hint: "Kéo cạnh để đổi vùng. Xong là chép và lưu vào Ảnh\\Arrodes; Esc để hủy", "Pull an edge to change the region. Done copies it and saves it in Pictures\\Arrodes; Esc cancels";
     annotate: "Đánh dấu", "Annotate";
     merge: "Ghép ảnh", "Join pictures";
@@ -101,7 +105,6 @@ words! {
     limit_of_fit: "Giới hạn khi bật Vừa Discord", "Limit of Fit Discord";
     limit_hint: "File xuất ra luôn nhỏ hơn mức này", "Exported files stay under it";
     frames_per_second: "Số hình mỗi giây", "Frames a second";
-    without_fit: "Khi không bật Vừa Discord", "When Fit Discord is off";
     keys_place: "Chỗ hiện phím", "Where keys show";
     bottom_center: "Dưới, giữa", "Bottom, centre";
     bottom_left: "Dưới, trái", "Bottom, left";
@@ -115,6 +118,8 @@ words! {
     throw_away_hint: "Chỉ xóa file do Arrodes tạo, và nằm trong thùng rác", "Only files made by Arrodes; they go to the bin";
     never: "Không bao giờ", "Never";
     follow_system: "Theo Windows", "As Windows";
+    sounds: "Âm báo khi chụp và quay", "Sounds when capturing and recording";
+    sounds_hint: "Không lọt vào video", "They are not in the video";
     open_at_login: "Mở cùng Windows", "Start with Windows";
     open_at_login_hint: "Nằm sẵn dưới khay", "Waits in the tray";
     quick_card: "Thẻ nhanh sau khi chụp", "Card after a capture";
@@ -132,7 +137,6 @@ words! {
     open_arrodes: "Mở Arrodes", "Open Arrodes";
     quit: "Thoát", "Quit";
     video_ready: "Đã chép video, Ctrl + V để gửi", "Video copied; press Ctrl + V to send it";
-    replay_saved: "Đã lưu và chép đoạn vừa xảy ra", "The last moments are saved and copied";
     steps_saved: "Đã lưu các bước", "Steps saved";
     recording_ended: "Quay đã tự dừng, phần đã quay vẫn được giữ", "The recording ended by itself; what was recorded is kept";
     failed: "Không làm được", "That did not work";
@@ -144,6 +148,9 @@ words! {
     gap_none: "Không", "None";
     gap_medium: "Vừa", "Medium";
     gap_wide: "Rộng", "Wide";
+    replay_put_off: "Arrodes dừng đột ngột khi đang giữ những giây vừa rồi, nên đã tắt phần này. Bạn có thể bật lại", "Arrodes ended while it kept the last moments, so this is off now. You can turn it on again";
+    show_more: "Hiện thêm", "Show more";
+    long_gif: "GIF dài sẽ mất nhiều thời gian và rất nặng. Nên cắt ngắn trước", "A long GIF takes long to make and gets very large. Trim it first";
     drag_to_order: "Kéo ảnh để đổi thứ tự", "Drag a picture to change the order";
     pointer_short: "Con trỏ", "Pointer";
     undo_key: "Hoàn tác (Ctrl Z)", "Undo (Ctrl Z)";
@@ -173,7 +180,7 @@ words! {
     reading_video: "Đang đọc video…", "Reading the video…";
     today: "Hôm nay", "Today";
     yesterday: "Hôm qua", "Yesterday";
-    library_hint: "Bấm để chọn, kéo để thả vào chat", "Click to select, drag into a chat";
+    library_hint: "Bấm để chọn, bấm đúp để mở, kéo để thả vào chat", "Click to pick, double-click to open, drag into a chat";
     nothing_found_hint: "Thử tên khác, hoặc chọn Tất cả", "Try another name, or choose All";
     pick_monitor: "Chọn khi chụp", "Pick when capturing";
     pick_window: "Chọn khi chụp", "Pick when capturing";
@@ -190,6 +197,8 @@ words! {
     still_running: "Arrodes vẫn đang chạy", "Arrodes is still running";
     no_microphone: "Không nghe được micro. Kiểm tra dây cắm và quyền dùng micro của Windows", "The microphone cannot be heard. Check the plug and the microphone permission of Windows";
     record_without_voice: "Không nghe được micro, video sẽ không có tiếng nói", "The microphone cannot be heard; the video will have no voice";
+    last_not_saved: "Ảnh vừa rồi chưa lưu được", "The last picture was not saved";
+    other_folder: "Chọn thư mục khác", "Choose another folder";
     still_on_clipboard: "Ảnh vẫn đã chép, dán được", "The picture is still copied and can be pasted";
     monitor_hint: "Bấm vào một màn hình. Esc: hủy", "Click a screen. Esc: cancel";
     step_words: "Mô tả bước", "What was done";
@@ -260,6 +269,28 @@ impl Words {
             "{keys} đang bị app khác dùng. Đổi trong Cài đặt",
             "{keys} is used by another app. Change it in Settings"
         )
+    }
+
+    #[must_use]
+    pub fn copied_files(self, n: usize) -> String {
+        if n == 1 {
+            return self.video_copied().to_owned();
+        }
+        say!(self, "Đã chép {n} file, Ctrl + V để gửi", "Copied {n} files; press Ctrl + V to send them")
+    }
+
+    #[must_use]
+    pub fn thrown_away(self, n: usize) -> String {
+        if n == 1 {
+            return say!(self, "Đã bỏ vào thùng rác", "Moved to the bin");
+        }
+        say!(self, "Đã bỏ {n} file vào thùng rác", "Moved {n} files to the bin")
+    }
+
+    #[must_use]
+    pub fn keys_changed(self, keys: &str, deed: Deed) -> String {
+        let name = self.deed(deed);
+        say!(self, "{name}: từ giờ bấm {keys}", "{name}: press {keys} from now on")
     }
 
     #[must_use]

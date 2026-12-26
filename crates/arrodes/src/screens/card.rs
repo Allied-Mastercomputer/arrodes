@@ -9,37 +9,85 @@ use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, Segmented, Tone}
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::markup::Document;
-use arrodes_core::port::Monitor;
+use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
-    div, img, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit,
-    ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled, StyledImage, Task, Window,
+    div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, Img, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, Size,
+    StatefulInteractiveElement, Styled, StyledImage, Task, Window,
 };
 
 use super::place::physical;
-use super::support::{act, change, keep_out, to_image, Floating};
+use super::stack::Stack;
+use super::support::{act, change, everywhere, keep_out, to_image, Floating};
 use super::thumbs::DRAGGED;
 use crate::studio::{Studio, StudioEvent};
 
 /// Pixels of the picture on a card: enough for a monitor at 200%.
 const WIDTH: u32 = 720;
 const HEIGHT: u32 = 450;
+/// How often a card looks whether its picture has come, before it shows itself without it: about a second.
+const PATIENCE: u32 = 25;
+/// How long a card tells what did not work.
+const NOTICE: Duration = Duration::from_secs(15);
 /// The lengths the replay offers, in seconds.
 const LENGTHS: [u64; 3] = [15, 30, 60];
 
 pub enum CardEvent {
+    /// The card has its place, and its picture belongs here; in pixels of the desktop.
+    Stands(Area),
     Annotate(Document, PathBuf),
     Merge(Document),
     /// Show the video in the window for finished recordings.
     Watch(PathBuf),
+    /// The folder for pictures is to be chosen again.
+    ChooseFolder,
     Closed,
 }
 
-/// Lower right corner of the monitor.
-fn corner(card: Area, monitor: Area, gap: i32) -> Area {
-    let right = monitor.left.saturating_add_unsigned(monitor.width) - card.width.cast_signed() - gap;
-    let bottom = monitor.top.saturating_add_unsigned(monitor.height) - card.height.cast_signed() - gap;
-    Area { left: right, top: bottom, ..card }
+/// A card in the corner.
+trait Cornered: Render {
+    fn floating(&self) -> &Rc<Floating>;
+}
+
+impl Cornered for PictureCard {
+    fn floating(&self) -> &Rc<Floating> {
+        &self.floating
+    }
+}
+
+impl Cornered for NoticeCard {
+    fn floating(&self) -> &Rc<Floating> {
+        &self.floating
+    }
+}
+
+impl Cornered for ReplayCard {
+    fn floating(&self) -> &Rc<Floating> {
+        &self.floating
+    }
+}
+
+/// The card moves when one below it changes or goes, and tells the others when it goes itself.
+fn follow_stack<T: Cornered>(cx: &mut Context<'_, T>) {
+    let stack = Stack::of(cx);
+    cx.observe(&stack, |_, _, cx| cx.notify()).detach();
+    cx.on_release(|card, cx| card.floating().leave_corner(cx)).detach();
+}
+
+/// The picture as wide as the card and as high as its own shape asks for, so nothing is left empty around it. A very high
+/// one ends as a square and a very flat one stays high enough to be seen; of these the middle is shown.
+fn preview(picture: Arc<RenderImage>, room: (Pixels, Pixels)) -> Img {
+    let size = shape(&picture, room);
+    // else the picture would go on asking for the height of its own shape
+    img(picture).w(size.width).h(size.height).aspect_ratio(size.width / size.height).object_fit(ObjectFit::Cover)
+}
+
+fn shape(picture: &RenderImage, (width, least): (Pixels, Pixels)) -> Size<Pixels> {
+    let size = picture.size(0);
+    #[allow(clippy::cast_precision_loss, reason = "a small picture has a few hundred pixels a side")]
+    let shape = i32::from(size.height) as f32 / (i32::from(size.width) as f32).max(1.0);
+    Size { width, height: (width * shape).min(width).max(least) }
 }
 
 fn small(label: &'static str, id: &'static str, icon: Icon) -> Button {
@@ -55,6 +103,10 @@ pub struct PictureCard {
     floating: Rc<Floating>,
     picture: Arc<RenderImage>,
     small: Arc<Bitmap>,
+    /// Where the picture was pressed, for as long as nothing has come of it.
+    held: Option<Point<Pixels>>,
+    /// Its picture is still on the way, so nothing of the card is seen yet.
+    arriving: bool,
     /// Closes the card when its time is over; gone while the pointer is on it.
     leave: Option<Task<()>>,
 }
@@ -66,6 +118,7 @@ impl PictureCard {
         studio: Entity<Studio>,
         document: Document,
         file: PathBuf,
+        arriving: bool,
         monitor: Monitor,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -75,10 +128,72 @@ impl PictureCard {
         let picture = document.render(&*system.letters).fitted(WIDTH, HEIGHT);
         let small = Arc::new(picture.fitted(DRAGGED.0, DRAGGED.1));
         let picture = to_image(&picture);
-        let floating = Floating::new(&system, monitor);
-        let mut card = Self { studio, document, file, monitor, floating, picture, small, leave: None };
+        let floating = Floating::in_corner(&system, monitor, cx);
+        follow_stack(cx);
+        let mut card =
+            Self { studio, document, file, monitor, floating, picture, small, held: None, arriving, leave: None };
         card.stay(false, cx);
+        if arriving {
+            card.wait_for_place(cx);
+        }
+        cx.subscribe(&card.studio, |card: &mut Self, _, event: &StudioEvent, cx| {
+            // it has done its work
+            if matches!(event, StudioEvent::Dropped(paths) if paths.contains(&card.file)) {
+                cx.emit(CardEvent::Closed);
+            }
+        })
+        .detach();
         card
+    }
+
+    /// Tells where the picture goes as soon as the card has been measured. If the picture never comes, the card shows itself.
+    fn wait_for_place(&self, cx: &mut Context<'_, Self>) {
+        cx.spawn(async move |card, cx| {
+            for turn in 0..PATIENCE {
+                cx.background_executor().timer(POLL).await;
+                let told = card.update(cx, |card, cx| {
+                    let place = card.floating.placed().filter(|_| card.arriving);
+                    if let Some(place) = place.filter(|_| turn < PATIENCE - 1) {
+                        cx.emit(CardEvent::Stands(card.picture_in(place, cx)));
+                    } else if turn == PATIENCE - 1 {
+                        card.arrive(cx);
+                    }
+                    card.arriving
+                });
+                if !told.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Where the picture lies when the card lies at `place`.
+    fn picture_in(&self, place: Area, cx: &App) -> Area {
+        let look = Look::of(cx);
+        let line = physical(&self.monitor, look.border.default);
+        let size = shape(&self.picture, (look.part.popover_width, look.part.shell_header));
+        let (width, height) = (physical(&self.monitor, size.width), physical(&self.monitor, size.height));
+        let (left, top) = (place.left + line, place.top + line);
+        Area::between((left, top), (left + width, top + height))
+    }
+
+    pub fn arrive(&mut self, cx: &mut Context<'_, Self>) {
+        self.arriving = false;
+        self.stay(false, cx);
+        cx.notify();
+    }
+
+    fn pull_picture(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let held = self.held.take().filter(|_| event.pressed_button == Some(MouseButton::Left));
+        let Some(from) = held else { return };
+        let way = event.position - from;
+        if way.x.abs().max(way.y.abs()) < Look::of(cx).density.inset {
+            self.held = Some(from);
+            return;
+        }
+        let (paths, small) = (vec![self.file.clone()], Some(self.small.clone()));
+        self.studio.update(cx, |studio, cx| studio.drag_out(paths, small, cx));
     }
 
     /// Whether the pointer is on the card: then it stays, and its time begins again when the pointer has left.
@@ -99,24 +214,21 @@ impl Render for PictureCard {
         let studio = self.studio.read(cx);
         let words = studio.words();
         let monitor = self.monitor;
-        let gap = physical(&monitor, look.density.inset_wide);
+        let gap = physical(&monitor, look.density.region_gap);
         let shown = self.picture.clone();
-        let picture = div().id("picture").debug_selector(|| "the picture".into()).cursor_grab().on_mouse_move(
-            cx.listener(|card, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    // the picture leaves the card; elsewhere a drag moves the card
-                    cx.stop_propagation();
-                    let paths = vec![card.file.clone()];
-                    let small = Some(card.small.clone());
-                    card.studio.update(cx, |studio, cx| studio.drag_out(paths, small, cx));
-                }
-            }),
-        );
+        // a fast hand is off the picture before the first move is heard, so the press is remembered; elsewhere a drag moves
+        // the card
+        let take = cx.listener(|card, event: &MouseDownEvent, _, cx| {
+            card.held = Some(event.position);
+            cx.stop_propagation();
+        });
+        let picture = div().id("picture").debug_selector(|| "the picture".into()).cursor_grab();
+        let picture = picture.on_mouse_down(MouseButton::Left, take);
+        let pull = everywhere(change(cx, Self::pull_picture));
+        let room = (look.part.popover_width, look.part.shell_header);
         let card = FloatingCard::new(words.copied_and_saved(), words.drag_or_paste())
-            .media(move |corner| {
-                let shown = img(shown).w_full().object_fit(ObjectFit::ScaleDown).rounded_t(corner);
-                picture.child(shown).into_any_element()
-            })
+            .framed()
+            .media(move |corner| picture.child(preview(shown, room).rounded_t(corner)).into_any_element())
             .action(small(words.annotate(), "annotate", Icon::Arrow).on_click(act(cx, |card: &mut Self, _, cx| {
                 cx.emit(CardEvent::Annotate(card.document.clone(), card.file.clone()));
             })))
@@ -124,19 +236,18 @@ impl Render for PictureCard {
                 cx.emit(CardEvent::Merge(card.document.clone()));
             })))
             .action(small(words.folder(), "folder", Icon::Folder).on_click(act(cx, |card: &mut Self, _, cx| {
-                card.studio.update(cx, |studio, cx| {
-                    let folder = studio.picture_folder().to_owned();
-                    studio.show(&folder, cx);
-                });
+                card.studio.update(cx, |studio, cx| studio.reveal(&card.file, cx));
             })))
             .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
         let content = div()
             .id("card")
             .on_hover(cx.listener(|card, over: &bool, _, cx| card.stay(*over, cx)))
-            .p(look.density.inset_wide)
+            .p(look.border.default)
+            .when(self.arriving, Styled::invisible)
+            .child(pull)
             .child(card);
         let content = div().child(content);
-        self.floating.hold(content, move |content| corner(content, monitor.area, gap))
+        self.floating.hold_in_corner(content, gap)
     }
 }
 
@@ -145,14 +256,19 @@ impl Render for PictureCard {
 pub struct Told {
     pub title: String,
     pub lines: Vec<String>,
+    /// Another folder would help.
+    pub folder: bool,
 }
 
-/// Tells what did not work, also when no window is open. It stays until it is closed: the person may be looking elsewhere.
+/// Tells what did not work, also when no window is open. It stays long enough to be read, longer than
+/// the other cards, and for as long as the pointer is on it.
 pub struct NoticeCard {
     studio: Entity<Studio>,
     told: Entity<Told>,
     monitor: Monitor,
     floating: Rc<Floating>,
+    /// Closes the card when its time is over; gone while the pointer is on it.
+    leave: Option<Task<()>>,
 }
 
 impl EventEmitter<CardEvent> for NoticeCard {}
@@ -166,9 +282,29 @@ impl NoticeCard {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         keep_out(window, studio.read(cx).system());
-        let floating = Floating::new(studio.read(cx).system(), monitor);
-        cx.observe(&told, |_, _, cx| cx.notify()).detach();
-        Self { studio, told, monitor, floating }
+        let system = studio.read(cx).system().clone();
+        let floating = Floating::in_corner(&system, monitor, cx);
+        follow_stack(cx);
+        cx.observe(&told, |card: &mut Self, _, cx| {
+            // something was added, and wants to be read as well
+            card.stay(false, cx);
+            cx.notify();
+        })
+        .detach();
+        let mut card = Self { studio, told, monitor, floating, leave: None };
+        card.stay(false, cx);
+        card
+    }
+
+    fn stay(&mut self, stay: bool, cx: &mut Context<'_, Self>) {
+        // who wants cards to stay until they are closed wants it of this one too
+        let stays = stay || self.studio.read(cx).settings().card_seconds == 0;
+        self.leave = (!stays).then(|| {
+            cx.spawn(async move |card, cx| {
+                cx.background_executor().timer(NOTICE).await;
+                let _ = card.update(cx, |_: &mut Self, cx| cx.emit(CardEvent::Closed));
+            })
+        });
     }
 }
 
@@ -178,13 +314,25 @@ impl Render for NoticeCard {
         let studio = self.studio.read(cx);
         let words = studio.words();
         let monitor = self.monitor;
-        let gap = physical(&monitor, look.density.inset_wide);
+        let gap = physical(&monitor, look.density.region_gap);
         let told = self.told.read(cx);
-        let (title, text) = (told.title.clone(), told.lines.join(". "));
+        let (title, text, folder) = (told.title.clone(), told.lines.join(". "), told.folder);
         let card = FloatingCard::new(title, text)
+            .framed()
             .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
-        let content = div().p(look.density.inset_wide).child(card);
-        self.floating.hold(content, move |content| corner(content, monitor.area, gap))
+        let card = if folder {
+            let choose = act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::ChooseFolder));
+            card.action(small(words.other_folder(), "other-folder", Icon::Folder).on_click(choose))
+        } else {
+            card
+        };
+        let content = div()
+            .id("notice")
+            .on_hover(cx.listener(|card, over: &bool, _, cx| card.stay(*over, cx)))
+            .p(look.border.default)
+            .child(card);
+        let content = div().child(content);
+        self.floating.hold_in_corner(content, gap)
     }
 }
 
@@ -209,7 +357,9 @@ impl ReplayCard {
         })
         .detach();
         keep_out(window, studio.read(cx).system());
-        let floating = Floating::new(studio.read(cx).system(), monitor);
+        let system = studio.read(cx).system().clone();
+        let floating = Floating::in_corner(&system, monitor, cx);
+        follow_stack(cx);
         Self { studio, monitor, floating, saved: None }
     }
 
@@ -235,9 +385,11 @@ impl Render for ReplayCard {
         let (words, on, seconds) = (studio.words(), studio.settings().replay, studio.settings().replay_seconds);
         let monitor = self.monitor;
         let (ready, hotkey) = (studio.keeps_replay(), hotkey_text(studio.settings().hotkeys.get(Deed::Replay)));
-        let gap = physical(&monitor, look.density.inset_wide);
+        let gap = physical(&monitor, look.density.region_gap);
+        let room = (look.part.popover_width, look.part.shell_header);
         let saved = self.saved.as_ref().map(|(_, picture)| {
             let card = FloatingCard::new(words.saved_moments(seconds), words.paste_it())
+                .framed()
                 .action(small(words.watch_and_trim(), "watch", Icon::Play).on_click(act(
                     cx,
                     |card: &mut Self, _, cx| {
@@ -247,10 +399,9 @@ impl Render for ReplayCard {
                     },
                 )))
                 .action(small(words.folder(), "folder", Icon::Folder).on_click(act(cx, |card: &mut Self, _, cx| {
-                    card.studio.update(cx, |studio, cx| {
-                        let folder = studio.video_folder().to_owned();
-                        studio.show(&folder, cx);
-                    });
+                    if let Some((path, _)) = &card.saved {
+                        card.studio.update(cx, |studio, cx| studio.reveal(path, cx));
+                    }
                 })))
                 .on_close(
                     words.hide_this(),
@@ -262,9 +413,7 @@ impl Render for ReplayCard {
             match picture {
                 Some(picture) => {
                     let picture = picture.clone();
-                    card.media(move |corner| {
-                        img(picture).w_full().object_fit(ObjectFit::ScaleDown).rounded_t(corner).into_any_element()
-                    })
+                    card.media(move |corner| preview(picture, room).rounded_t(corner).into_any_element())
                 }
                 None => card,
             }
@@ -272,6 +421,7 @@ impl Render for ReplayCard {
         let status = if on { words.keeping_moments(seconds) } else { words.keeping_is_off().to_owned() };
         let chosen = LENGTHS.iter().position(|length| *length == seconds).unwrap_or(1);
         let keep = FloatingCard::new(status, words.replay_hint(&hotkey))
+            .framed()
             .child(
                 Segmented::new(
                     "length",
@@ -305,8 +455,8 @@ impl Render for ReplayCard {
                     })),
             )
             .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
-        let content = div().flex().flex_col().gap(look.density.stack_gap).p(look.density.inset_wide);
+        let content = div().flex().flex_col().gap(look.density.stack_gap).p(look.border.default);
         let content = content.children(saved).child(keep);
-        self.floating.hold(content, move |content| corner(content, monitor.area, gap))
+        self.floating.hold_in_corner(content, gap)
     }
 }

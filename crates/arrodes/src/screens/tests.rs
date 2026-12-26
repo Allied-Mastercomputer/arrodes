@@ -89,7 +89,7 @@ impl Album {
         system.screen = Arc::new(Desktop);
         std::fs::create_dir_all(&places.pictures).unwrap();
         for file in ["2026-12-26 14.02.11.png", "2026-12-26 11.15.40.png", "2026-12-25 16.20.03.png"] {
-            std::fs::write(places.pictures.join(file), []).unwrap();
+            std::fs::write(places.pictures.join(file), "x").unwrap();
         }
         let studio = cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx));
         cx.run_until_parked();
@@ -158,11 +158,11 @@ fn draw_all(album: &mut Album) {
     });
     let s = studio.clone();
     album.take("04-card", page_size, |window, cx| {
-        cx.new(|cx| card::PictureCard::new(s, document(), "a.png".into(), MONITOR, window, cx))
+        cx.new(|cx| card::PictureCard::new(s, document(), "a.png".into(), false, MONITOR, window, cx))
     });
     let s = studio.clone();
     album.take("06-done", page_size, |_, cx| {
-        cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), cx))
+        cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), true, cx))
     });
     let s = studio.clone();
     album.take("07-merge", page_size, |_, cx| {
@@ -189,7 +189,8 @@ fn draw_all(album: &mut Album) {
     album.take("08-steps", page_size, |window, cx| cx.new(|cx| steps::StepsScreen::new(s, window, cx)));
     let s = studio.clone();
     album.take("04-notice", page_size, |window, cx| {
-        let told = card::Told { title: "That did not work".into(), lines: vec!["clipboard: busy".into()] };
+        let told =
+            card::Told { title: "That did not work".into(), lines: vec!["clipboard: busy".into()], folder: true };
         let told = cx.new(|_| told);
         cx.new(|cx| card::NoticeCard::new(s, told, MONITOR, window, cx))
     });

@@ -4,7 +4,6 @@
 
 mod brand;
 mod clock;
-mod log;
 #[cfg_attr(not(windows), allow(unused_imports, reason = "only the Windows start opens the desk"))]
 mod screens;
 mod studio;
@@ -30,7 +29,8 @@ fn main() {
             eprintln!("Arrodes: {error}");
         }
         let (settings, pictures, videos) = arrodes_windows::folders();
-        log::start(&settings);
+        arrodes_core::log::start(&settings);
+        arrodes_windows::log_memory();
         let places = studio::Places { settings, pictures, videos, machine: arrodes_windows::machine() };
         match arrodes_windows::WindowsShell::new(first) {
             Ok(shell) => {

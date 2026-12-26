@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use super::marks;
 use super::support::{act, change, hint, title_bar, to_image};
-use crate::studio::Studio;
+use crate::studio::{Next, Studio};
 
 /// The gaps offered, in pixels of the joined picture.
 const GAPS: [u32; 3] = [0, 16, 32];
@@ -217,7 +217,12 @@ impl Render for MergeScreen {
                 |screen: &mut Self, _, cx| {
                     screen.join(cx, |screen, joined, cx| {
                         let document = Document::of_picture(joined);
-                        screen.studio.update(cx, |studio, cx| studio.save_document(&document, cx));
+                        screen.studio.update(cx, |studio, cx| {
+                            studio.save_document(&document, cx);
+                            let (text, folder) =
+                                (studio.words().copied_and_saved(), studio.picture_folder().to_owned());
+                            studio.answer(text, Next::Folder(folder), cx);
+                        });
                     });
                 },
             )));

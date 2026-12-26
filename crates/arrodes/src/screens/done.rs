@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use allied_gpui::{
     Badge, Button, ButtonSize, Icon, Look, Note, NoteTone, OptionList, OptionRow, Progress, ProgressTone, Segmented,
-    Styling, Switch, Tone, TrimStrip, WindowBar, WindowFrame,
+    Styling, Switch, Toast, Tone, TrimStrip, WindowBar, WindowFrame,
 };
 use arrodes_core::export::{Choice, Format};
 use gpui_kit::{
-    div, img, prelude::FluentBuilder, Context, Entity, EventEmitter, IntoElement, ObjectFit, ParentElement, Render,
-    RenderImage, Styled, StyledImage, Window,
+    div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, IntoElement, ObjectFit, ParentElement,
+    Render, RenderImage, Styled, StyledImage, Window,
 };
 
 use super::support::{act, change, hint, title_bar, to_image};
@@ -22,6 +22,8 @@ const STRIP: u32 = 8;
 const HEIGHT: u32 = 720;
 /// Steps of the strip in a second: a tenth is about as fine as a hand can drag.
 const STEPS: u32 = 10;
+/// From here on a GIF is hard to make and harder to send.
+const LONG_GIF: Duration = Duration::from_secs(20);
 const HEIGHTS: [u32; 2] = [1080, 720];
 const RATES: [u32; 3] = [30, 15, 10];
 
@@ -50,6 +52,10 @@ pub struct DoneScreen {
     strip: Vec<Arc<RenderImage>>,
     /// Whether what is on the clipboard is what the window shows.
     copied: bool,
+    /// Whether the video can be sent as it is, without being written again.
+    as_it_is: bool,
+    /// Whether something was changed that is not written yet.
+    touched: bool,
     writing: bool,
     unreadable: bool,
 }
@@ -57,15 +63,19 @@ pub struct DoneScreen {
 impl EventEmitter<DoneEvent> for DoneScreen {}
 
 impl DoneScreen {
-    /// The recording itself is on the clipboard already.
-    pub fn new(studio: Entity<Studio>, path: PathBuf, cx: &mut Context<'_, Self>) -> Self {
+    /// `copied`: the video was just made and is on the clipboard. One from the library is not.
+    pub fn new(studio: Entity<Studio>, path: PathBuf, copied: bool, cx: &mut Context<'_, Self>) -> Self {
         let screen = cx.weak_entity();
         let reading = path.clone();
+        let size = std::fs::metadata(&path).map_or(0, |about| about.len());
         studio.update(cx, |studio, cx| {
             let (limit, fit, fps) = (studio.settings().limit(), studio.settings().fit_limit, studio.settings().fps);
             studio.read_film(reading, STRIP, HEIGHT, cx, move |_, read, cx| {
                 let _ = screen.update(cx, |screen, cx| {
                     if let Some((film, pictures)) = read {
+                        // the video as it is would be refused, so it has to be made smaller first
+                        screen.as_it_is = !fit || size <= limit;
+                        screen.copied &= screen.as_it_is;
                         screen.choice = Some(Choice::new(film.length, limit, fit, fps));
                         screen.strip = pictures.iter().map(to_image).collect();
                     } else {
@@ -75,19 +85,42 @@ impl DoneScreen {
                 });
             });
         });
-        Self { studio, path, choice: None, strip: Vec::new(), copied: true, writing: false, unreadable: false }
+        Self {
+            studio,
+            path,
+            choice: None,
+            strip: Vec::new(),
+            copied,
+            as_it_is: true,
+            touched: false,
+            writing: false,
+            unreadable: false,
+        }
     }
 
     fn choose(&mut self, f: impl FnOnce(&mut Choice), cx: &mut Context<'_, Self>) {
         if let Some(choice) = self.choice.as_mut() {
             f(choice);
-            self.copied = false;
+            (self.copied, self.as_it_is, self.touched) = (false, false, true);
             cx.notify();
         }
     }
 
-    /// Writes the video the way it is set, and copies it.
+    /// Writes the video the way it is set, and copies it. One that was not changed is only copied.
     fn write(&mut self, cx: &mut Context<'_, Self>) {
+        if self.as_it_is {
+            let (screen, paths) = (cx.weak_entity(), vec![self.path.clone()]);
+            self.studio.update(cx, |studio, cx| {
+                studio.copy_files(paths, cx, move |copied, cx| {
+                    let _ = screen.update(cx, |screen, cx| {
+                        // it may have been changed meanwhile
+                        screen.copied = copied && screen.as_it_is;
+                        cx.notify();
+                    });
+                });
+            });
+            return;
+        }
         let Some(plan) = self.choice.as_ref().and_then(Choice::plan).filter(|_| !self.writing) else { return };
         self.writing = true;
         let (screen, path) = (cx.weak_entity(), self.path.clone());
@@ -95,6 +128,7 @@ impl DoneScreen {
             studio.export(path, plan, cx, move |_, written, cx| {
                 let _ = screen.update(cx, |screen, cx| {
                     (screen.writing, screen.copied) = (false, written.is_some());
+                    screen.touched &= written.is_none();
                     cx.notify();
                 });
             });
@@ -246,6 +280,9 @@ impl DoneScreen {
                     .child(div().text(&look.text.heading_24).child(size))
                     .child(hint(detail, cx)),
             )
+            .when(!video && choice.cut().length() > LONG_GIF, |side| {
+                side.child(Note::new(words.long_gif()).tone(NoteTone::Warning))
+            })
             .when(video, |side| {
                 side.child(
                     div().flex().flex_col().gap(d.row_gap).child(Progress(share, tone)).child(
@@ -268,13 +305,24 @@ impl Render for DoneScreen {
         let (c, d) = (&look.color, &look.density);
         let words = self.studio.read(cx).words();
         let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let title = title_bar(name, |window, _| window.remove_window(), cx);
+        let changed = self.touched;
+        let close = move |window: &mut Window, cx: &mut App| {
+            if changed {
+                let toast = Toast::new(Icon::Alert, words.drop_changes());
+                toast.action(words.close_anyway(), |window, _| window.remove_window()).show(window, cx);
+            } else {
+                window.remove_window();
+            }
+        };
+        let title = title_bar(name, close, cx);
         let title = if self.copied { title.status(Badge::done(words.video_copied())) } else { title };
         let ready = self.choice.as_ref().is_some_and(|choice| choice.plan().is_some()) && !self.writing;
         let copy = if self.writing {
             words.writing()
         } else if self.copied {
             words.copied()
+        } else if self.as_it_is {
+            words.copy()
         } else {
             words.copy_and_save()
         };

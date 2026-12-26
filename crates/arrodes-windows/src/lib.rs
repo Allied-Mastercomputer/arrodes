@@ -3,6 +3,7 @@
 #![allow(unsafe_code, reason = "the Windows API is unsafe to call; each block says why it is sound")]
 
 mod clip;
+mod encoder;
 mod files;
 mod films;
 mod input;
@@ -12,6 +13,7 @@ mod replay;
 mod screen;
 mod shell;
 mod sound;
+mod speaker;
 mod watch;
 mod webcam;
 
@@ -24,14 +26,38 @@ use std::sync::Arc;
 
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::port::System;
+use windows::core::GUID;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
 /// Where the settings are kept, and the folders proposed for pictures and for videos.
 #[must_use]
 pub fn folders() -> (PathBuf, PathBuf, PathBuf) {
     let folder = |name| std::env::var_os(name).map_or_else(std::env::temp_dir, PathBuf::from);
     let home = folder("USERPROFILE");
-    let made = |kind| home.join(kind).join("Arrodes");
-    (folder("APPDATA").join("Arrodes").join("settings.toml"), made("Pictures"), made("Videos"))
+    // the file explorer may show another folder under this name, such as one that is kept in the cloud
+    let made = |kind: &str, known| {
+        let plain = home.join(kind).join("Arrodes");
+        // what is there already is not left behind
+        if plain.is_dir() {
+            plain
+        } else {
+            known_folder(known).map_or(plain, |folder| folder.join("Arrodes"))
+        }
+    };
+    let settings = folder("APPDATA").join("Arrodes").join("settings.toml");
+    (settings, made("Pictures", &FOLDERID_Pictures), made("Videos", &FOLDERID_Videos))
+}
+
+/// Where Windows keeps a folder of the person.
+fn known_folder(which: &GUID) -> Option<PathBuf> {
+    // SAFETY: the text Windows hands out is read once and then given back.
+    unsafe {
+        let text = SHGetKnownFolderPath(which, KF_FLAG_DEFAULT, None).ok()?;
+        let path = text.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(text.as_ptr().cast_const().cast()));
+        path
+    }
 }
 
 /// One line about this machine, for a bug report.
@@ -45,6 +71,16 @@ pub fn machine() -> String {
     // Windows 11 still calls itself version 10; its builds begin at 22000
     let name = if version >= 22_000 { "Windows 11" } else { "Windows 10" };
     format!("{name} ({version})")
+}
+
+/// Writes into the log how much memory the app holds after its start, and from time to time later.
+pub fn log_memory() {
+    std::thread::spawn(|| {
+        for wait in [1, 9, 50].into_iter().chain(std::iter::repeat(600)) {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            arrodes_core::log::note(format_args!("memory: {} MB", record::memory() / 1_048_576));
+        }
+    });
 }
 
 /// Everything Windows provides.
@@ -66,5 +102,6 @@ pub fn system() -> System {
         watcher: Arc::new(watch::HookWatcher),
         files: Arc::new(files::Explorer),
         own_windows: Arc::new(window::AppWindows),
+        speaker: Arc::new(speaker::SystemSpeaker),
     }
 }

@@ -23,8 +23,24 @@ pub struct Entry {
     pub changed: SystemTime,
 }
 
+/// Begins the name of a video that is still being written. One that is left after a crash can never be opened.
+pub const UNFINISHED: &str = ".unfinished ";
+
+/// The videos in a folder that a crash has cut off.
+#[must_use]
+pub fn unfinished(folder: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    files.filter(|file| file.file_name().to_string_lossy().starts_with(UNFINISHED)).map(|file| file.path()).collect()
+}
+
 impl Entry {
     fn read(path: PathBuf) -> Option<Self> {
+        let about = std::fs::metadata(&path).ok()?;
+        let name = path.file_name()?.to_string_lossy();
+        // an empty file is one that could not be written
+        if name.starts_with(UNFINISHED) || about.is_file() && about.len() == 0 {
+            return None;
+        }
         let kind = kind_of(&path)?;
         let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
         let name = path.file_stem()?.to_string_lossy().into_owned();

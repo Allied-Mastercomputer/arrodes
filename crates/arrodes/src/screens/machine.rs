@@ -2,7 +2,7 @@
 //! can be made to fail, so whole use cases are walked through without Windows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -12,10 +12,11 @@ use std::time::Duration;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::capability::{Capabilities, Support};
+use arrodes_core::cue::Cue;
 use arrodes_core::export::ExportPlan;
 use arrodes_core::port::{
     Call, Clipboard, Extras, Files, Film, Films, Lettering, Letters, Monitor, OwnWindows, PortError, PortResult,
-    RecordPlan, Recorder, Replay, Report, Screen, Shell, Shot, System, Take, TrayWords, Watcher,
+    RecordPlan, Recorder, Replay, Report, Screen, Shell, Shot, Speaker, System, Take, TrayWords, Watcher,
 };
 use arrodes_core::settings::{Deed, Hotkeys};
 use arrodes_core::steps::Action;
@@ -48,10 +49,15 @@ pub struct Machine {
     pub front: Mutex<Option<String>>,
     /// Whether the mouse pointer is seen in pictures.
     pub pointer: AtomicBool,
+    /// Whether another program takes what is dragged to it.
+    pub taken: AtomicBool,
+    /// The person has switched animations off.
+    pub calm: AtomicBool,
     /// How long videos are; the usual length when zero.
     pub seconds: AtomicU64,
     /// What a recording has to say about itself in the end.
     pub problems: Mutex<Vec<String>>,
+    places: Mutex<HashMap<isize, Area>>,
 }
 
 fn is(flag: &AtomicBool) -> bool {
@@ -66,6 +72,11 @@ impl Machine {
     /// What it was asked for since the last time.
     pub fn did(&self) -> Vec<String> {
         std::mem::take(&mut *self.did.lock().unwrap())
+    }
+
+    /// Where the app has put its windows last, by their numbers.
+    pub fn places(&self) -> HashMap<isize, Area> {
+        self.places.lock().unwrap().clone()
     }
 
     /// The person does something in another program.
@@ -100,7 +111,8 @@ impl Machine {
             films: all.clone(),
             watcher: all.clone(),
             files: all.clone(),
-            own_windows: all,
+            own_windows: all.clone(),
+            speaker: all,
         }
     }
 }
@@ -111,6 +123,15 @@ fn names(paths: &[PathBuf]) -> String {
 }
 
 struct Parts(Arc<Machine>);
+
+impl Parts {
+    fn can_copy(&self) -> PortResult<()> {
+        if is(&self.0.faults.no_clipboard) {
+            return Err(PortError::failed("clipboard", "busy"));
+        }
+        Ok(())
+    }
+}
 
 impl Screen for Parts {
     fn monitors(&self) -> Vec<Monitor> {
@@ -148,19 +169,19 @@ impl Screen for Parts {
 
 impl Clipboard for Parts {
     fn put_picture(&self, picture: &Bitmap) -> PortResult<()> {
-        if is(&self.0.faults.no_clipboard) {
-            return Err(PortError::failed("clipboard", "busy"));
-        }
+        self.can_copy()?;
         self.0.note(format!("copy picture {}x{}", picture.width(), picture.height()));
         Ok(())
     }
 
     fn put_files(&self, paths: &[PathBuf]) -> PortResult<()> {
+        self.can_copy()?;
         self.0.note(format!("copy files {}", names(paths)));
         Ok(())
     }
 
     fn put_text(&self, text: &str) -> PortResult<()> {
+        self.can_copy()?;
         self.0.note(format!("copy text {text}"));
         Ok(())
     }
@@ -210,7 +231,10 @@ impl Recorder for Parts {
         if is(&self.0.faults.no_recording) {
             return Err(PortError::failed("screen capture", "refused"));
         }
-        self.0.note(format!("record {}x{} microphone {}", plan.area.width, plan.area.height, plan.extras.microphone));
+        self.0.note(format!(
+            "record {}x{} microphone {} {} fps",
+            plan.area.width, plan.area.height, plan.extras.microphone, plan.fps
+        ));
         Ok(Box::new(Recording(self.0.clone(), plan.path)))
     }
 
@@ -286,15 +310,26 @@ impl Files for Parts {
         Ok(())
     }
 
+    fn reveal(&self, path: &Path) -> PortResult<()> {
+        self.0.note(format!("reveal {}", path.extension().unwrap().to_string_lossy()));
+        Ok(())
+    }
+
     fn discard(&self, path: &Path) -> PortResult<()> {
         self.0.note("bin");
         let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
         gone.map_err(|e| PortError::failed("bin", e))
     }
 
-    fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<()> {
+    fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<bool> {
         self.0.note(format!("drag {} with picture {}", names(paths), picture.is_some()));
-        Ok(())
+        Ok(is(&self.0.taken))
+    }
+}
+
+impl Speaker for Parts {
+    fn play(&self, cue: Cue, wait: bool) {
+        self.0.note(format!("sound {cue:?}{}", if wait { " to its end" } else { "" }));
     }
 }
 
@@ -303,9 +338,17 @@ impl OwnWindows for Parts {
 
     fn let_clicks_through(&self, _: isize, _: bool) {}
 
-    fn place(&self, _: isize, _: Area) {}
+    fn place(&self, window: isize, area: Area) {
+        self.0.places.lock().unwrap().insert(window, area);
+    }
 
     fn resize(&self, _: isize, _: u32, _: u32) {}
+
+    fn show_quietly(&self, _: isize, _: Area) {}
+
+    fn wants_motion(&self) -> bool {
+        !is(&self.0.calm)
+    }
 
     fn start_move(&self, _: isize) {
         self.0.note("move the window");

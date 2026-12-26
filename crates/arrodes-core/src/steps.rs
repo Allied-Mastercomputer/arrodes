@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use crate::area::Area;
-use crate::bitmap::Bitmap;
+use crate::bitmap::{Bitmap, Packed};
 use crate::settings::Language;
 
 /// Something the person did in another application.
@@ -43,7 +43,7 @@ impl Action {
 pub struct Step {
     pub action: Action,
     pub sentence: String,
-    pub picture: Bitmap,
+    pub picture: Packed,
 }
 
 /// The steps in order.
@@ -76,7 +76,7 @@ impl Steps {
         if let Action::Click { at, .. } = action {
             picture.picture().ring((at.0 - area.left, at.1 - area.top), 28, RING_FILL, RING_LINE, 4);
         }
-        self.steps.push(Step { sentence: action.sentence(language), action, picture });
+        self.steps.push(Step { sentence: action.sentence(language), action, picture: Packed::from(&picture) });
     }
 
     pub fn rename(&mut self, index: usize, sentence: String) {
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn a_click_is_marked_where_it_was_on_its_monitor() {
         let steps = steps();
-        let picture = &steps.all()[0].picture;
+        let picture = steps.all()[0].picture.open();
         let pixel = |left, top| picture.crop(Area { left, top, width: 1, height: 1 }).unwrap().into_bgra();
         assert_ne!(pixel(50, 50), [0, 0, 0, 255]);
         assert_eq!(pixel(2, 2), [0, 0, 0, 255]);

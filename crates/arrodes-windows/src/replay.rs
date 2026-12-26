@@ -2,19 +2,23 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use arrodes_core::port::{PortError, PortResult};
-use windows_capture::encoder::{VideoEncoder, VideoEncoderError};
+use windows::core::Error;
 
+use crate::encoder::{Encoder, Pixels};
 use crate::films;
 use crate::record::{Format, Sink};
 
 /// How long one part is, in ticks of 100 nanoseconds.
 const PART: i64 = 5 * 10_000_000;
+
+/// Begins the names of the folders for parts.
+const FOLDER: &str = "arrodes-replay-";
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -22,7 +26,7 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 struct Part {
     path: PathBuf,
     length: Duration,
-    closing: Option<JoinHandle<Result<(), VideoEncoderError>>>,
+    closing: Option<JoinHandle<Result<(), Error>>>,
 }
 
 /// The finished parts, oldest first. The folder goes with the last owner.
@@ -32,6 +36,8 @@ pub struct Parts(Arc<Kept>);
 struct Kept {
     folder: PathBuf,
     parts: Mutex<VecDeque<Part>>,
+    /// While parts are being joined none is thrown away.
+    joining: AtomicBool,
 }
 
 impl Drop for Kept {
@@ -47,23 +53,41 @@ impl Parts {
 
     /// Writes the last `length` into one file and returns how long it became.
     pub fn join(&self, length: Duration, to: &Path) -> PortResult<Duration> {
-        let mut parts = self.all();
+        self.0.joining.store(true, Ordering::Release);
+        let joined = self.join_newest(length, to);
+        self.0.joining.store(false, Ordering::Release);
+        joined
+    }
+
+    /// The list is only locked for a moment each time: the recording goes on meanwhile and adds to it.
+    fn join_newest(&self, length: Duration, to: &Path) -> PortResult<Duration> {
+        let newest: Vec<_> =
+            self.all().iter_mut().rev().map(|part| (part.path.clone(), part.length, part.closing.take())).collect();
         let mut wanted = Vec::new();
         let mut have = Duration::ZERO;
-        for part in parts.iter_mut().rev() {
-            if have >= length {
-                break;
+        for (path, part, closing) in newest {
+            let whole = closing.is_none_or(|closing| matches!(closing.join(), Ok(Ok(()))));
+            // a part that did not become a file costs its seconds, not the whole
+            if have < length && whole {
+                have += part;
+                wanted.insert(0, path);
             }
-            let closed = part.closing.take().map_or(Ok(()), |closing| closing.join().unwrap_or(Ok(())));
-            closed.map_err(|e| PortError::failed("replay", e))?;
-            have += part.length;
-            wanted.insert(0, part.path.clone());
         }
         if wanted.is_empty() {
             return Err(PortError::failed("replay", "nothing is kept yet"));
         }
-        films::join(&wanted, have.saturating_sub(length), to)?;
+        films::join(&wanted, have.saturating_sub(length), to).inspect_err(|_| {
+            let _ = std::fs::remove_file(to);
+        })?;
         Ok(have.min(length))
+    }
+}
+
+/// Throws away what an earlier run of the app could not, because it was ended by force. Only one copy runs at a time.
+pub fn forget_old() {
+    let old = std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten();
+    for folder in old.filter(|entry| entry.file_name().to_string_lossy().starts_with(FOLDER)) {
+        let _ = std::fs::remove_dir_all(folder.path());
     }
 }
 
@@ -76,7 +100,7 @@ pub struct Rolling {
 }
 
 struct Open {
-    encoder: VideoEncoder,
+    encoder: Encoder,
     path: PathBuf,
     first: i64,
     last: i64,
@@ -85,9 +109,9 @@ struct Open {
 impl Rolling {
     pub fn new(keep: Duration) -> std::io::Result<Self> {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let folder = std::env::temp_dir().join(format!("arrodes-replay-{}-{number}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("{FOLDER}{}-{number}", std::process::id()));
         std::fs::create_dir_all(&folder)?;
-        let kept = Parts(Arc::new(Kept { folder, parts: Mutex::default() }));
+        let kept = Parts(Arc::new(Kept { folder, parts: Mutex::default(), joining: AtomicBool::new(false) }));
         Ok(Self { kept, keep, format: None, open: None })
     }
 
@@ -106,23 +130,31 @@ impl Rolling {
         let closing = std::thread::spawn(move || open.encoder.finish());
         let mut parts = self.kept.all();
         parts.push_back(Part { path: open.path, length, closing: Some(closing) });
+        if self.kept.0.joining.load(Ordering::Acquire) {
+            return;
+        }
         let mut total: Duration = parts.iter().map(|part| part.length).sum();
         while let Some(oldest) =
             parts.front().map(|part| part.length).filter(|oldest| total.saturating_sub(*oldest) >= self.keep)
         {
             total -= oldest;
             if let Some(mut part) = parts.pop_front() {
-                if let Some(closing) = part.closing.take() {
-                    let _ = closing.join();
-                }
-                let _ = std::fs::remove_file(part.path);
+                // the recording does not wait for a file that nobody wants any more
+                std::thread::spawn(move || {
+                    let _ = part.closing.take().map(JoinHandle::join);
+                    let _ = std::fs::remove_file(part.path);
+                });
             }
         }
     }
 }
 
 impl Sink for Rolling {
-    fn frame(&mut self, pixels: &[u8], at: i64) -> Result<(), VideoEncoderError> {
+    fn has_room(&self) -> bool {
+        self.open.as_ref().is_none_or(|open| open.encoder.has_room())
+    }
+
+    fn frame(&mut self, pixels: Pixels, at: i64) -> Result<(), Error> {
         if self.open.as_ref().is_some_and(|open| at - open.first >= PART) {
             self.next_part();
         }
@@ -133,15 +165,15 @@ impl Sink for Rolling {
         }
         self.open.as_mut().map_or(Ok(()), |open| {
             open.last = at;
-            open.encoder.send_frame_buffer(pixels, at)
+            open.encoder.frame(pixels, at)
         })
     }
 
-    fn sound(&mut self, bytes: &[u8]) -> Result<(), VideoEncoderError> {
-        self.open.as_mut().map_or(Ok(()), |open| open.encoder.send_audio_buffer(bytes, 0))
+    fn sound(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.open.as_mut().map_or(Ok(()), |open| open.encoder.sound(bytes))
     }
 
-    fn close(&mut self) -> Result<(), VideoEncoderError> {
+    fn close(&mut self) -> Result<(), Error> {
         self.next_part();
         Ok(())
     }

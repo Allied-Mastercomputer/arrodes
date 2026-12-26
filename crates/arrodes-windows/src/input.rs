@@ -1,12 +1,15 @@
 //! Listens to key presses and clicks in every application, for as long as an [`Input`] lives. What is heard goes only to
 //! the listener given; nothing is written down here.
 
-use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::cell::RefCell;
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use arrodes_core::port::{PortError, PortResult};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyNameTextW, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
     VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
@@ -31,11 +34,10 @@ pub enum Heard {
 
 type Listener = Box<dyn Fn(Heard) + Send>;
 
-/// The hooks are plain functions and cannot carry a listener, so the listeners stand here, each with its number.
-static LISTENERS: Mutex<Vec<(u32, Listener)>> = Mutex::new(Vec::new());
-
-fn listeners() -> MutexGuard<'static, Vec<(u32, Listener)>> {
-    LISTENERS.lock().unwrap_or_else(PoisonError::into_inner)
+thread_local! {
+    /// The hooks are plain functions and cannot carry a listener, so it stands here. Each thread has hooks and a listener of
+    /// its own, and no key press waits for another thread.
+    static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
 }
 
 /// A running listener; dropping it stops listening.
@@ -49,19 +51,23 @@ impl Input {
     pub fn listen(listener: impl Fn(Heard) + Send + 'static) -> PortResult<Self> {
         let failed = |e: String| PortError::Failed { what: "keys and clicks", why: e };
         let (ready, started) = mpsc::channel();
-        let thread = std::thread::spawn(move || run_hooks(&ready));
+        let thread = std::thread::spawn(move || {
+            LISTENER.set(Some(Box::new(listener)));
+            // every key and every move of the mouse on this machine passes here, also while the encoder uses all of it
+            // SAFETY: the call changes only the priority of this thread.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+            run_hooks(&ready);
+        });
         let thread_id = started
             .recv()
             .map_err(|_| failed("the listener ended early".into()))?
             .map_err(|e: windows::core::Error| failed(e.to_string()))?;
-        listeners().push((thread_id, Box::new(listener)));
         Ok(Self { thread_id, thread: Some(thread) })
     }
 }
 
 impl Drop for Input {
     fn drop(&mut self) {
-        listeners().retain(|(id, _)| *id != self.thread_id);
         // SAFETY: the message only ends the loop of our own thread.
         let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
         if let Some(thread) = self.thread.take() {
@@ -87,13 +93,13 @@ fn run_hooks(ready: &mpsc::Sender<windows::core::Result<u32>>) {
     }
 }
 
-/// Tells the listener of the hook that is running: each has hooks of its own, on its own thread.
+/// Tells the listener of the hooks of this thread.
 fn tell(heard: Heard) {
-    // SAFETY: the call only reads the number of this thread.
-    let here = unsafe { GetCurrentThreadId() };
-    if let Some((_, listener)) = listeners().iter().find(|(id, _)| *id == here) {
-        listener(heard);
-    }
+    LISTENER.with_borrow(|listener| {
+        if let Some(listener) = listener {
+            listener(heard);
+        }
+    });
 }
 
 fn is_down(key: VIRTUAL_KEY) -> bool {

@@ -17,6 +17,7 @@ use gpui_kit::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::place::on_desktop;
+use super::stack::Stack;
 
 /// A press that reaches the view.
 pub fn act<T: 'static>(
@@ -102,7 +103,9 @@ pub fn number(window: &Window) -> Option<isize> {
     match handle.map(|handle| handle.as_raw()) {
         Some(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
         // a window of a test has no number, but can be asked for things all the same
-        _ => cfg!(test).then_some(0),
+        _ => {
+            cfg!(test).then(|| isize::try_from(window.window_handle().window_id().as_u64() & 0xffff_ffff).unwrap_or(0))
+        }
     }
 }
 
@@ -133,6 +136,8 @@ pub fn everywhere<E: MouseEvent>(heard: impl Fn(&E, &mut Window, &mut App) + 'st
 pub struct Floating {
     own_windows: Arc<dyn OwnWindows>,
     monitor: Monitor,
+    /// Its place among the cards in the corner, as long as it was not dragged away from there.
+    seat: Cell<Option<usize>>,
     placed: Cell<Option<Area>>,
     pressed: Cell<Option<Point<Pixels>>>,
     moved: Cell<bool>,
@@ -144,14 +149,57 @@ impl Floating {
         Rc::new(Self {
             own_windows,
             monitor,
+            seat: Cell::default(),
             placed: Cell::default(),
             pressed: Cell::default(),
             moved: Cell::default(),
         })
     }
 
+    /// One of the cards in the lower right corner, above those that are there already.
+    pub fn in_corner(system: &System, monitor: Monitor, cx: &mut App) -> Rc<Self> {
+        let floating = Self::new(system, monitor);
+        floating.seat.set(Some(Stack::of(cx).update(cx, |stack, _| stack.join(monitor.id))));
+        floating
+    }
+
+    /// The card goes, or was dragged elsewhere: those above it come down.
+    pub fn leave_corner(&self, cx: &mut App) {
+        let Some(key) = self.seat.take() else { return };
+        Stack::of(cx).update(cx, |stack, cx| {
+            if stack.leave(key) {
+                cx.notify();
+            }
+        });
+    }
+
+    /// Like [`Self::hold`], in the corner of the monitor.
+    pub fn hold_in_corner(self: &Rc<Self>, content: Div, gap: i32) -> impl IntoElement {
+        let (this, monitor) = (self.clone(), self.monitor.area);
+        self.hold(content, move |content, cx| {
+            let height = content.height.cast_signed() + gap;
+            let lift = this.seat.get().map_or(0, |key| {
+                Stack::of(cx).update(cx, |stack, cx| {
+                    let (lift, changed) = stack.stand(key, height);
+                    if changed {
+                        cx.notify();
+                    }
+                    lift
+                })
+            });
+            let right = monitor.left.saturating_add_unsigned(monitor.width) - content.width.cast_signed() - gap;
+            let bottom = monitor.top.saturating_add_unsigned(monitor.height) - height - lift;
+            Area { left: right, top: bottom.max(monitor.top), ..content }
+        })
+    }
+
+    /// Where the window stands, once its content was measured; in pixels of the desktop.
+    pub fn placed(&self) -> Option<Area> {
+        self.placed.get()
+    }
+
     /// The whole of the window. `place` says where it goes when its content has the given size.
-    pub fn hold(self: &Rc<Self>, content: Div, place: impl Fn(Area) -> Area + 'static) -> impl IntoElement {
+    pub fn hold(self: &Rc<Self>, content: Div, place: impl Fn(Area, &mut App) -> Area + 'static) -> impl IntoElement {
         let (press, pull) = (self.clone(), self.clone());
         div()
             .flex()
@@ -161,7 +209,7 @@ impl Floating {
     }
 
     /// A press that goes on is a drag; a press that stays is meant for a button.
-    fn pull(&self, event: &MouseMoveEvent, window: &Window, cx: &App) {
+    fn pull(&self, event: &MouseMoveEvent, window: &Window, cx: &mut App) {
         let held = self.pressed.get().filter(|_| event.pressed_button == Some(MouseButton::Left));
         let Some(from) = held else { return };
         let way = event.position - from;
@@ -170,15 +218,16 @@ impl Floating {
         }
         self.pressed.set(None);
         self.moved.set(true);
+        self.leave_corner(cx);
         if let Some(number) = number(window) {
             self.own_windows.start_move(number);
         }
     }
 
-    fn fit(self: &Rc<Self>, place: impl Fn(Area) -> Area + 'static) -> impl IntoElement {
+    fn fit(self: &Rc<Self>, place: impl Fn(Area, &mut App) -> Area + 'static) -> impl IntoElement {
         let this = self.clone();
         let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-            let wanted = place(on_desktop(&this.monitor, Bounds { origin: Point::default(), size: bounds.size }));
+            let wanted = place(on_desktop(&this.monitor, Bounds { origin: Point::default(), size: bounds.size }), cx);
             let Some(number) = number(window).filter(|_| this.placed.replace(Some(wanted)) != Some(wanted)) else {
                 return;
             };

@@ -1,16 +1,19 @@
 //! The small main window.
 
+use std::path::PathBuf;
+
 use allied_gpui::{
     ActionTile, Button, Icon, Look, MediaTile, Note, NoteTone, OptionList, OptionRow, Segmented, Select, Styling,
     Switch, Tone, WindowFrame,
 };
+use arrodes_core::library::Kind;
 use arrodes_core::settings::{hotkey_text, Deed, Settings, Source};
 use gpui_kit::{
-    div, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window,
+    div, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Window,
 };
 
-use super::support::{act, change, cover, keep_out, title_bar};
+use super::support::{act, change, cover, everywhere, keep_out, title_bar};
 use super::thumbs::Thumbs;
 use crate::studio::{Purpose, Studio, StudioEvent, Target};
 use crate::words::Words;
@@ -30,6 +33,8 @@ pub enum HomeEvent {
     Begin(Purpose),
     /// The window is closed, and the app goes on in the tray. A window that closed itself could not tell it any more.
     Closed,
+    /// A recent thing, opened as in the library.
+    Open(Kind, PathBuf),
     Settings,
     Library,
     Steps,
@@ -39,8 +44,8 @@ pub enum HomeEvent {
 pub struct HomeScreen {
     studio: Entity<Studio>,
     thumbs: Entity<Thumbs>,
-    /// The entry that was just copied.
-    copied: Option<std::path::PathBuf>,
+    /// A recent thing that is pressed, and where.
+    hold: Option<(PathBuf, Point<Pixels>)>,
 }
 
 impl EventEmitter<HomeEvent> for HomeScreen {}
@@ -57,7 +62,7 @@ impl HomeScreen {
             cx.notify();
         })
         .detach();
-        let mut screen = Self { studio, thumbs, copied: None };
+        let mut screen = Self { studio, thumbs, hold: None };
         screen.follow(cx);
         screen.studio.update(cx, Studio::check_microphone);
         screen
@@ -65,8 +70,21 @@ impl HomeScreen {
 
     fn follow(&mut self, cx: &mut Context<'_, Self>) {
         let recent: Vec<_> = self.studio.read(cx).entries().iter().take(RECENT).cloned().collect();
-        self.copied = None;
         self.thumbs.update(cx, |thumbs, cx| thumbs.read(recent, cx));
+    }
+
+    /// A press on a recent thing that goes on takes it out of the app.
+    fn follow_pointer(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let held = self.hold.take().filter(|_| event.pressed_button == Some(MouseButton::Left));
+        let Some((path, from)) = held else { return };
+        let way = event.position - from;
+        if way.x.abs().max(way.y.abs()) < Look::of(cx).density.inset {
+            self.hold = Some((path, from));
+            return;
+        }
+        let entry = self.studio.read(cx).entries().iter().find(|entry| entry.path == path);
+        let small = entry.and_then(|entry| self.thumbs.read(cx).get(entry)).and_then(|thumb| thumb.small.clone());
+        self.studio.update(cx, |studio, cx| studio.drag_out(vec![path], small, cx));
     }
 
     /// What can be taken from the source, with its names.
@@ -127,7 +145,7 @@ impl HomeScreen {
         }))
     }
 
-    fn recent(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn recent(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let entries = self.studio.read(cx).entries();
         let tiles: Vec<_> = entries
@@ -135,18 +153,20 @@ impl HomeScreen {
             .take(RECENT)
             .map(|entry| {
                 let picture = self.thumbs.read(cx).get(entry).and_then(|thumb| thumb.image.clone());
-                let name = if self.copied.as_ref() == Some(&entry.path) {
-                    words.copied().to_owned()
-                } else {
-                    entry.name.clone()
-                };
-                let (id, entry) = (gpui_kit::SharedString::from(entry.name.clone()), entry.clone());
-                let copy = act(cx, move |screen: &mut Self, _, cx| {
-                    screen.copied = Some(entry.path.clone());
-                    screen.studio.update(cx, |studio, cx| studio.copy_entry(&entry, cx));
-                    cx.notify();
+                // a picture and a video of the same second have the same name
+                let id = gpui_kit::SharedString::from(entry.path.to_string_lossy().into_owned());
+                let (kind, path) = (entry.kind, entry.path.clone());
+                let open = act(cx, move |_: &mut Self, _, cx| cx.emit(HomeEvent::Open(kind, path.clone())));
+                let pressed = entry.path.clone();
+                let hold = cx.listener(move |screen, event: &MouseDownEvent, _, _| {
+                    screen.hold = Some((pressed.clone(), event.position));
                 });
-                div().min_w_0().child(MediaTile::new(id, cover(picture, cx), name, copy))
+                div().min_w_0().on_mouse_down(MouseButton::Left, hold).child(MediaTile::new(
+                    id,
+                    cover(picture, cx),
+                    entry.name.clone(),
+                    open,
+                ))
             })
             .collect();
         div().grid().grid_cols(RECENT_COLUMNS).gap(look.density.row_gap).children(tiles)
@@ -220,6 +240,7 @@ impl Render for HomeScreen {
                 )
                 .live(),
             );
+        let unsaved = studio.is_unsaved();
         // a hotkey that does nothing is told where the person looks for it
         let taken: Vec<String> = studio
             .refused_hotkeys()
@@ -249,7 +270,7 @@ impl Render for HomeScreen {
         let library = Button::new("library", words.open_library())
             .tone(Tone::Link)
             .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Library)));
-        WindowFrame::new().child(title).child(
+        WindowFrame::new().child(everywhere(change(cx, Self::follow_pointer))).child(title).child(
             div()
                 .flex()
                 .flex_col()
@@ -274,6 +295,7 @@ impl Render for HomeScreen {
                 .child(picks)
                 .child(actions)
                 .children(taken.map(|text| Note::new(text).tone(NoteTone::Warning)))
+                .children(unsaved.then(|| Note::new(words.last_not_saved()).tone(NoteTone::Warning)))
                 .child(more)
                 .child(
                     div()
@@ -291,7 +313,7 @@ impl Render for HomeScreen {
                         .child(
                             div().flex().items_center().justify_between().child(heading(words.recent())).child(library),
                         )
-                        .child(self.recent(words, cx)),
+                        .child(self.recent(cx)),
                 ),
         )
     }

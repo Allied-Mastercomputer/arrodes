@@ -219,6 +219,8 @@ pub struct Settings {
     pub keep_days: u32,
     /// Whether the app starts with the system, in the tray.
     pub open_at_login: bool,
+    /// Whether taking a picture and recording can be heard.
+    pub sounds: bool,
     pub hotkeys: Hotkeys,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_region: Option<Region>,
@@ -252,6 +254,7 @@ impl Default for Settings {
             naming: Naming::default(),
             keep_days: 0,
             open_at_login: false,
+            sounds: true,
             hotkeys: Hotkeys::default(),
             last_region: None,
         }

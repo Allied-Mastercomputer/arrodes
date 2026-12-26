@@ -4,32 +4,34 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use allied_gpui::Look;
+use allied_gpui::{Look, Toast};
 use am_tokens::window::{theme, COMFORTABLE};
 use am_tokens::Shade;
 use arrodes_core::area::Area;
+use arrodes_core::library::Kind;
 use arrodes_core::markup::Document;
 use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed};
 use gpui_kit::{
-    size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, Pixels, Render, Size, Window,
-    WindowAppearance, WindowBounds, WindowOptions,
+    size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, PathPromptOptions, Pixels, Render,
+    Size, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
 
 use super::bar::{RecordBar, RecordFrame};
 use super::card::{CardEvent, NoticeCard, PictureCard, ReplayCard, Told};
 use super::done::{DoneEvent, DoneScreen};
 use super::edit::{EditEvent, EditScreen};
+use super::fly::{FlyScreen, Landed};
 use super::home::{HomeEvent, HomeScreen};
 use super::library::{LibraryEvent, LibraryScreen};
 use super::merge::{MergeEvent, MergeScreen};
 use super::pick::{self, PickScreen};
 use super::preferences::PreferencesScreen;
 use super::steps::StepsScreen;
-use super::support::{floating, overlay};
+use super::support::{floating, overlay, to_image};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
-use crate::studio::{Notice, Picking, PickingEnd, Purpose, Studio, StudioEvent};
+use crate::studio::{Answer, Next, Notice, Picking, PickingEnd, Purpose, Studio, StudioEvent};
 
 /// The theme of the design; the app does not offer others.
 const THEME: &str = "github";
@@ -48,6 +50,7 @@ enum Slot {
     Done,
     Edit,
     Card,
+    Fly,
     Replay,
     Notice,
     Wait,
@@ -74,6 +77,9 @@ pub struct Desk {
     /// Whether the main window began what is going on.
     from_home: bool,
     quitting: bool,
+    /// The picture on its way, and the card that waits for it.
+    fly: Option<Entity<FlyScreen>>,
+    card: Option<WeakEntity<PictureCard>>,
     /// What the notice says.
     told: Entity<Told>,
 }
@@ -88,7 +94,12 @@ impl Desk {
             // the desk may be the one that closes it, and is busy until that is done
             cx.defer(move |cx| {
                 let there = cx.windows();
-                let _ = desk.update(cx, |desk: &mut Self, _| desk.windows.retain(|_, window| there.contains(window)));
+                let _ = desk.update(cx, |desk: &mut Self, _| {
+                    desk.windows.retain(|_, window| there.contains(window));
+                    // the pictures that were joined go with their window
+                    let merges = desk.windows.contains_key(&Slot::Merge) || desk.opening.contains(&Slot::Merge);
+                    desk.merge.take_if(|_| !merges);
+                });
             });
         })
         .detach();
@@ -103,9 +114,13 @@ impl Desk {
             leaving: Vec::new(),
             from_home: false,
             quitting: false,
+            fly: None,
+            card: None,
             told: cx.new(|_| Told::default()),
         };
         desk.follow_appearance(cx);
+        let moves = desk.studio.read(cx).system().own_windows.wants_motion();
+        cx.set_reduce_motion(!moves);
         let (title, early) =
             desk.studio.update(cx, |studio, _| (studio.words().failed().to_owned(), studio.take_early()));
         for text in early {
@@ -131,7 +146,7 @@ impl Desk {
             StudioEvent::RecordingChanged => self.follow_recording(cx),
             StudioEvent::Recorded(path) => {
                 self.from_home = false;
-                self.open_done(path.clone(), cx);
+                self.open_done(path.clone(), true, cx);
             }
             StudioEvent::ReplaySaved(path) => self.open_replay(Some(path.clone()), cx),
             StudioEvent::SettingsChanged => self.follow_appearance(cx),
@@ -146,9 +161,34 @@ impl Desk {
                 let title = self.studio.read(cx).words().failed();
                 self.open_notice((title.to_owned(), text.clone()), cx);
             }
-            // what went well is seen in the window where it was done
-            StudioEvent::Notice(Notice::Done(_)) | StudioEvent::StepsChanged | StudioEvent::LibraryChanged => {}
+            StudioEvent::Notice(Notice::NotSaved(text)) => {
+                let title = self.studio.read(cx).words().failed();
+                self.open_notice((title.to_owned(), text.clone()), cx);
+                self.told.update(cx, |told, _| told.folder = true);
+            }
+            StudioEvent::Notice(Notice::Done(answer)) => self.show_answer(answer, cx),
+            StudioEvent::StepsChanged | StudioEvent::LibraryChanged | StudioEvent::Dropped(_) => {}
         }
+    }
+
+    /// What went well is said in the window in which it was asked for.
+    fn show_answer(&self, answer: &Answer, cx: &mut Context<'_, Self>) {
+        let Some(window) = cx.active_window() else { return };
+        let (words, studio, answer) = (self.studio.read(cx).words(), self.studio.clone(), answer.clone());
+        // the window is busy with the press that led here
+        cx.defer(move |cx| {
+            let _ = cx.update_window(window, |_, window, cx| {
+                let toast = Toast::done(answer.text);
+                let toast = match answer.next {
+                    Next::Nothing => toast,
+                    Next::Folder(folder) => toast.action(words.show_folder(), move |_, cx| {
+                        studio.update(cx, |studio, cx| studio.show(&folder, cx));
+                    }),
+                    Next::Undo => toast.action(words.undo(), move |_, cx| studio.update(cx, Studio::take_back)),
+                };
+                toast.show(window, cx);
+            });
+        });
     }
 
     fn follow_appearance(&self, cx: &mut Context<'_, Self>) {
@@ -178,10 +218,10 @@ impl Desk {
         if self.raise(slot, cx) || !self.opening.insert(slot) {
             return;
         }
-        let hidden = !options.show;
+        let (hidden, takes_keyboard) = (!options.show, options.focus);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = build(window, cx);
-            if hidden {
+            if hidden && takes_keyboard {
                 window.activate_window();
             }
             view
@@ -194,7 +234,7 @@ impl Desk {
                     Ok((window, _)) => {
                         // the reason to open it may be gone by now
                         if desk.is_wanted(slot, cx) {
-                            crate::log::note(format_args!("open {slot:?}"));
+                            arrodes_core::log::note(format_args!("open {slot:?}"));
                             desk.windows.insert(slot, window);
                             desk.replace_leaving(slot, cx);
                             if slot == Slot::Frame {
@@ -205,7 +245,7 @@ impl Desk {
                         }
                     }
                     // a card would fail the same way
-                    Err(error) => crate::log::note(format_args!("{slot:?} did not open: {error:#}")),
+                    Err(error) => arrodes_core::log::note(format_args!("{slot:?} did not open: {error:#}")),
                 }
             });
         })
@@ -295,6 +335,7 @@ impl Desk {
                 let _ = desk.update(cx, |desk, cx| match event {
                     HomeEvent::Begin(purpose) => desk.begin_from_home(*purpose, cx),
                     HomeEvent::Settings => desk.open_preferences(cx),
+                    HomeEvent::Open(kind, path) => desk.open_file(*kind, path.clone(), cx),
                     HomeEvent::Library => desk.open_library(cx),
                     HomeEvent::Steps => desk.open_steps(cx),
                     HomeEvent::Replay if desk.studio.read(cx).keeps_replay() => {
@@ -323,20 +364,21 @@ impl Desk {
             cx.subscribe(&screen, move |_, event: &LibraryEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
                     LibraryEvent::Merge(paths) => desk.merge_files(paths.clone(), cx),
-                    LibraryEvent::Watch(path) => desk.open_done(path.clone(), cx),
-                    LibraryEvent::Show(path) => {
-                        let path = path.clone();
-                        desk.studio.update(cx, |studio, cx| studio.show(&path, cx));
-                    }
-                    LibraryEvent::Annotate(path) => {
-                        let path = path.clone();
-                        desk.studio.update(cx, |studio, cx| studio.open_picture(path, cx));
-                    }
+                    LibraryEvent::Open(kind, path) => desk.open_file(*kind, path.clone(), cx),
                 });
             })
             .detach();
             screen
         });
+    }
+
+    /// The marks for a picture, the strip for a video, the folder for steps.
+    fn open_file(&mut self, kind: Kind, path: PathBuf, cx: &mut Context<'_, Self>) {
+        match kind {
+            Kind::Picture => self.studio.update(cx, |studio, cx| studio.open_picture(path, cx)),
+            Kind::Video => self.open_done(path, false, cx),
+            Kind::Steps => self.studio.update(cx, |studio, cx| studio.show(&path, cx)),
+        }
     }
 
     fn open_steps(&mut self, cx: &mut Context<'_, Self>) {
@@ -382,11 +424,11 @@ impl Desk {
         .detach();
     }
 
-    fn open_done(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    fn open_done(&mut self, path: PathBuf, copied: bool, cx: &mut Context<'_, Self>) {
         self.close(Slot::Done, cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Done, Self::page(cx), cx, move |_, cx| {
-            let screen = cx.new(|cx| DoneScreen::new(studio, path, cx));
+            let screen = cx.new(|cx| DoneScreen::new(studio, path, copied, cx));
             cx.subscribe(&screen, move |_, DoneEvent::RecordAnother, cx| {
                 let _ = desk.update(cx, |desk, cx| {
                     desk.close(Slot::Done, cx);
@@ -419,6 +461,7 @@ impl Desk {
     /// A recording is finished and saved first.
     fn quit(&mut self, cx: &mut Context<'_, Self>) {
         self.quitting = true;
+        self.studio.update(cx, |studio, _| studio.finish_leaving());
         if self.studio.read(cx).session().is_idle() {
             cx.quit();
         } else {
@@ -458,7 +501,9 @@ impl Desk {
 
     /// The windows that wait to leave go once the one in `slot` has been drawn.
     fn replace_leaving(&self, slot: Slot, cx: &mut Context<'_, Self>) {
-        if self.leaving.is_empty() || matches!(slot, Slot::Pick(_)) {
+        // the card is not seen before its picture has come to it
+        let unseen = slot == Slot::Card && self.fly.is_some();
+        if self.leaving.is_empty() || unseen || matches!(slot, Slot::Pick(_)) {
             return;
         }
         cx.spawn(async move |desk, cx| {
@@ -509,14 +554,21 @@ impl Desk {
     }
 
     fn end_edit(&mut self, event: &EditEvent, cx: &mut Context<'_, Self>) {
-        self.close(Slot::Edit, cx);
         match event {
             EditEvent::Done { document, file } => {
                 self.from_home = false;
+                // the marks go when the picture stands in their place, ready to fly
+                self.leaving.extend(self.windows.remove(&Slot::Edit));
                 self.finish_edit(document, file.clone(), cx);
             }
-            EditEvent::Cancel => self.go_home(cx),
-            EditEvent::Again => self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx)),
+            EditEvent::Cancel => {
+                self.close(Slot::Edit, cx);
+                self.go_home(cx);
+            }
+            EditEvent::Again => {
+                self.close(Slot::Edit, cx);
+                self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
+            }
         }
     }
 
@@ -538,17 +590,56 @@ impl Desk {
 
     fn open_card(&mut self, document: Document, file: PathBuf, cx: &mut Context<'_, Self>) {
         self.close(Slot::Card, cx);
+        let flies = self.open_fly(&document, cx);
         let monitor = self.monitor_of(&document, cx).or_else(|| self.monitor_here(cx));
-        let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else { return };
+        let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else {
+            self.let_go(cx);
+            return;
+        };
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Card, options, cx, move |window, cx| {
-            let screen = cx.new(|cx| PictureCard::new(studio, document, file, monitor, window, cx));
+            let screen = cx.new(|cx| PictureCard::new(studio, document, file, flies, monitor, window, cx));
+            let _ = desk.update(cx, |desk, _| desk.card = Some(screen.downgrade()));
             cx.subscribe(&screen, move |_, event: &CardEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.follow_card(Slot::Card, event, cx));
             })
             .detach();
             screen
         });
+    }
+
+    /// Puts the picture where it was taken, to fly from there to its card. Whether it does: a picture from a file was taken
+    /// nowhere, and some people want nothing to move.
+    fn open_fly(&mut self, document: &Document, cx: &mut Context<'_, Self>) -> bool {
+        self.close(Slot::Fly, cx);
+        self.fly = None;
+        let (shot, frame) = (document.shot().area, document.frame());
+        let from = Area { left: shot.left + frame.left, top: shot.top + frame.top, ..frame };
+        let taken = document.is_taken() && !cx.reduce_motion();
+        let Some(monitor) = self.monitor_of(document, cx).filter(|_| taken) else { return false };
+        let Some(options) = overlay(&monitor, cx) else { return false };
+        let system = self.studio.read(cx).system().clone();
+        let picture = to_image(&document.render(&*system.letters));
+        let fly = cx.new(|cx| FlyScreen::new(picture, from, &monitor, cx));
+        cx.subscribe(&fly, |desk: &mut Self, _, _: &Landed, cx| desk.land(cx)).detach();
+        self.fly = Some(fly.clone());
+        let options = WindowOptions { focus: false, ..options };
+        self.open(Slot::Fly, options, cx, move |window, cx| {
+            fly.update(cx, |fly, cx| fly.show(&monitor, &system, window, cx));
+            fly
+        });
+        true
+    }
+
+    /// The card takes over from the flying picture.
+    fn land(&mut self, cx: &mut Context<'_, Self>) {
+        self.fly = None;
+        if let Some(card) = self.card.take().and_then(|card| card.upgrade()) {
+            card.update(cx, PictureCard::arrive);
+        }
+        // one more moment, so that the card is drawn below before the picture above it goes
+        self.leaving.extend(self.windows.remove(&Slot::Fly));
+        self.replace_leaving(Slot::Card, cx);
     }
 
     fn open_replay(&mut self, saved: Option<PathBuf>, cx: &mut Context<'_, Self>) {
@@ -576,7 +667,7 @@ impl Desk {
         let there = self.windows.contains_key(&Slot::Notice) || self.opening.contains(&Slot::Notice);
         self.told.update(cx, |told, cx| {
             if !there || told.title != title {
-                *told = Told { title, lines: Vec::new() };
+                *told = Told { title, lines: Vec::new(), folder: false };
             }
             if !told.lines.contains(&text) {
                 told.lines.push(text);
@@ -600,13 +691,31 @@ impl Desk {
         });
     }
 
+    fn choose_folder(&self, cx: &mut Context<'_, Self>) {
+        let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
+        let (answer, studio) = (cx.prompt_for_paths(options), self.studio.clone());
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(mut paths))) = answer.await else { return };
+            let Some(path) = paths.pop() else { return };
+            studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.picture_folder = path, cx));
+        })
+        .detach();
+    }
+
     fn follow_card(&mut self, slot: Slot, event: &CardEvent, cx: &mut Context<'_, Self>) {
+        if let CardEvent::Stands(place) = event {
+            if let Some(fly) = self.fly.clone() {
+                fly.update(cx, |fly, cx| fly.fly_to(*place, cx));
+            }
+            return;
+        }
         self.close(slot, cx);
         match event {
             CardEvent::Annotate(document, file) => self.open_edit(document.clone(), Some(file.clone()), cx),
             CardEvent::Merge(document) => self.merge_document(document, cx),
-            CardEvent::Watch(path) => self.open_done(path.clone(), cx),
-            CardEvent::Closed => {}
+            CardEvent::Watch(path) => self.open_done(path.clone(), true, cx),
+            CardEvent::ChooseFolder => self.choose_folder(cx),
+            CardEvent::Closed | CardEvent::Stands(_) => {}
         }
     }
 

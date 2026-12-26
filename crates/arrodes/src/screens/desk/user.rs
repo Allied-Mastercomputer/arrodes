@@ -60,8 +60,7 @@ impl<'a> User<'a> {
 
     /// Lets everything that was begun come to rest.
     pub fn settle(&mut self) {
-        for _ in 0..4 {
-            self.cx.executor().advance_clock(DRAWN / 2);
+        for turn in 0..60 {
             self.cx.run_until_parked();
             for window in self.cx.windows() {
                 let _ = self.cx.update_window(window, |_, window, cx| {
@@ -69,6 +68,12 @@ impl<'a> User<'a> {
                     drawn.clear(cx);
                 });
             }
+            // windows that make room for each other, and a picture on its way, take a moment
+            let moving = self.desk.read_with(self.cx, |desk, _| !desk.leaving.is_empty() || desk.fly.is_some());
+            if turn > 2 && !moving {
+                break;
+            }
+            self.cx.executor().advance_clock(DRAWN / 2);
         }
         self.cx.run_until_parked();
     }
@@ -190,13 +195,20 @@ impl<'a> User<'a> {
     #[track_caller]
     fn drags_between(&mut self, slot: Slot, from: gpui_kit::Point<Pixels>, to: gpui_kit::Point<Pixels>) {
         let window = self.window(slot);
-        let mut cx = VisualTestContext::from_window(window, self.cx);
         let (left, none) = (MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_move(from, None, none);
-        cx.simulate_mouse_down(from, left, none);
-        cx.simulate_mouse_move(from + (to - from) / 2.0, left, none);
-        cx.simulate_mouse_move(to, left, none);
-        cx.simulate_mouse_up(to, left, none);
+        let steps: [&dyn Fn(&mut VisualTestContext); 5] = [
+            &|cx| cx.simulate_mouse_move(from, None, none),
+            &|cx| cx.simulate_mouse_down(from, left, none),
+            &|cx| cx.simulate_mouse_move(from + (to - from) / 2.0, left, none),
+            &|cx| cx.simulate_mouse_move(to, left, none),
+            &|cx| cx.simulate_mouse_up(to, left, none),
+        ];
+        for step in steps {
+            // a card goes as soon as its picture was taken
+            if self.cx.windows().contains(&window) {
+                step(&mut VisualTestContext::from_window(window, self.cx));
+            }
+        }
         self.settle();
     }
 
@@ -241,6 +253,8 @@ impl<'a> User<'a> {
     #[track_caller]
     pub fn types(&mut self, slot: Slot, keys: &str) {
         let window = self.window(slot);
+        // keys go to the window in front
+        let _ = self.cx.update_window(window, |_, window, _| window.activate_window());
         self.cx.simulate_keystrokes(window, keys);
         self.settle();
     }

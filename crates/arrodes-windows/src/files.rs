@@ -7,17 +7,61 @@ use arrodes_core::bitmap::Bitmap;
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{Files, PortError, PortResult};
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
+use windows::Win32::Foundation::{COLORREF, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
-use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER};
-use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    COINIT_DISABLE_OLE1DDE,
+};
+use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CLSID_DragDropHelper, IDragSourceHelper, ILCreateFromPathW, ILFree,
-    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO,
-    FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHDRAGIMAGE, SHFILEOPSTRUCTW,
+    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteW,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHDRAGIMAGE, SHFILEOPSTRUCTW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, SendMessageW, ASFW_ANY, SW_SHOWNORMAL, WM_LBUTTONUP,
+};
+
+use crate::window::OUTSIDE;
+
+/// Asks the shell on a thread of its own, and waits for it. The shell needs a thread that is set up for it and handles
+/// messages while it works: the thread of the interface would be entered a second time, and one that is shared would stay
+/// set up this way for whoever gets it next.
+fn ask_shell<T: Send>(ask: impl FnOnce() -> PortResult<T> + Send) -> PortResult<T> {
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(|| {
+            // SAFETY: what is started here is ended on the same thread, and nothing of it outlives the call between.
+            let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+            let answer = ask();
+            if started {
+                // SAFETY: as above.
+                unsafe { CoUninitialize() };
+            }
+            answer
+        });
+        asking.join().unwrap_or_else(|_| Err(PortError::failed("shell", "it gave no answer")))
+    })
+}
+
+/// Moves a file or a folder to the recycle bin.
+fn throw_away(path: &Path) -> PortResult<()> {
+    // the list of names ends with an empty one, so there are two zeros
+    let names: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let mut wish = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(names.as_ptr()),
+        fFlags: u16::try_from((FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0).unwrap_or_default(),
+        ..Default::default()
+    };
+    // SAFETY: `names` is alive for the call and ends with two zeros.
+    match unsafe { SHFileOperationW(&raw mut wish) } {
+        0 => Ok(()),
+        code => Err(PortError::failed("recycle bin", format!("error {code}"))),
+    }
+}
 
 /// The name the shell has for a file. It is freed with this value.
 struct ShellName(*mut ITEMIDLIST);
@@ -94,34 +138,51 @@ impl Files for Explorer {
 
     /// Opens a file with its program, a folder in the file explorer.
     fn show(&self, path: &Path) -> PortResult<()> {
-        let target = HSTRING::from(path);
-        // SAFETY: every text is alive for the call.
-        let answer = unsafe { ShellExecuteW(None, w!("open"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-        // Windows documents a value above 32 as success
-        if answer.0 as usize > 32 {
-            Ok(())
-        } else {
-            Err(PortError::failed("open", format!("error {}", answer.0 as usize)))
+        // with a separator at its end a folder is never taken for a program of the same name
+        let target = if path.is_dir() { HSTRING::from(path.join("").as_path()) } else { HSTRING::from(path) };
+        let open = |how: PCWSTR| {
+            // SAFETY: every text is alive for the call.
+            let answer = unsafe {
+                // the program that opens may come to the front; without this it can stay behind the other windows
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                ShellExecuteW(None, how, &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+            };
+            let code = answer.0 as usize;
+            arrodes_core::log::note(format_args!("the system answers {code}"));
+            code
+        };
+        // Windows documents a value above 32 as success, and 27 and 31 as "no program is known for this kind of file"
+        ask_shell(|| match open(w!("open")) {
+            33.. => Ok(()),
+            27 | 31 if open(w!("openas")) > 32 => Ok(()),
+            code => Err(PortError::failed("open", format!("error {code}"))),
+        })
+    }
+
+    fn reveal(&self, path: &Path) -> PortResult<()> {
+        if !path.exists() {
+            // it was moved or deleted meanwhile; its folder is still of use
+            return path.parent().map_or(Err(PortError::EmptyArea), |folder| self.show(folder));
         }
+        ask_shell(|| {
+            // SAFETY: the text is alive for the call; the name lives until the end of this block.
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let name = ShellName(ILCreateFromPathW(&HSTRING::from(path)));
+                if name.0.is_null() {
+                    return Err(PortError::failed("open", "the file has no name in the shell"));
+                }
+                // a file without a list means: open its folder and choose it
+                SHOpenFolderAndSelectItems(name.0, None, 0).map_err(|e| PortError::failed("open", e))
+            }
+        })
     }
 
     fn discard(&self, path: &Path) -> PortResult<()> {
-        // the list of names ends with an empty one, so there are two zeros
-        let names: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
-        let mut wish = SHFILEOPSTRUCTW {
-            wFunc: FO_DELETE,
-            pFrom: PCWSTR(names.as_ptr()),
-            fFlags: u16::try_from((FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0).unwrap_or_default(),
-            ..Default::default()
-        };
-        // SAFETY: `names` is alive for the call and ends with two zeros.
-        match unsafe { SHFileOperationW(&raw mut wish) } {
-            0 => Ok(()),
-            code => Err(PortError::failed("recycle bin", format!("error {code}"))),
-        }
+        ask_shell(|| throw_away(path))
     }
 
-    fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<()> {
+    fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<bool> {
         // SAFETY: each text is alive for its call; a file that is gone gives no name.
         let names = paths.iter().map(|path| ShellName(unsafe { ILCreateFromPathW(&HSTRING::from(path.as_path())) }));
         let names: Vec<ShellName> = names.filter(|name| !name.0.is_null()).collect();
@@ -138,10 +199,15 @@ impl Files for Explorer {
                         // without it the files still go; only the pointer has nothing beside it
                         let _ = show_dragged(&files, picture);
                     }
+                    // the drag swallows the end of the press, as moving a window does; the interface must not wait for it
+                    let window = GetCapture();
+                    if !window.is_invalid() {
+                        SendMessageW(window, WM_LBUTTONUP, Some(WPARAM(0)), Some(OUTSIDE));
+                    }
                     SHDoDragDrop(None, &files, None::<&IDropSource>, DROPEFFECT_COPY)
                 })
         }
-        .map(|_| ())
+        .map(|effect| effect != DROPEFFECT_NONE)
         .map_err(|e| PortError::failed("drag", e))
     }
 }
