@@ -1,9 +1,7 @@
 //! The Arrodes desktop app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use gpui_kit::{
-    div, AppContext, Context, IntoElement, ParentElement, Render, Styled, TaskExt, Window, WindowOptions,
-};
+use gpui_kit::{div, AppContext, Context, IntoElement, ParentElement, Render, Styled, TaskExt, Window, WindowOptions};
 
 /// The main window.
 struct Main;
