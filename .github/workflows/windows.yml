@@ -36,13 +36,17 @@ jobs:
           fi
           echo "VERSION=v$version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        with:
+          # a later step that fails does not cost the next run its build
+          cache-on-failure: true
       - run: cargo test --locked --release -p arrodes-core
       - run: cargo build --locked --release -p arrodes
+      - name: Publish the release
+        run: gh release create "$VERSION" target/release/arrodes.exe --target "$GITHUB_SHA" --title "Arrodes $VERSION" --generate-notes
+      # only a help for builds from Linux: the release never waits for it
       - uses: actions/upload-artifact@v7
         with:
           name: gpui-shaders
-          path: target/release/build/gpui_renderer_d3d11-*/out/*.cso
-          if-no-files-found: error
+          path: target/release/build/**/*.cso
+          if-no-files-found: warn
           retention-days: 90
-      - name: Publish the release
-        run: gh release create "$VERSION" target/release/arrodes.exe --target "$GITHUB_SHA" --title "Arrodes $VERSION" --generate-notes
