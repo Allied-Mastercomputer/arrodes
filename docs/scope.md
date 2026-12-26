@@ -12,7 +12,8 @@ Recording:
 - measured: CPU, memory, size of the program.
 
 Interface:
-- a region is picked across monitors of different scale (100% and 150%);
+- a region is picked on each of two or three monitors of the same scale, the team's usual desk; then on a laptop at 150%
+  with a large monitor at 100%, which fewer people have but which must work too;
 - arrows draw smoothly; Vietnamese input works in a text label;
 - tray and global hotkeys run beside GPUI; CPU is near zero while the app sits in the tray;
 - a screenshot keeps the hover state and the pointer of the moment the hotkey was pressed.
@@ -22,6 +23,13 @@ Interface:
 Screen, region and window, for pictures and video; microphone and system sound; key presses and clicks drawn into the
 video, with a quick way to hide keys while a password is typed; pointer highlight; pointer in screenshots; pause;
 hotkeys; tray; portable program.
+
+Several monitors, the normal case:
+- picking a region dims every monitor; the toolbar shows on the one with the pointer;
+- a whole-screen capture takes the monitor with the pointer; a given one, or all of them in one picture, can be chosen;
+- a picture may span monitors; a video stays on one;
+- while a whole monitor is recorded, the recording bar moves to another one;
+- a monitor unplugged while it is recorded ends the recording and keeps the video.
 
 ## 2. Marking up pictures
 
@@ -36,6 +44,10 @@ the finished video is on the clipboard.
 ## 4. The rest of the recorder
 
 Replay (save the last 30 to 60 seconds); steps (one picture per action, with Markdown); webcam.
+
+## After Windows 1.0
+
+Recording two or more monitors into one video: rarely needed, and it has to join the pictures of several captures.
 
 ## 5. Linux
 
