@@ -1,0 +1,12 @@
+id: no-own-components
+language: rust
+severity: error
+message: a component written in the app
+note: |
+  Components come from the shared package. A screen only puts them together; what is missing is asked for there.
+files:
+  - crates/arrodes/src/**/*.rs
+rule:
+  any:
+    - pattern: impl RenderOnce for $T { $$$BODY }
+    - pattern: impl Element for $T { $$$BODY }

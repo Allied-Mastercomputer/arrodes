@@ -158,6 +158,7 @@ pub struct FirstCopy(HANDLE);
 
 impl FirstCopy {
     /// `None` when the app runs already; that copy has been called to the front.
+    #[must_use]
     pub fn claim() -> Option<Self> {
         // SAFETY: the name is alive for the call; the handle is closed here or when the guard goes.
         unsafe {

@@ -1,0 +1,346 @@
+//! A finished recording: watch it, trim it, make it fit, send it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use allied_gpui::{
+    Badge, Button, ButtonSize, Icon, Look, Note, NoteTone, OptionList, OptionRow, Progress, ProgressTone, Segmented,
+    Styling, Switch, Tone, TrimStrip, WindowBar, WindowFrame,
+};
+use arrodes_core::export::{Choice, Format};
+use gpui_kit::{
+    div, img, prelude::FluentBuilder, Context, Entity, EventEmitter, IntoElement, ObjectFit, ParentElement, Render,
+    RenderImage, Styled, StyledImage, Window,
+};
+
+use super::support::{act, change, hint, title_bar, to_image};
+use crate::studio::Studio;
+
+/// Pictures on the strip, and how high they are read: enough for a monitor at 200%.
+const STRIP: u32 = 8;
+const HEIGHT: u32 = 720;
+/// Steps of the strip in a second: a tenth is about as fine as a hand can drag.
+const STEPS: u32 = 10;
+const HEIGHTS: [u32; 2] = [1080, 720];
+const RATES: [u32; 3] = [30, 15, 10];
+
+/// A length as people write it: `2:24`.
+pub fn clock(length: Duration) -> String {
+    let seconds = length.as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn to_step(time: Duration) -> u32 {
+    u32::try_from(time.as_millis() * u128::from(STEPS) / 1000).unwrap_or(u32::MAX)
+}
+
+fn to_time(step: u32) -> Duration {
+    Duration::from_secs(u64::from(step)) / STEPS
+}
+
+pub enum DoneEvent {
+    RecordAnother,
+}
+
+pub struct DoneScreen {
+    studio: Entity<Studio>,
+    path: PathBuf,
+    choice: Option<Choice>,
+    strip: Vec<Arc<RenderImage>>,
+    /// Whether what is on the clipboard is what the window shows.
+    copied: bool,
+    writing: bool,
+}
+
+impl EventEmitter<DoneEvent> for DoneScreen {}
+
+impl DoneScreen {
+    /// The recording itself is on the clipboard already.
+    pub fn new(studio: Entity<Studio>, path: PathBuf, cx: &mut Context<'_, Self>) -> Self {
+        let screen = cx.weak_entity();
+        let reading = path.clone();
+        studio.update(cx, |studio, cx| {
+            let (limit, fit, fps) = (studio.settings().limit(), studio.settings().fit_limit, studio.settings().fps);
+            studio.read_film(reading, STRIP, HEIGHT, cx, move |_, film, pictures, cx| {
+                let strip = pictures.iter().map(to_image).collect();
+                let _ = screen.update(cx, |screen, cx| {
+                    screen.choice = Some(Choice::new(film.length, limit, fit, fps));
+                    screen.strip = strip;
+                    cx.notify();
+                });
+            });
+        });
+        Self { studio, path, choice: None, strip: Vec::new(), copied: true, writing: false }
+    }
+
+    fn choose(&mut self, f: impl FnOnce(&mut Choice), cx: &mut Context<'_, Self>) {
+        if let Some(choice) = self.choice.as_mut() {
+            f(choice);
+            self.copied = false;
+            cx.notify();
+        }
+    }
+
+    /// Writes the video the way it is set, and copies it.
+    fn write(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(plan) = self.choice.as_ref().and_then(Choice::plan).filter(|_| !self.writing) else { return };
+        self.writing = true;
+        let (screen, path) = (cx.weak_entity(), self.path.clone());
+        self.studio.update(cx, |studio, cx| {
+            studio.export(path, plan, cx, move |_, written, cx| {
+                let _ = screen.update(cx, |screen, cx| {
+                    (screen.writing, screen.copied) = (false, written.is_some());
+                    cx.notify();
+                });
+            });
+        });
+        cx.notify();
+    }
+
+    fn picture(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let words = self.studio.read(cx).words();
+        let play = act(cx, |screen: &mut Self, _, cx| {
+            let path = screen.path.clone();
+            screen.studio.update(cx, |studio, cx| studio.show(&path, cx));
+        });
+        let button = Button::new("play", words.play())
+            .icon(Icon::Play)
+            .tone(Tone::Secondary)
+            .size(ButtonSize::Large)
+            .on_click(play);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .rounded(look.radius.control_lg)
+            .children(self.strip.first().map(|picture| img(picture.clone()).size_full().object_fit(ObjectFit::Contain)))
+            .child(div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(button))
+    }
+
+    fn trim(&self, choice: &Choice, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let d = &look.density;
+        let words = self.studio.read(cx).words();
+        let (cut, length) = (choice.cut(), choice.length);
+        let (pictures, height) = (self.strip.clone(), look.part.shell_header);
+        let media = move |corner| {
+            let last = pictures.len().saturating_sub(1);
+            let pictures = pictures.into_iter().enumerate().map(|(i, picture)| {
+                let picture = img(picture).size_full().object_fit(ObjectFit::Cover);
+                let picture = picture.when(i == 0, |p| p.rounded_l(corner)).when(i == last, |p| p.rounded_r(corner));
+                div().flex_1().min_w_0().h_full().child(picture)
+            });
+            div().flex().w_full().h(height).children(pictures).into_any_element()
+        };
+        let strip = TrimStrip::new(
+            "trim",
+            media,
+            to_step(length).max(1),
+            (to_step(cut.from), to_step(cut.to)),
+            change(cx, |screen: &mut Self, (from, to): &(u32, u32), _, cx| {
+                let (from, to) = (to_time(*from), to_time(*to));
+                screen.choose(
+                    |choice| {
+                        // the end first: a start behind the old end would be held back by it
+                        choice.cut_to(to);
+                        choice.cut_from(from);
+                    },
+                    cx,
+                );
+            }),
+        );
+        let marks = (0..=4_u32).map(|i| hint(clock(length * i / 4), cx)).collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(d.stack_gap)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(d.row_gap)
+                    .child(div().text(&look.text.label_13_strong).child(words.trim_hint()))
+                    .child(hint(words.kept_part(&clock(cut.from), &clock(cut.to), &clock(cut.length())), cx)),
+            )
+            .child(strip)
+            .child(div().flex().items_center().justify_between().children(marks))
+    }
+
+    fn quality(&self, choice: &Choice, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let d = &look.density;
+        let words = self.studio.read(cx).words();
+        let (video, limit) = (choice.format == Format::Mp4, choice.limit / 1_000_000);
+        let quality = choice.quality();
+        let size = match (video, choice.size()) {
+            (false, _) => "GIF".to_owned(),
+            (true, Some(bytes)) => words.about_size(bytes),
+            (true, None) => words.does_not_fit().to_owned(),
+        };
+        let detail = match quality {
+            Some(quality) if video => words.quality(quality.max_height, quality.fps),
+            _ if video => words.too_long().to_owned(),
+            _ => words.gif_detail().to_owned(),
+        };
+        #[allow(clippy::cast_precision_loss, reason = "a share of a bar")]
+        let share = choice.size().map_or(1.0, |bytes| bytes as f32 / choice.limit as f32);
+        let tone = if share > 1.0 { ProgressTone::Warning } else { ProgressTone::Success };
+        let position = |all: &[u32], one: Option<u32>| all.iter().position(|v| Some(*v) == one).unwrap_or(0);
+        let kind = Segmented::new(
+            "format",
+            [words.video_mp4(), words.picture_gif()],
+            usize::from(!video),
+            change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
+                screen.choose(|choice| choice.format = [Format::Mp4, Format::Gif][*chosen], cx);
+            }),
+        );
+        let fit = Switch::new(
+            "fit",
+            choice.fit,
+            change(cx, |screen: &mut Self, on: &bool, _, cx| {
+                screen.choose(|choice| choice.fit = *on, cx);
+                screen.studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.fit_limit = *on, cx));
+            }),
+        );
+        let heights = Segmented::new(
+            "height",
+            HEIGHTS.map(|height| format!("{height}p")),
+            position(&HEIGHTS, quality.map(|q| q.max_height)),
+            change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
+                screen.choose(|choice| choice.set_height(HEIGHTS[*chosen]), cx);
+            }),
+        );
+        let rates = Segmented::new(
+            "rate",
+            RATES.map(|rate| rate.to_string()),
+            position(&RATES, quality.map(|q| q.fps)),
+            change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
+                screen.choose(|choice| choice.set_fps(RATES[*chosen]), cx);
+            }),
+        );
+        let named = |name: &'static str, control: Segmented| {
+            div().flex().flex_col().gap(d.row_gap).child(hint(name, cx)).child(control.fill().disabled(choice.fit))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(look.part.toast_width)
+            .gap(d.section_gap)
+            .p(d.panel_padding)
+            .child(kind.fill())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(d.inline_gap)
+                    .child(div().text(&look.text.heading_24).child(size))
+                    .child(hint(detail, cx)),
+            )
+            .when(video, |side| {
+                side.child(
+                    div().flex().flex_col().gap(d.row_gap).child(Progress(share, tone)).child(
+                        div().flex().justify_between().child(hint("0", cx)).child(hint(words.limit_of(limit), cx)),
+                    ),
+                )
+                .when(choice.is_over_limit(), |side| {
+                    side.child(Note::new(words.too_large(limit)).tone(NoteTone::Warning))
+                })
+                .child(OptionList::new([OptionRow::new(words.fit_limit(), fit).detail(words.fit_hint(limit))]))
+                .child(named(words.picture_height(), heights))
+                .child(named(words.frames_per_second(), rates))
+            })
+    }
+}
+
+impl Render for DoneScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let (c, d) = (&look.color, &look.density);
+        let words = self.studio.read(cx).words();
+        let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let title = title_bar(name, |window, _| window.remove_window(), cx);
+        let title = if self.copied { title.status(Badge::done(words.video_copied())) } else { title };
+        let ready = self.choice.as_ref().is_some_and(|choice| choice.plan().is_some()) && !self.writing;
+        let copy = if self.writing {
+            words.writing()
+        } else if self.copied {
+            words.copied()
+        } else {
+            words.copy_this()
+        };
+        let body = self.choice.map(|choice| {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(d.stack_gap)
+                        .p(d.panel_padding)
+                        .bg(c.surface_sunken)
+                        .border_r(look.border.default)
+                        .border_color(c.line_subtle)
+                        .child(self.picture(cx))
+                        .child(self.trim(&choice, cx)),
+                )
+                .child(self.quality(&choice, cx))
+        });
+        let bar = WindowBar::bottom()
+            .child(
+                Button::new("another", words.record_another())
+                    .tone(Tone::Ghost)
+                    .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(DoneEvent::RecordAnother))),
+            )
+            .end(Button::new("folder", words.show_folder()).icon(Icon::Folder).tone(Tone::Secondary).on_click(act(
+                cx,
+                |screen: &mut Self, _, cx| {
+                    screen.studio.update(cx, |studio, cx| {
+                        let folder = studio.video_folder().to_owned();
+                        studio.show(&folder, cx);
+                    });
+                },
+            )))
+            .end(
+                Button::new("copy", copy)
+                    .icon(Icon::Copy)
+                    .disabled(!ready)
+                    .on_click(act(cx, |screen: &mut Self, _, cx| screen.write(cx))),
+            );
+        WindowFrame::new()
+            .child(title)
+            .map(|frame| match body {
+                Some(body) => frame.child(body),
+                None => frame.child(
+                    div().flex().flex_1().items_center().justify_center().child(hint(words.reading_video(), cx)),
+                ),
+            })
+            .child(bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_length_reads_as_minutes_and_seconds() {
+        assert_eq!(clock(Duration::from_secs(144)), "2:24");
+        assert_eq!(clock(Duration::from_secs(9)), "0:09");
+    }
+
+    #[test]
+    fn the_strip_counts_tenths_of_a_second() {
+        assert_eq!(to_step(Duration::from_secs(12) + Duration::from_secs(1) / 2), 125);
+        assert_eq!(to_time(125), Duration::from_secs(12) + Duration::from_secs(1) / 2);
+    }
+}

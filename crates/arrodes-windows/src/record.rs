@@ -197,34 +197,21 @@ impl Layer for Keys {
     }
 }
 
-/// The webcam in the lower left corner. The camera opens on a thread of its own, since that takes seconds.
+/// The webcam in the lower left corner.
 struct Face {
-    camera: Arc<Mutex<Option<Webcam>>>,
-    opened: bool,
+    camera: Option<Webcam>,
     problems: Problems,
 }
 
 impl Layer for Face {
     fn draw(&mut self, frame: &mut Bitmap, extras: Extras) {
         if !extras.webcam {
-            if self.opened {
-                self.opened = false;
-                *lock(&self.camera) = None;
-            }
+            self.camera = None;
             return;
         }
-        if !self.opened {
-            self.opened = true;
-            let (camera, problems) = (self.camera.clone(), self.problems.clone());
-            std::thread::spawn(move || match Webcam::open() {
-                Ok(Some(webcam)) => *lock(&camera) = Some(webcam),
-                Ok(None) => problems.note("webcam: no camera"),
-                Err(error) => problems.note(format!("webcam: {error}")),
-            });
-        }
-        let mut camera = lock(&self.camera);
-        if let Some(face) = camera.as_mut().and_then(Webcam::picture) {
-            let small = face.fitted(frame.width() / 5, frame.height() / 4);
+        let problems = self.problems.clone();
+        let camera = self.camera.get_or_insert_with(|| Webcam::open(move |problem| problems.note(problem)));
+        if let Some(small) = camera.fitted(frame.width() / 5, frame.height() / 4) {
             let margin = frame.height().cast_signed() / 40;
             frame.put(&small, margin, frame.height().cast_signed() - small.height().cast_signed() - margin);
         }
@@ -376,7 +363,7 @@ impl Capture {
         let input = Input::listen(move |event| lock(&heard).hear(event))?;
         let (area, scale) = (plan.area, plan.monitor.scale);
         let layers: Vec<Box<dyn Layer>> = vec![
-            Box::new(Face { camera: Arc::default(), opened: false, problems: problems.clone() }),
+            Box::new(Face { camera: None, problems: problems.clone() }),
             Box::new(Clicks { hands: hands.clone(), area, scale }),
             Box::new(Keys { hands, letters, scale, place: plan.keys_place, drawn: None }),
         ];
@@ -520,7 +507,7 @@ impl Replay for WindowsReplay {
             lock(&capture.pipeline).sink.close().map_err(|e| PortError::failed("replay", e))?;
         }
         let length = self.parts.join(length, to)?;
-        let problems = self.capture.as_ref().map(|c| c.problems.take()).unwrap_or_default();
+        let problems = self.capture.as_ref().map_or_else(Vec::new, |c| c.problems.take());
         Ok(Report { path: to.to_owned(), length, problems })
     }
 }

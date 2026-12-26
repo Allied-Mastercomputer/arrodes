@@ -272,6 +272,9 @@ impl Document {
     }
 }
 
+/// The typeface of text marks, on the screen and in the saved picture alike.
+pub const LETTERS: &str = "Segoe UI";
+
 /// The clipboard follows the marks once the hand has rested this long.
 pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 

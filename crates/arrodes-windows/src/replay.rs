@@ -107,7 +107,9 @@ impl Rolling {
         let mut parts = self.kept.all();
         parts.push_back(Part { path: open.path, length, closing: Some(closing) });
         let mut total: Duration = parts.iter().map(|part| part.length).sum();
-        while let Some(oldest) = parts.front().map(|part| part.length).filter(|oldest| total - *oldest >= self.keep) {
+        while let Some(oldest) =
+            parts.front().map(|part| part.length).filter(|oldest| total.saturating_sub(*oldest) >= self.keep)
+        {
             total -= oldest;
             if let Some(mut part) = parts.pop_front() {
                 if let Some(closing) = part.closing.take() {

@@ -35,10 +35,24 @@ pub enum Purpose {
     Video,
 }
 
+/// What of the source is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Target {
+    /// The person picks it on the screen.
+    #[default]
+    Pick,
+    Monitor(u64),
+    Everything,
+    FrontWindow,
+    LastRegion,
+}
+
 /// A frozen desktop on which an area is being picked.
 #[derive(Debug, Clone)]
 pub struct Picking {
     pub purpose: Purpose,
+    /// What is offered first.
+    pub source: Source,
     pub shot: Arc<Shot>,
     pub monitors: Vec<Monitor>,
     /// The windows, the front one first: a click takes the one under the pointer.
@@ -68,8 +82,14 @@ pub enum Notice {
 pub enum StudioEvent {
     PickingStarted(Picking),
     PickingEnded,
-    /// A picture was taken and is on the clipboard already.
-    Captured(Document),
+    /// There is a picture, on the clipboard already when it was just taken. `edit`: the person chose the area by hand or
+    /// opened the file, so the marks are wanted next; else a small card is enough.
+    Captured {
+        document: Document,
+        /// Where it is on disk.
+        file: PathBuf,
+        edit: bool,
+    },
     /// The recording has moved on: countdown, running, paused, closing, idle.
     RecordingChanged,
     Recorded(PathBuf),
@@ -121,6 +141,13 @@ pub struct Studio {
     entries: Vec<Entry>,
     /// The window that was in front when the capture began, for the name of the file.
     front: Option<String>,
+    target: Target,
+    /// While a new hotkey is being typed, the old ones do nothing.
+    typing_hotkey: bool,
+    /// While files are being dragged out.
+    dragging: bool,
+    /// The seconds of the countdown and of the recording the screens know of.
+    told: (Option<u64>, Option<u64>),
     /// Counts the changes of the open document, so that only the last one reaches the clipboard.
     changes: u64,
     _poll: Task<()>,
@@ -153,12 +180,16 @@ impl Studio {
             watching: None,
             entries: Vec::new(),
             front: None,
+            target: Target::default(),
+            typing_hotkey: false,
+            dragging: false,
+            told: (None, None),
             changes: 0,
             _poll: poll,
         };
         studio.refused = studio.shell.set_hotkeys(&studio.settings.hotkeys);
         let words = studio.shell.set_words(studio.words().tray());
-        studio.report(words, cx);
+        Self::report(words, cx);
         if let Some(problem) = problem {
             cx.emit(StudioEvent::Notice(Notice::Failed(problem)));
         }
@@ -251,24 +282,36 @@ impl Studio {
         if self.picking.is_some() || !self.recording.session.is_idle() {
             return;
         }
-        self.front = self.system.screen.front_title();
-        let monitors = self.system.screen.monitors();
-        let Some(desktop) = around(&monitors) else { return };
-        let shot = self.system.screen.capture(desktop);
-        let Some(shot) = self.report(shot, cx) else { return };
-        let picking = Picking { purpose, shot: Arc::new(shot), monitors, windows: self.system.screen.windows() };
-        if self.settings.source == Source::Monitor {
-            let here = self.system.screen.pointer();
-            let point = Area { left: here.0, top: here.1, width: 1, height: 1 };
-            let monitor = picking.monitors.iter().find(|m| point.within(m.area).is_some());
-            if let Some(area) = monitor.or(picking.monitors.first()).map(|m| m.area) {
-                self.picking = Some(picking);
-                self.picked(area, cx);
-            }
+        if purpose == Purpose::Picture && self.target == Target::Everything {
+            self.capture_everything(cx);
             return;
         }
+        let monitors = self.system.screen.monitors();
+        let Some(desktop) = around(&monitors) else { return };
+        self.front = self.system.screen.front_title();
+        let shot = self.system.screen.capture(desktop);
+        let Some(shot) = Self::report(shot, cx) else { return };
+        let (source, windows) = (self.settings.source, self.system.screen.windows());
+        let picking = Picking { purpose, source, shot: Arc::new(shot), monitors, windows };
+        let known = self.known_target(&picking);
         self.picking = Some(picking.clone());
-        cx.emit(StudioEvent::PickingStarted(picking));
+        match known {
+            Some(area) => self.take(area, false, cx),
+            None => cx.emit(StudioEvent::PickingStarted(picking)),
+        }
+    }
+
+    /// The area when nothing is left to pick.
+    fn known_target(&self, picking: &Picking) -> Option<Area> {
+        match self.target {
+            Target::Monitor(id) => picking.monitors.iter().find(|m| m.id == id).map(|m| m.area),
+            Target::FrontWindow => picking.windows.first().copied(),
+            Target::LastRegion => self.settings.last_region.map(Area::from),
+            Target::Pick | Target::Everything => {
+                let only = picking.monitors.first().filter(|_| picking.monitors.len() == 1);
+                only.filter(|_| self.settings.source == Source::Monitor).map(|m| m.area)
+            }
+        }
     }
 
     /// Every monitor in one picture.
@@ -277,8 +320,8 @@ impl Studio {
         let monitors = self.system.screen.monitors();
         let Some(desktop) = around(&monitors) else { return };
         let shot = self.system.screen.capture(desktop);
-        if let Some(shot) = self.report(shot, cx) {
-            self.keep_picture(&Arc::new(shot), desktop, cx);
+        if let Some(shot) = Self::report(shot, cx) {
+            self.keep_picture(&Arc::new(shot), desktop, false, cx);
         }
     }
 
@@ -290,21 +333,62 @@ impl Studio {
         self.front = self.system.screen.front_title();
         let area = Area::from(region);
         let shot = self.system.screen.capture(area);
-        if let Some(shot) = self.report(shot, cx) {
-            self.keep_picture(&Arc::new(shot), area, cx);
+        if let Some(shot) = Self::report(shot, cx) {
+            self.keep_picture(&Arc::new(shot), area, false, cx);
         }
     }
 
     /// The answer of the picking screen, in desktop pixels.
     pub fn picked(&mut self, area: Area, cx: &mut Context<'_, Self>) {
+        self.take(area, true, cx);
+    }
+
+    /// Takes every monitor at once, as the picking screen offers.
+    pub fn picked_everything(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(desktop) = self.picking.as_ref().and_then(|picking| around(&picking.monitors)) {
+            self.take(desktop, false, cx);
+        }
+    }
+
+    fn take(&mut self, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
         let Some(picking) = self.picking.take() else { return };
         cx.emit(StudioEvent::PickingEnded);
-        self.settings.last_region = Some(area.into());
-        self.save_settings(cx);
+        if edit {
+            self.settings.last_region = Some(area.into());
+            self.save_settings(cx);
+        }
         match picking.purpose {
-            Purpose::Picture => self.keep_picture(&picking.shot, area, cx),
+            Purpose::Picture => self.keep_picture(&picking.shot, area, edit, cx),
             Purpose::Video => self.prepare_recording(area, &picking.monitors, cx),
         }
+    }
+
+    #[must_use]
+    pub fn is_picking(&self) -> bool {
+        self.picking.is_some()
+    }
+
+    /// Whether the area that is being picked becomes a picture or a video.
+    pub fn set_purpose(&mut self, purpose: Purpose) {
+        if let Some(picking) = self.picking.as_mut() {
+            picking.purpose = purpose;
+        }
+    }
+
+    #[must_use]
+    pub fn target(&self) -> Target {
+        self.target
+    }
+
+    pub fn set_target(&mut self, target: Target, cx: &mut Context<'_, Self>) {
+        self.target = target;
+        cx.emit(StudioEvent::SettingsChanged);
+    }
+
+    /// Changes the source; what was chosen of the old one means nothing for the new one.
+    pub fn set_source(&mut self, source: Source, cx: &mut Context<'_, Self>) {
+        self.target = Target::Pick;
+        self.change_settings(|settings| settings.source = source, cx);
     }
 
     pub fn cancel_picking(&mut self, cx: &mut Context<'_, Self>) {
@@ -313,25 +397,25 @@ impl Studio {
         }
     }
 
-    fn keep_picture(&mut self, shot: &Arc<Shot>, area: Area, cx: &mut Context<'_, Self>) {
+    fn keep_picture(&mut self, shot: &Arc<Shot>, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
         let Some(document) = Document::new(shot.clone(), area, self.settings.pointer) else {
-            self.report::<()>(Err(PortError::EmptyArea), cx);
+            Self::report::<()>(Err(PortError::EmptyArea), cx);
             return;
         };
         self.copy_document(&document, cx);
-        self.save_document(&document, cx);
-        cx.emit(StudioEvent::Captured(document));
+        let file = self.save_document(&document, cx);
+        cx.emit(StudioEvent::Captured { document, file, edit });
     }
 
     /// Opens a picture file to be marked up.
     pub fn open_picture(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
-        let files = self.system.files.clone();
-        self.work(
+        let (files, file) = (self.system.files.clone(), path.clone());
+        Self::work(
             cx,
             move || files.load_picture(&path),
-            |studio, picture, cx| {
-                if let Some(picture) = studio.report(picture, cx) {
-                    cx.emit(StudioEvent::Captured(Document::of_picture(picture)));
+            |_, picture, cx| {
+                if let Some(picture) = Self::report(picture, cx) {
+                    cx.emit(StudioEvent::Captured { document: Document::of_picture(picture), file, edit: true });
                 }
             },
         );
@@ -354,28 +438,30 @@ impl Studio {
 
     pub fn copy_document(&mut self, document: &Document, cx: &mut Context<'_, Self>) {
         let (system, document) = (self.system.clone(), document.clone());
-        self.work(
+        Self::work(
             cx,
             move || system.clipboard.put_picture(&document.render(&*system.letters)),
-            |studio, copied, cx| {
-                studio.report(copied, cx);
+            |_, copied, cx| {
+                Self::report(copied, cx);
             },
         );
     }
 
-    /// Writes the picture into the folder as a new file.
-    pub fn save_document(&mut self, document: &Document, cx: &mut Context<'_, Self>) {
+    /// Writes the picture into the folder as a new file and says which.
+    pub fn save_document(&mut self, document: &Document, cx: &mut Context<'_, Self>) -> PathBuf {
         let (system, document) = (self.system.clone(), document.clone());
         let path = self.new_path("png");
-        self.work(
+        let file = path.clone();
+        Self::work(
             cx,
             move || system.files.save_picture(&document.render(&*system.letters), &path),
             |studio, saved, cx| {
-                if studio.report(saved, cx).is_some() {
+                if Self::report(saved, cx).is_some() {
                     studio.refresh_library(cx);
                 }
             },
         );
+        file
     }
 
     /// Joins pictures, copies the result and hands it to `then` to be shown.
@@ -393,8 +479,8 @@ impl Studio {
             system.clipboard.put_picture(&joined)?;
             Ok(joined)
         };
-        self.work(cx, job, |studio, joined, cx| {
-            if let Some(joined) = studio.report(joined, cx) {
+        Self::work(cx, job, |studio, joined, cx| {
+            if let Some(joined) = Self::report(joined, cx) {
                 then(studio, joined, cx);
             }
         });
@@ -408,7 +494,7 @@ impl Studio {
             .filter_map(|m| area.within(m.area).map(|part| (m, part)))
             .max_by_key(|(_, part)| u64::from(part.width) * u64::from(part.height));
         let Some((monitor, area)) = largest else {
-            self.report::<()>(Err(PortError::EmptyArea), cx);
+            Self::report::<()>(Err(PortError::EmptyArea), cx);
             return;
         };
         self.recording.plan = Some(self.plan_for(*monitor, area, RECORD_BPS));
@@ -476,11 +562,11 @@ impl Studio {
         let Some(mut plan) = self.recording.plan.clone() else { return };
         plan.extras = self.settings.extras();
         let recorder = self.system.recorder.clone();
-        self.work(
+        Self::work(
             cx,
             move || recorder.start(plan),
             |studio, take, cx| {
-                let Some(mut take) = studio.report(take, cx) else {
+                let Some(mut take) = Self::report(take, cx) else {
                     studio.recording = Recording::default();
                     studio.follow(Effect::Nothing, cx);
                     return;
@@ -501,13 +587,13 @@ impl Studio {
         let clipboard = self.system.clipboard.clone();
         let job = move || {
             let report = take.finish()?;
-            clipboard.put_file(&report.path)?;
+            clipboard.put_files(std::slice::from_ref(&report.path))?;
             Ok(report)
         };
-        self.work(cx, job, |studio, report, cx| {
+        Self::work(cx, job, |studio, report, cx| {
             studio.recording = Recording::default();
-            if let Some(report) = studio.report(report, cx) {
-                studio.tell_problems(&report, cx);
+            if let Some(report) = Self::report(report, cx) {
+                Self::tell_problems(&report, cx);
                 studio.notice(Words::video_ready, cx);
                 cx.emit(StudioEvent::Recorded(report.path));
             }
@@ -516,7 +602,7 @@ impl Studio {
         });
     }
 
-    fn tell_problems(&self, report: &Report, cx: &mut Context<'_, Self>) {
+    fn tell_problems(report: &Report, cx: &mut Context<'_, Self>) {
         for problem in &report.problems {
             cx.emit(StudioEvent::Notice(Notice::Failed(problem.clone())));
         }
@@ -539,8 +625,8 @@ impl Studio {
             let moments: Vec<Duration> = (0..count).map(|i| film.length * i / count.max(1)).collect();
             Ok((film, films.pictures(&path, &moments, height)?))
         };
-        self.work(cx, job, |studio, read, cx| {
-            if let Some((film, pictures)) = studio.report(read, cx) {
+        Self::work(cx, job, |studio, read, cx| {
+            if let Some((film, pictures)) = Self::report(read, cx) {
                 then(studio, film, pictures, cx);
             }
         });
@@ -558,11 +644,11 @@ impl Studio {
         let to = self.new_path(plan.format.extension());
         let job = move || {
             system.films.export(&from, &plan, &to)?;
-            system.clipboard.put_file(&to)?;
+            system.clipboard.put_files(std::slice::from_ref(&to))?;
             Ok(to)
         };
-        self.work(cx, job, |studio, written, cx| {
-            let written = studio.report(written, cx);
+        Self::work(cx, job, |studio, written, cx| {
+            let written = Self::report(written, cx);
             if written.is_some() {
                 studio.notice(Words::video_ready, cx);
                 studio.refresh_library(cx);
@@ -586,11 +672,11 @@ impl Studio {
         let Some(monitor) = monitors.iter().find(|m| m.primary).or(monitors.first()).copied() else { return };
         let (recorder, keep) = (self.system.recorder.clone(), self.settings.replay_length());
         let plan = self.plan_for(monitor, monitor.area, REPLAY_BPS);
-        self.work(
+        Self::work(
             cx,
             move || recorder.keep(plan, keep),
             move |studio, replay, cx| {
-                if let Some(replay) = studio.report(replay, cx) {
+                if let Some(replay) = Self::report(replay, cx) {
                     if studio.settings.replay && studio.settings.replay_length() == keep {
                         studio.replay = Some(replay);
                     }
@@ -610,17 +696,17 @@ impl Studio {
         let clipboard = self.system.clipboard.clone();
         let job = move || {
             let saved = replay.save(length, &path).and_then(|report| {
-                clipboard.put_file(&report.path)?;
+                clipboard.put_files(std::slice::from_ref(&report.path))?;
                 Ok(report)
             });
             (replay, saved)
         };
-        self.work(cx, job, |studio, (replay, saved), cx| {
+        Self::work(cx, job, |studio, (replay, saved), cx| {
             if studio.settings.replay && studio.replay.is_none() {
                 studio.replay = Some(replay);
             }
-            if let Some(report) = studio.report(saved, cx) {
-                studio.tell_problems(&report, cx);
+            if let Some(report) = Self::report(saved, cx) {
+                Self::tell_problems(&report, cx);
                 studio.notice(Words::replay_saved, cx);
                 cx.emit(StudioEvent::ReplaySaved(report.path));
                 studio.refresh_library(cx);
@@ -639,7 +725,7 @@ impl Studio {
         let guard = self.system.watcher.watch(Box::new(move |action| {
             let _ = told.unbounded_send(action);
         }));
-        let Some(guard) = self.report(guard, cx) else { return };
+        let Some(guard) = Self::report(guard, cx) else { return };
         let following = cx.spawn(async move |this, cx| {
             while let Some(action) = futures_util::StreamExt::next(&mut actions).await {
                 if this.update(cx, |studio, cx| studio.add_step(action, cx)).is_err() {
@@ -663,7 +749,7 @@ impl Studio {
         let monitors = self.system.screen.monitors();
         let Some(area) = monitors.iter().map(|m| m.area).find(|area| point.within(*area).is_some()) else { return };
         let shot = self.system.screen.capture(area);
-        if let Some(shot) = self.report(shot, cx) {
+        if let Some(shot) = Self::report(shot, cx) {
             self.steps.add(action, shot.picture, area, self.settings.language);
             cx.emit(StudioEvent::StepsChanged);
         }
@@ -695,7 +781,7 @@ impl Studio {
 
     pub fn copy_steps(&mut self, with_machine: bool, cx: &mut Context<'_, Self>) {
         let copied = self.system.clipboard.put_text(&self.steps_text(with_machine));
-        if self.report(copied, cx).is_some() {
+        if Self::report(copied, cx).is_some() {
             self.notice(Words::copied, cx);
         }
     }
@@ -713,8 +799,8 @@ impl Studio {
                 .and_then(|()| std::fs::write(folder.join(library::STEPS_FILE), text))
                 .map_err(|e| PortError::failed("folder", e))
         };
-        self.work(cx, job, |studio, saved, cx| {
-            if studio.report(saved, cx).is_some() {
+        Self::work(cx, job, |studio, saved, cx| {
+            if Self::report(saved, cx).is_some() {
                 studio.notice(Words::steps_saved, cx);
                 studio.refresh_library(cx);
             }
@@ -725,7 +811,7 @@ impl Studio {
 
     pub fn refresh_library(&mut self, cx: &mut Context<'_, Self>) {
         let folders = [self.picture_folder().to_owned(), self.video_folder().to_owned()];
-        self.work(
+        Self::work(
             cx,
             move || library::scan_all(&folders),
             |studio, entries, cx| {
@@ -743,8 +829,8 @@ impl Studio {
             let old = library::outdated(&library::scan_all(&folders), days, SystemTime::now());
             old.iter().try_for_each(|path| files.discard(path))
         };
-        self.work(cx, job, |studio, gone, cx| {
-            studio.report(gone, cx);
+        Self::work(cx, job, |studio, gone, cx| {
+            Self::report(gone, cx);
             studio.refresh_library(cx);
         });
     }
@@ -756,24 +842,54 @@ impl Studio {
             if kind == library::Kind::Picture {
                 system.clipboard.put_picture(&system.files.load_picture(&path)?)
             } else {
-                system.clipboard.put_file(&path)
+                system.clipboard.put_files(&[path])
             }
         };
-        self.work(cx, job, |studio, copied, cx| {
-            if studio.report(copied, cx).is_some() {
+        Self::work(cx, job, |studio, copied, cx| {
+            if Self::report(copied, cx).is_some() {
                 studio.notice(Words::copied, cx);
             }
         });
     }
 
+    /// Copies entries: one as [`Self::copy_entry`] does, several as files.
+    pub fn copy_entries(&mut self, entries: &[Entry], cx: &mut Context<'_, Self>) {
+        if let [entry] = entries {
+            self.copy_entry(entry, cx);
+            return;
+        }
+        let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
+        let copied = self.system.clipboard.put_files(&paths);
+        if Self::report(copied, cx).is_some() {
+            self.notice(Words::copied, cx);
+        }
+    }
+
+    /// Lets the person drop files into another program. Call it while the mouse button is held.
+    pub fn drag_out(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
+        if std::mem::replace(&mut self.dragging, true) {
+            return;
+        }
+        let files = self.system.files.clone();
+        cx.spawn(async move |this, cx| {
+            // outside of any update: the windows are drawn while this waits
+            let dropped = files.drag_out(&paths);
+            let _ = this.update(cx, |studio, cx| {
+                studio.dragging = false;
+                Self::report(dropped, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Moves files to the bin, from which the person can take them back.
     pub fn discard(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
         let files = self.system.files.clone();
-        self.work(
+        Self::work(
             cx,
             move || paths.iter().try_for_each(|path| files.discard(path)),
             |studio, gone, cx| {
-                studio.report(gone, cx);
+                Self::report(gone, cx);
                 studio.refresh_library(cx);
             },
         );
@@ -782,7 +898,7 @@ impl Studio {
     /// Opens a file with its program, or a folder.
     pub fn show(&mut self, path: &Path, cx: &mut Context<'_, Self>) {
         let shown = self.system.files.show(path);
-        self.report(shown, cx);
+        Self::report(shown, cx);
     }
 
     // ---- settings ----
@@ -803,11 +919,11 @@ impl Studio {
         self.switch_extras(before.extras(), cx);
         if language {
             let words = self.shell.set_words(self.words().tray());
-            self.report(words, cx);
+            Self::report(words, cx);
         }
         if login {
             let set = self.shell.set_open_at_login(self.settings.open_at_login);
-            self.report(set, cx);
+            Self::report(set, cx);
         }
         if days {
             self.throw_away_outdated(cx);
@@ -840,6 +956,10 @@ impl Studio {
         Ok(())
     }
 
+    pub fn set_typing_hotkey(&mut self, typing: bool) {
+        self.typing_hotkey = typing;
+    }
+
     fn save_settings(&mut self, cx: &mut Context<'_, Self>) {
         if let Err(error) = self.settings.save(&self.places.settings) {
             cx.emit(StudioEvent::Notice(Notice::Failed(error.to_string())));
@@ -857,13 +977,15 @@ impl Studio {
             }
         }
         let now = Instant::now();
-        let shown = self.recording.session.countdown(now);
         let effect = self.recording.session.tick(now);
+        let session = &self.recording.session;
+        let seconds = (session.countdown(now), session.recorded(now).map(|length| length.as_secs()));
         if effect != Effect::Nothing {
             self.follow(effect, cx);
-        } else if shown.is_some() {
+        } else if seconds != self.told {
             cx.emit(StudioEvent::RecordingChanged);
         }
+        self.told = seconds;
         if self.recording.take.as_ref().is_some_and(|take| take.has_ended()) {
             cx.emit(StudioEvent::Notice(Notice::Failed(self.words().recording_ended().to_owned())));
             self.stop_recording(cx);
@@ -872,6 +994,9 @@ impl Studio {
 
     /// Does what a hotkey stands for.
     pub fn perform(&mut self, deed: Deed, cx: &mut Context<'_, Self>) {
+        if self.typing_hotkey {
+            return;
+        }
         match deed {
             Deed::Picture => self.begin(Purpose::Picture, cx),
             Deed::Video if !self.recording.session.is_idle() => self.stop_recording(cx),
@@ -898,13 +1023,8 @@ impl Studio {
     }
 
     /// The value, or `None` after telling the person what went wrong.
-    fn report<T>(&self, result: PortResult<T>, cx: &mut Context<'_, Self>) -> Option<T> {
-        result
-            .map_err(|error| {
-                let text = format!("{}: {error}", self.words().failed());
-                cx.emit(StudioEvent::Notice(Notice::Failed(text)));
-            })
-            .ok()
+    fn report<T>(result: PortResult<T>, cx: &mut Context<'_, Self>) -> Option<T> {
+        result.map_err(|error| cx.emit(StudioEvent::Notice(Notice::Failed(error.to_string())))).ok()
     }
 
     fn notice(&self, text: impl FnOnce(Words) -> &'static str, cx: &mut Context<'_, Self>) {
@@ -913,7 +1033,6 @@ impl Studio {
 
     /// Runs `job` away from the interface and hands its result back to the studio.
     fn work<T: Send + 'static>(
-        &self,
         cx: &mut Context<'_, Self>,
         job: impl FnOnce() -> T + Send + 'static,
         then: impl FnOnce(&mut Self, T, &mut Context<'_, Self>) + 'static,
@@ -947,4 +1066,4 @@ fn around(monitors: &[Monitor]) -> Option<Area> {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

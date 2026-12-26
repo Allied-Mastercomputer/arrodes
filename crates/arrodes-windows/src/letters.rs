@@ -68,7 +68,7 @@ fn draw(text: &str, size: i32) -> Option<Lettering> {
             DrawTextW(canvas, &mut letters, &raw mut space, DT_SINGLELINE | DT_NOPREFIX);
             let _ = GdiFlush();
             let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), width * height * 4);
-            let cover = pixels.chunks_exact(4).map(|p| p[1]).collect();
+            let cover = pixels.as_chunks::<4>().0.iter().map(|p| p[1]).collect();
             SelectObject(canvas, old_bitmap);
             let _ = DeleteObject(bitmap.into());
             Lettering { width, height, cover }

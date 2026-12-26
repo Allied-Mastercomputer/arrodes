@@ -1,7 +1,8 @@
 //! Every text of the interface, in Vietnamese and English side by side, so none is forgotten in one of them.
 
+use arrodes_core::markup::Ink;
 use arrodes_core::port::TrayWords;
-use arrodes_core::settings::{Deed, Language};
+use arrodes_core::settings::{Deed, KeysPlace, Language};
 
 /// The texts in one language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +36,6 @@ words! {
     begin: "Bắt đầu", "Start";
     cancel: "Hủy", "Cancel";
     done: "Xong", "Done";
-    close: "Đóng", "Close";
-    minimize: "Thu xuống khay", "Hide to the tray";
     monitor: "Màn hình", "Screen";
     window: "Cửa sổ", "Window";
     region: "Vùng", "Region";
@@ -52,7 +51,6 @@ words! {
     pointer: "Con trỏ chuột", "Mouse pointer";
     webcam: "Webcam", "Webcam";
     off: "Tắt", "Off";
-    on: "Bật", "On";
     recent: "Gần đây", "Recent";
     open_library: "Mở thư viện", "Open the library";
     record_steps: "Ghi từng bước", "Record steps";
@@ -64,8 +62,6 @@ words! {
     arrow: "Mũi tên", "Arrow";
     text: "Chữ", "Text";
     blur: "Làm mờ", "Blur";
-    undo: "Hoàn tác", "Undo";
-    redo: "Làm lại", "Redo";
     pick_again: "Chọn lại", "Pick again";
     save: "Lưu", "Save";
     copy: "Chép", "Copy";
@@ -81,12 +77,10 @@ words! {
     recording: "Đang quay", "Recording";
     paused: "Đang tạm dừng", "Paused";
     hide_keys: "Ẩn phím", "Hide keys";
-    show_keys: "Hiện phím", "Show keys";
     keys_hidden: "Đang ẩn phím, gõ mật khẩu được", "Keys are hidden; it is safe to type a password";
     not_in_video: "Viền và thanh này không lọt vào video", "This bar and the frame are not in the video";
     trim_hint: "Kéo hai đầu để cắt", "Drag both ends to trim";
     fit_limit: "Vừa Discord", "Fit Discord";
-    too_large: "Quá giới hạn, Discord sẽ từ chối", "Over the limit; Discord will refuse it";
     too_long: "Dài quá để còn đọc được chữ. Hãy cắt bớt", "Too long to stay readable. Trim it first";
     show_folder: "Mở thư mục", "Open the folder";
     record_another: "Quay video khác", "Record another video";
@@ -105,31 +99,30 @@ words! {
     settings: "Cài đặt", "Settings";
     hotkeys: "Phím tắt", "Hotkeys";
     hotkey_taken: "Trùng với một app khác, bấm để đổi", "Used by another app; click to change";
-    limit_of_fit: "Giới hạn khi bật Vừa Discord", "Limit for Fit Discord";
-    limit_hint: "File xuất ra luôn nhỏ hơn mức này", "Exported files stay below this";
-    frames_per_second: "Số hình mỗi giây", "Frames per second";
+    limit_of_fit: "Giới hạn khi bật Vừa Discord", "Limit of Fit Discord";
+    limit_hint: "File xuất ra luôn nhỏ hơn mức này", "Exported files stay under it";
+    frames_per_second: "Số hình mỗi giây", "Frames a second";
     without_fit: "Khi không bật Vừa Discord", "When Fit Discord is off";
-    countdown: "Đếm ngược trước khi quay", "Countdown before recording";
-    no_countdown: "Không đếm", "No countdown";
-    keys_place: "Chỗ hiện phím", "Where keys are shown";
-    bottom_center: "Dưới, giữa", "Bottom center";
-    bottom_left: "Dưới, trái", "Bottom left";
-    bottom_right: "Dưới, phải", "Bottom right";
-    picture_folder: "Thư mục ảnh", "Picture folder";
-    video_folder: "Thư mục video", "Video folder";
+    countdown: "Đếm ngược trước khi quay", "Count down before recording";
+    no_countdown: "Không đếm", "No count";
+    keys_place: "Chỗ hiện phím", "Where keys show";
+    bottom_center: "Dưới, giữa", "Bottom, centre";
+    bottom_left: "Dưới, trái", "Bottom, left";
+    bottom_right: "Dưới, phải", "Bottom, right";
+    picture_folder: "Thư mục ảnh", "Pictures folder";
+    video_folder: "Thư mục video", "Videos folder";
     file_name: "Tên file", "File name";
     name_time: "Ngày giờ", "Date and time";
-    name_window: "Tên cửa sổ + giờ", "Window title and time";
+    name_window: "Tên cửa sổ + giờ", "Window name + time";
     throw_away: "Tự xóa file cũ", "Delete old files";
     throw_away_hint: "Chỉ xóa file do Arrodes tạo, và nằm trong thùng rác", "Only files made by Arrodes; they go to the bin";
-    never: "Không", "Never";
-    follow_system: "Theo Windows", "Same as Windows";
-    open_at_login: "Mở cùng Windows", "Open with Windows";
-    open_at_login_hint: "Nằm sẵn dưới khay", "Starts in the tray";
+    never: "Không", "None";
+    follow_system: "Theo Windows", "As Windows";
+    open_at_login: "Mở cùng Windows", "Start with Windows";
+    open_at_login_hint: "Nằm sẵn dưới khay", "Waits in the tray";
     quick_card: "Thẻ nhanh sau khi chụp", "Card after a capture";
     until_closed: "Tới khi đóng", "Until closed";
-    not_shown: "Không hiện", "Never shown";
-    applies_at_once: "Đổi là có tác dụng ngay", "Changes apply at once";
+    applies_at_once: "Đổi là có tác dụng ngay", "Changes work at once";
     click_hotkey: "Bấm vào phím tắt rồi gõ tổ hợp mới", "Click a hotkey, then press the new keys";
     recording_and_export: "Quay và xuất", "Recording and export";
     files: "Lưu file", "Files";
@@ -141,16 +134,219 @@ words! {
     light: "Sáng", "Light";
     open_arrodes: "Mở Arrodes", "Open Arrodes";
     quit: "Thoát", "Quit";
-    picture_saved: "Đã lưu ảnh", "Picture saved";
     video_ready: "Đã chép video, Ctrl + V để gửi", "Video copied; press Ctrl + V to send it";
     replay_saved: "Đã lưu và chép đoạn vừa xảy ra", "The last moments are saved and copied";
     replay_is_off: "Chưa bật giữ đoạn vừa xảy ra", "Keeping the last moments is off";
     steps_saved: "Đã lưu các bước", "Steps saved";
     recording_ended: "Quay đã tự dừng, phần đã quay vẫn được giữ", "The recording ended by itself; what was recorded is kept";
     failed: "Không làm được", "That did not work";
+    get_ready: "Chuẩn bị quay", "Get ready";
+    keys_short: "Phím", "Keys";
+    clicks_short: "Click", "Clicks";
+    stop_countdown: "Dừng đếm", "Stop the count";
+    remove_picture: "Bỏ ảnh này", "Remove this picture";
+    gap_none: "Không", "None";
+    gap_medium: "Vừa", "Medium";
+    gap_wide: "Rộng", "Wide";
+    drag_to_order: "Kéo ảnh để đổi thứ tự", "Drag a picture to change the order";
+    pointer_short: "Con trỏ", "Pointer";
+    undo_key: "Hoàn tác (Ctrl Z)", "Undo (Ctrl Z)";
+    redo_key: "Làm lại (Ctrl Y)", "Redo (Ctrl Y)";
+    cancel_key: "Hủy (Esc)", "Cancel (Esc)";
+    drag_or_paste: "Kéo ảnh thả vào chat, hoặc Ctrl + V", "Drag it into a chat, or press Ctrl + V";
+    paste_it: "Ctrl + V để gửi", "Press Ctrl + V to send it";
+    join: "Ghép", "Join";
+    saved_to_pictures: "Đã lưu vào thư mục Ảnh", "Saved to Pictures";
+    close_card: "Đóng thẻ", "Close the card";
+    watch_and_trim: "Xem và cắt", "View and trim";
+    folder: "Thư mục", "Folder";
+    keeping_is_off: "Đang tắt", "Turned off";
+    turn_off: "Tắt", "Off";
+    turn_on: "Bật", "On";
+    play: "Phát", "Play";
+    does_not_fit: "Quá dài", "Too long";
+    gif_detail: "Không có tiếng. Dung lượng hiện sau khi xuất", "No sound. The size shows after the export";
+    video_mp4: "Video MP4", "MP4 video";
+    picture_gif: "Ảnh GIF", "GIF picture";
+    picture_height: "Độ phân giải", "Resolution";
+    video_copied: "Đã chép, Ctrl + V để gửi", "Copied; press Ctrl + V to send it";
+    writing: "Đang xuất…", "Exporting…";
+    copy_this: "Chép bản này", "Copy this version";
+    reading_video: "Đang đọc video…", "Reading the video…";
+    today: "Hôm nay", "Today";
+    yesterday: "Hôm qua", "Yesterday";
+    library_hint: "Bấm để chọn, kéo để thả vào chat", "Click to select, drag into a chat";
+    nothing_found_hint: "Thử tên khác, hoặc chọn Tất cả", "Try another name, or choose All";
+    pick_monitor: "Chọn khi chụp", "Pick when capturing";
+    pick_window: "Chọn khi chụp", "Pick when capturing";
+    front_window: "Cửa sổ đang dùng", "The window in use";
+    default_microphone: "Micro mặc định", "Default microphone";
+    default_speaker: "Loa mặc định", "Default speaker";
+    ring: "Vòng sáng", "Bright ring";
+    in_pictures: "Ảnh và video", "Pictures and videos";
+    lower_left: "Góc trái", "Left corner";
+    monitor_with_pointer: "Màn có chuột", "With the mouse";
+    monitor_hint: "Khung xanh là màn sẽ được chụp hoặc quay", "The blue frame is the screen to capture or record";
+    step_words: "Mô tả bước", "What was done";
+    remove_step: "Xóa bước này", "Remove this step";
+    no_steps_hint: "Bấm Ghi tiếp rồi thao tác trên app cần test", "Press Go on recording, then use the app under test";
+    steps_hint: "Mỗi lần bấm chuột hay phím tắt là một bước", "Every click or hotkey is a step";
+    clear_steps: "Xóa hết các bước", "Remove all steps";
+    save_folder: "Lưu thư mục", "Save as a folder";
+    capture_detail: "Vùng, cửa sổ hoặc màn hình", "A region, a window or a screen";
+}
+
+/// A text in which something stands, in the language of the interface.
+macro_rules! say {
+    ($self:ident, $vi:literal, $en:literal) => {
+        match $self.0 {
+            Language::Vietnamese => format!($vi),
+            Language::English => format!($en),
+        }
+    };
+}
+
+/// Texts with a number or a name in them.
+impl Words {
+    #[must_use]
+    pub fn seconds(self, n: u64) -> String {
+        say!(self, "{n} giây", "{n} s")
+    }
+
+    #[must_use]
+    pub fn after(self, n: u64) -> String {
+        say!(self, "Sau {n} giây", "After {n} s")
+    }
+
+    #[must_use]
+    pub fn after_days(self, n: u32) -> String {
+        say!(self, "Sau {n} ngày", "After {n} days")
+    }
+
+    #[must_use]
+    pub fn monitor_number(self, n: usize) -> String {
+        say!(self, "Màn {n}", "Screen {n}")
+    }
+
+    #[must_use]
+    pub fn press_start(self, width: u32, height: u32) -> String {
+        say!(self, "{width} × {height}. Bấm Bắt đầu để đếm ngược", "{width} × {height}. Press Start to count down")
+    }
+
+    #[must_use]
+    pub fn saved_moments(self, n: u64) -> String {
+        say!(self, "Đã lưu và chép {n} giây vừa rồi", "The last {n} s are saved and copied")
+    }
+
+    #[must_use]
+    pub fn keeping_moments(self, n: u64) -> String {
+        say!(self, "Đang giữ {n} giây gần nhất", "Keeping the last {n} s")
+    }
+
+    #[must_use]
+    pub fn save_moments(self, n: u64) -> String {
+        say!(self, "Lưu {n} giây vừa rồi", "Save the last {n} s")
+    }
+
+    #[must_use]
+    pub fn replay_hint(self, keys: &str) -> String {
+        say!(
+            self,
+            "Gặp lỗi mới bấm: {keys}. Đoạn cũ tự xóa",
+            "Press {keys} when something goes wrong. Older parts delete themselves"
+        )
+    }
+
+    #[must_use]
+    pub fn kept_part(self, from: &str, to: &str, length: &str) -> String {
+        say!(self, "Giữ {from} đến {to} · {length}", "Keeps {from} to {to} · {length}")
+    }
+
+    /// The size of a file, to a tenth of a megabyte.
+    #[must_use]
+    pub fn about_size(self, bytes: u64) -> String {
+        let tenths = bytes.div_ceil(100_000);
+        let (whole, tenth) = (tenths / 10, tenths % 10);
+        say!(self, "Khoảng {whole},{tenth} MB", "About {whole}.{tenth} MB")
+    }
+
+    #[must_use]
+    pub fn quality(self, height: u32, fps: u32) -> String {
+        say!(self, "{height}p · {fps} hình/giây", "{height}p · {fps} frames a second")
+    }
+
+    #[must_use]
+    pub fn limit_of(self, n: u64) -> String {
+        say!(self, "{n} MB, giới hạn Discord", "{n} MB, the Discord limit")
+    }
+
+    #[must_use]
+    pub fn too_large(self, n: u64) -> String {
+        say!(self, "Quá {n} MB, Discord sẽ từ chối", "Over {n} MB; Discord will refuse it")
+    }
+
+    #[must_use]
+    pub fn fit_hint(self, n: u64) -> String {
+        say!(self, "Tự chọn độ nét để dưới {n} MB", "Picks the quality that stays under {n} MB")
+    }
+
+    #[must_use]
+    pub fn step_count(self, n: &str) -> String {
+        say!(self, "{n} bước", "{n} steps")
+    }
+
+    #[must_use]
+    pub fn chosen(self, n: usize) -> String {
+        say!(self, "Đã chọn {n}", "{n} selected")
+    }
+
+    #[must_use]
+    pub fn keys_belong_to(self, deed: Deed) -> String {
+        let name = self.deed(deed);
+        say!(self, "Phím này đang dùng cho: {name}", "These keys belong to: {name}")
+    }
 }
 
 impl Words {
+    #[must_use]
+    pub const fn ink(self, ink: Ink) -> &'static str {
+        let (vi, en) = match ink {
+            Ink::Red => ("Đỏ", "Red"),
+            Ink::Amber => ("Vàng", "Amber"),
+            Ink::Green => ("Xanh lá", "Green"),
+            Ink::Blue => ("Xanh dương", "Blue"),
+            Ink::Black => ("Đen", "Ink"),
+        };
+        match self.0 {
+            Language::Vietnamese => vi,
+            Language::English => en,
+        }
+    }
+
+    #[must_use]
+    pub const fn keys_where(self, place: KeysPlace) -> &'static str {
+        match place {
+            KeysPlace::Center => self.bottom_center(),
+            KeysPlace::Left => self.bottom_left(),
+            KeysPlace::Right => self.bottom_right(),
+        }
+    }
+
+    /// A deed as the settings explain it.
+    #[must_use]
+    pub const fn deed_long(self, deed: Deed) -> &'static str {
+        let (vi, en) = match deed {
+            Deed::Picture | Deed::Replay => return self.deed(deed),
+            Deed::Video => ("Quay, bấm lần nữa để dừng", "Record; press again to stop"),
+            Deed::LastRegion => ("Chụp lại vùng lần trước", "Capture the last region again"),
+            Deed::HideKeys => ("Ẩn phím khi gõ mật khẩu", "Hide keys while typing a password"),
+        };
+        match self.0 {
+            Language::Vietnamese => vi,
+            Language::English => en,
+        }
+    }
+
     #[must_use]
     pub const fn deed(self, deed: Deed) -> &'static str {
         match deed {
@@ -179,5 +375,11 @@ mod tests {
                 assert!(!text.trim().is_empty() && !text.ends_with('.'), "{name}: {text}");
             }
         }
+    }
+
+    #[test]
+    fn a_size_is_never_told_too_small() {
+        assert_eq!(Words(Language::English).about_size(19_010_000), "About 19.1 MB");
+        assert_eq!(Words(Language::Vietnamese).about_size(4_000_000), "Khoảng 4,0 MB");
     }
 }

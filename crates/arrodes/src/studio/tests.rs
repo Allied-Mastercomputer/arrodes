@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use arrodes_core::capability::{Capabilities, Support};
-use arrodes_core::port::{Clipboard, Files, Films, Lettering, Letters, Recorder, Screen, TrayWords, Watcher};
+use arrodes_core::port::{
+    Clipboard, Files, Films, Lettering, Letters, OwnWindows, Recorder, Screen, TrayWords, Watcher,
+};
 use arrodes_core::settings::Hotkeys;
 use gpui_kit::{AppContext, Entity, TestAppContext};
 
@@ -17,7 +19,7 @@ const MAIN: Area = Area { left: 0, top: 0, width: 200, height: 100 };
 
 /// Everything that was asked of the pretended system.
 #[derive(Default)]
-struct Asked(Mutex<Vec<String>>);
+pub struct Asked(Mutex<Vec<String>>);
 
 impl Asked {
     fn note(&self, what: impl Into<String>) {
@@ -60,7 +62,7 @@ impl Clipboard for Pretend {
         Ok(())
     }
 
-    fn put_file(&self, _: &Path) -> PortResult<()> {
+    fn put_files(&self, _: &[PathBuf]) -> PortResult<()> {
         self.0.note("copy file");
         Ok(())
     }
@@ -111,11 +113,11 @@ impl Recorder for Pretend {
 
 impl Films for Pretend {
     fn open(&self, _: &Path) -> PortResult<Film> {
-        Err(PortError::Unsupported)
+        Ok(Film { length: Duration::from_secs(144), width: 1280, height: 720 })
     }
 
-    fn pictures(&self, _: &Path, _: &[Duration], _: u32) -> PortResult<Vec<Bitmap>> {
-        Err(PortError::Unsupported)
+    fn pictures(&self, _: &Path, moments: &[Duration], _: u32) -> PortResult<Vec<Bitmap>> {
+        Ok(moments.iter().map(|_| Bitmap::filled(320, 180, [90, 120, 60, 255])).collect())
     }
 
     fn export(&self, _: &Path, _: &ExportPlan, _: &Path) -> PortResult<()> {
@@ -147,10 +149,22 @@ impl Files for Pretend {
     fn discard(&self, _: &Path) -> PortResult<()> {
         Ok(())
     }
+
+    fn drag_out(&self, _: &[PathBuf]) -> PortResult<()> {
+        Ok(())
+    }
+}
+
+impl OwnWindows for Pretend {
+    fn hide_from_capture(&self, _: isize) {}
+
+    fn let_clicks_through(&self, _: isize, _: bool) {}
+
+    fn place(&self, _: isize, _: Area) {}
 }
 
 #[derive(Clone, Default)]
-struct PretendShell(Rc<RefCell<VecDeque<Call>>>);
+pub struct PretendShell(Rc<RefCell<VecDeque<Call>>>);
 
 impl Shell for PretendShell {
     fn set_hotkeys(&mut self, _: &Hotkeys) -> Vec<Deed> {
@@ -180,13 +194,11 @@ struct Stage {
 }
 
 /// A studio in a folder of its own, without a countdown.
-fn stage(name: &str, cx: &mut TestAppContext) -> Stage {
-    let folder = std::env::temp_dir().join(format!("arrodes-studio-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    let asked = Arc::new(Asked::default());
+/// A system that only pretends, and notes what it is asked in `asked`.
+pub fn system(asked: &Arc<Asked>) -> System {
     let pretend = Arc::new(Pretend(asked.clone()));
     let ready = Support::Ready;
-    let system = System {
+    System {
         capabilities: Capabilities {
             window_capture: ready,
             system_audio: ready,
@@ -199,14 +211,26 @@ fn stage(name: &str, cx: &mut TestAppContext) -> Stage {
         recorder: pretend.clone(),
         films: pretend.clone(),
         watcher: pretend.clone(),
-        files: pretend,
-    };
-    let places = Places {
+        files: pretend.clone(),
+        own_windows: pretend,
+    }
+}
+
+/// Empty folders of their own for a test.
+pub fn places(name: &str) -> Places {
+    let folder = std::env::temp_dir().join(format!("arrodes-studio-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    Places {
         settings: folder.join("settings.toml"),
         pictures: folder.join("pictures"),
         videos: folder.join("videos"),
         machine: "Test".into(),
-    };
+    }
+}
+
+fn stage(name: &str, cx: &mut TestAppContext) -> Stage {
+    let asked = Arc::new(Asked::default());
+    let (system, places) = (system(&asked), places(name));
     let calls = PretendShell::default();
     let shell = Box::new(calls.clone());
     let studio = cx.new(|cx| Studio::new(system, shell, places, cx));
@@ -231,7 +255,7 @@ fn a_picked_area_is_copied_and_saved(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let asked = stage.asked.all();
     assert!(asked.contains(&"copy 50x30".to_owned()) && asked.contains(&"save".to_owned()), "{asked:?}");
-    assert!(stage.events.borrow().iter().any(|e| matches!(e, StudioEvent::Captured(_))));
+    assert!(stage.events.borrow().iter().any(|e| matches!(e, StudioEvent::Captured { edit: true, .. })));
 }
 
 #[gpui_kit::test]
@@ -296,6 +320,22 @@ fn a_recording_stopped_while_it_opens_is_still_closed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_known_target_needs_no_picking(cx: &mut TestAppContext) {
+    let stage = stage("target", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.set_source(Source::Monitor, cx);
+        studio.set_target(Target::Monitor(1), cx);
+        studio.begin(Purpose::Picture, cx);
+        studio.set_target(Target::Everything, cx);
+        studio.begin(Purpose::Picture, cx);
+    });
+    cx.run_until_parked();
+    let (asked, events) = (stage.asked.all(), stage.events.borrow());
+    assert!(asked.contains(&"copy 100x80".to_owned()) && asked.contains(&"copy 300x100".to_owned()), "{asked:?}");
+    assert!(!events.iter().any(|e| matches!(e, StudioEvent::PickingStarted(_))));
+}
+
+#[gpui_kit::test]
 fn a_file_can_be_named_after_the_window(cx: &mut TestAppContext) {
     let stage = stage("name", cx);
     stage.studio.update(cx, |studio, cx| {
@@ -305,7 +345,7 @@ fn a_file_can_be_named_after_the_window(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let asked = stage.asked.all();
-    assert!(asked.iter().any(|a| a.starts_with("name Giỏ hàng- 2-3 ") && a.ends_with(".png")), "{asked:?}");
+    assert!(asked.iter().any(|a| a.starts_with("name Giỏ hàng- 2-3 ") && a.contains(".png")), "{asked:?}");
 }
 
 #[gpui_kit::test]

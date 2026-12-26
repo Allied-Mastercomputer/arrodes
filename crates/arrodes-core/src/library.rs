@@ -124,7 +124,7 @@ pub fn free_path(folder: &Path, name: &str, extension: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    (2..).map(|n| file(&format!(" {n}"))).find(|path| !path.exists()).unwrap_or(first)
+    (2..=u32::MAX).map(|n| file(&format!(" {n}"))).find(|path| !path.exists()).unwrap_or(first)
 }
 
 #[cfg(test)]
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn only_old_files_of_the_app_are_outdated() {
-        let day = Duration::from_secs(24 * 60 * 60);
+        let day = Duration::from_hours(24);
         let now = SystemTime::UNIX_EPOCH + 100 * day;
         let entry = |name: &str, age: u32| Entry {
             path: name.into(),
@@ -178,7 +178,7 @@ mod tests {
         ];
         let gone: Vec<PathBuf> = vec!["2026-12-26 14.05.09".into(), "Giỏ hàng 2026-12-26 14.05.09 2".into()];
         assert_eq!(outdated(&entries, 30, now), gone);
-        assert!(outdated(&entries, 0, now).is_empty());
+        assert_eq!(outdated(&entries, 0, now), Vec::<PathBuf>::new());
     }
 
     #[test]

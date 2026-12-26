@@ -15,7 +15,7 @@ mod sound;
 mod watch;
 mod webcam;
 
-pub mod window;
+mod window;
 
 pub use shell::{FirstCopy, WindowsShell};
 
@@ -65,5 +65,6 @@ pub fn system() -> System {
         films: Arc::new(films::MediaFoundation),
         watcher: Arc::new(watch::HookWatcher),
         files: Arc::new(files::Explorer),
+        own_windows: Arc::new(window::AppWindows),
     }
 }

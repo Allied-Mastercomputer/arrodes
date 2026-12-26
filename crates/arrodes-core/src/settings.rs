@@ -118,6 +118,48 @@ impl Hotkeys {
     }
 }
 
+/// The way a hotkey is written in the settings, from the key that was pressed; `None` for one that cannot be a hotkey: a
+/// letter alone would be lost to every other program.
+#[must_use]
+pub fn hotkey_from(held: Held, key: &str) -> Option<String> {
+    let mut letters = key.chars();
+    let code = match (letters.next()?, letters.as_str()) {
+        (c, "") if c.is_ascii_digit() => format!("Digit{c}"),
+        (c, "") if c.is_ascii_alphabetic() => format!("Key{}", c.to_ascii_uppercase()),
+        ('f' | 'F', number) if number.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) => format!("F{number}"),
+        _ => return None,
+    };
+    if !(held.control || held.alt || held.system || code.starts_with('F') && code.len() <= 3) {
+        return None;
+    }
+    let parts = [(held.control, "ctrl"), (held.alt, "alt"), (held.shift, "shift"), (held.system, "super")];
+    let held = parts.into_iter().filter(|(on, _)| *on).map(|(_, name)| name);
+    Some(held.chain([code.as_str()]).collect::<Vec<_>>().join("+"))
+}
+
+/// The keys held together with another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a key of its own")]
+pub struct Held {
+    pub control: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub system: bool,
+}
+
+/// A hotkey as a person reads it: `Ctrl + Shift + 1`.
+#[must_use]
+pub fn hotkey_text(keys: &str) -> String {
+    let name = |part: &str| match part {
+        "ctrl" => "Ctrl".to_owned(),
+        "alt" => "Alt".to_owned(),
+        "shift" => "Shift".to_owned(),
+        "super" => "Win".to_owned(),
+        key => key.trim_start_matches("Digit").trim_start_matches("Key").to_owned(),
+    };
+    keys.split('+').map(name).collect::<Vec<_>>().join(" + ")
+}
+
 /// A region on the desktop, as it is written to the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Region {
@@ -277,7 +319,8 @@ mod tests {
 
     #[test]
     fn an_old_file_with_few_entries_opens() {
-        let settings: Settings = toml::from_str("language = \"vietnamese\"\ngone = 1\n[hotkeys]\nvideo = \"F9\"").unwrap();
+        let settings: Settings =
+            toml::from_str("language = \"vietnamese\"\ngone = 1\n[hotkeys]\nvideo = \"F9\"").unwrap();
         assert_eq!(settings.language, Language::Vietnamese);
         assert_eq!(settings.hotkeys.video, "F9");
         assert_eq!(settings.hotkeys.picture, Hotkeys::default().picture);
@@ -290,6 +333,17 @@ mod tests {
         let settings = Settings { last_region, webcam: true, ..Settings::default() };
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_pressed_key_becomes_a_hotkey_and_can_be_read() {
+        let held = Held { control: true, shift: true, ..Held::default() };
+        let keys = hotkey_from(held, "k").unwrap();
+        assert_eq!(keys, "ctrl+shift+KeyK");
+        assert_eq!(hotkey_text(&keys), "Ctrl + Shift + K");
+        assert_eq!(hotkey_from(Held::default(), "f9").as_deref(), Some("F9"));
+        assert_eq!(hotkey_from(Held { shift: true, ..Held::default() }, "a"), None);
+        assert_eq!(hotkey_from(held, "enter"), None);
     }
 
     #[test]

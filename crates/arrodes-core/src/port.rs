@@ -68,7 +68,7 @@ pub trait Screen: Send + Sync {
 /// Puts things where the person can paste them.
 pub trait Clipboard: Send + Sync {
     fn put_picture(&self, picture: &Bitmap) -> PortResult<()>;
-    fn put_file(&self, path: &Path) -> PortResult<()>;
+    fn put_files(&self, paths: &[PathBuf]) -> PortResult<()>;
     fn put_text(&self, text: &str) -> PortResult<()>;
 }
 
@@ -87,6 +87,7 @@ pub trait Letters: Send + Sync {
 
 /// What can be switched while a recording runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a switch of its own")]
 pub struct Extras {
     pub microphone: bool,
     pub system_sound: bool,
@@ -166,6 +167,9 @@ pub trait Files: Send + Sync {
     fn load_picture(&self, path: &Path) -> PortResult<Bitmap>;
     fn show(&self, path: &Path) -> PortResult<()>;
     fn discard(&self, path: &Path) -> PortResult<()>;
+    /// Drags files out of the app until the mouse button goes up; another program takes them as an upload. It needs the
+    /// thread of the interface and holds it, while the windows go on being drawn.
+    fn drag_out(&self, paths: &[PathBuf]) -> PortResult<()>;
 }
 
 /// What reaches the app from outside its windows.
@@ -205,6 +209,16 @@ pub const IN_TRAY: &str = "--tray";
 /// How often the app looks for calls and moves the countdown on. Short enough that a hotkey feels immediate.
 pub const POLL: Duration = Duration::from_millis(40);
 
+/// What the app asks for its own windows. A window is named by the number the system has for it.
+pub trait OwnWindows: Send + Sync {
+    /// Keeps a window out of every picture and recording.
+    fn hide_from_capture(&self, window: isize);
+    /// Lets clicks fall through to whatever is behind, or takes them again.
+    fn let_clicks_through(&self, window: isize, through: bool);
+    /// Moves a window and gives it a size, in desktop pixels.
+    fn place(&self, window: isize, area: Area);
+}
+
 /// Everything a system provides, handed to the app once at the start.
 #[derive(Clone)]
 pub struct System {
@@ -216,4 +230,5 @@ pub struct System {
     pub films: Arc<dyn Films>,
     pub watcher: Arc<dyn Watcher>,
     pub files: Arc<dyn Files>,
+    pub own_windows: Arc<dyn OwnWindows>,
 }

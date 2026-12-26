@@ -14,7 +14,8 @@ the app shows no window yet.
   build from here.
 
 `nix flake check` is the gate. The Windows program is built on GitHub Actions when a person starts it:
-`gh workflow run windows`, or Actions > windows > Run workflow. Testers take `arrodes-windows` from the run's artifacts.
+`gh workflow run windows`, or Actions > windows > Run workflow. It publishes `arrodes.exe` as a release named after the version in
+`Cargo.toml`; raise the version before the next one.
 
 ## Layout
 

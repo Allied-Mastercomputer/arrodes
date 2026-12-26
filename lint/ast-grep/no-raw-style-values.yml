@@ -1,21 +1,23 @@
 id: no-raw-style-values
 language: rust
 severity: error
-message: a colour or a size written into the interface
+message: a size or a colour that does not come from the design tokens
 note: |
-  Every colour, size, space, corner, shadow, time and opacity of the interface comes from the design tokens. A role that is
-  missing is added to the tokens, not written here. Colours that end up inside an exported picture or video are not part of
-  the interface: they live in the core and the backends.
+  Every colour, size, space, corner, shadow, time and opacity of the interface is a field of `Look`, which holds the design
+  tokens. Nothing is computed from a number written here. A value that is missing is added to the tokens by their owner.
+  Only place.rs turns desktop pixels into places on the screen: those come from the mouse and the monitors, not from a
+  design.
 files:
   - crates/arrodes/src/**/*.rs
+ignores:
+  - crates/arrodes/src/screens/place.rs
 rule:
   any:
-    - pattern: px($N)
-    - pattern: rems($N)
-    - pattern: rgb($N)
-    - pattern: rgba($N)
+    - pattern: px($$$A)
+    - pattern: rems($$$A)
+    - pattern: rgb($$$A)
+    - pattern: rgba($$$A)
     - pattern: hsla($$$A)
-    - pattern: Duration::from_millis($N)
-constraints:
-  N:
-    regex: "^[0-9]"
+    - pattern: black()
+    - pattern: white()
+    - pattern: Duration::from_millis($$$A)

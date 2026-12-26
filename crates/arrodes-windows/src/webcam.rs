@@ -1,4 +1,7 @@
-//! The webcam, read whenever a picture is needed.
+//! The webcam. It is opened and read on a thread of its own: that takes seconds, and the camera belongs to one thread.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use arrodes_core::bitmap::Bitmap;
 use windows::core::Result;
@@ -9,16 +12,50 @@ use windows::Media::Capture::{
 };
 use windows::Storage::Streams::{Buffer, DataReader};
 
-/// An open webcam; dropping it switches the camera off.
-pub struct Webcam {
-    camera: MediaCapture,
-    reader: MediaFrameReader,
-    last: Option<Bitmap>,
-}
+/// How often the camera is asked for a new picture.
+const LOOK: Duration = Duration::from_millis(33);
+
+/// The newest picture of the webcam; dropping it switches the camera off.
+pub struct Webcam(Arc<Mutex<Option<Bitmap>>>);
 
 impl Webcam {
-    /// `None` when there is no camera. It waits for the camera to start, so never call it from the interface.
-    pub fn open() -> Result<Option<Self>> {
+    /// Returns at once; pictures come when the camera has started. `tell` hears why there are none.
+    pub fn open(tell: impl FnOnce(String) + Send + 'static) -> Self {
+        let newest = Arc::new(Mutex::new(None));
+        let place = Arc::downgrade(&newest);
+        std::thread::spawn(move || {
+            let mut camera = match Camera::open() {
+                Ok(Some(camera)) => camera,
+                Ok(None) => return tell("webcam: no camera".into()),
+                Err(error) => return tell(format!("webcam: {error}")),
+            };
+            // the place is gone as soon as nobody wants the pictures
+            while let Some(place) = place.upgrade() {
+                if let Some(picture) = camera.picture() {
+                    *place.lock().unwrap_or_else(PoisonError::into_inner) = Some(picture);
+                }
+                drop(place);
+                std::thread::sleep(LOOK);
+            }
+        });
+        Self(newest)
+    }
+
+    /// The newest picture, made to fit; `None` until there is one.
+    pub fn fitted(&self, width: u32, height: u32) -> Option<Bitmap> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|picture| picture.fitted(width, height))
+    }
+}
+
+/// The open camera.
+struct Camera {
+    camera: MediaCapture,
+    reader: MediaFrameReader,
+}
+
+impl Camera {
+    /// `None` when there is no camera. It waits for the camera to start.
+    fn open() -> Result<Option<Self>> {
         let wish = MediaCaptureInitializationSettings::new()?;
         wish.SetStreamingCaptureMode(StreamingCaptureMode::Video)?;
         wish.SetMemoryPreference(MediaCaptureMemoryPreference::Cpu)?;
@@ -31,11 +68,11 @@ impl Webcam {
         let Some(source) = color else { return Ok(None) };
         let reader = camera.CreateFrameReaderAsync(&source)?.join()?;
         reader.StartAsync()?.join()?;
-        Ok(Some(Self { camera, reader, last: None }))
+        Ok(Some(Self { camera, reader }))
     }
 
-    /// The newest picture, or the one before when the camera has no new one.
-    pub fn picture(&mut self) -> Option<&Bitmap> {
+    /// A picture that was not read before.
+    fn picture(&mut self) -> Option<Bitmap> {
         let new = self.reader.TryAcquireLatestFrame().and_then(|frame| {
             let picture = frame.VideoMediaFrame()?.SoftwareBitmap()?;
             to_bitmap(&SoftwareBitmap::ConvertWithAlpha(
@@ -44,14 +81,11 @@ impl Webcam {
                 BitmapAlphaMode::Premultiplied,
             )?)
         });
-        if let Ok(Some(picture)) = new {
-            self.last = Some(picture);
-        }
-        self.last.as_ref()
+        new.ok().flatten()
     }
 }
 
-impl Drop for Webcam {
+impl Drop for Camera {
     fn drop(&mut self) {
         if let Ok(stopping) = self.reader.StopAsync() {
             let _ = stopping.join();

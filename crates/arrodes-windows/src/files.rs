@@ -1,15 +1,29 @@
 //! Pictures on disk, the file explorer and the recycle bin.
 
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::port::{Files, PortError, PortResult};
 use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::System::Com::IDataObject;
+use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY};
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+    BHID_DataObject, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW,
+    ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+/// The name the shell has for a file. It is freed with this value.
+struct ShellName(*mut ITEMIDLIST);
+
+impl Drop for ShellName {
+    fn drop(&mut self) {
+        // SAFETY: the name comes from `ILCreateFromPathW` and is freed once.
+        unsafe { ILFree(Some(self.0)) };
+    }
+}
 
 /// The files as the file explorer handles them.
 pub struct Explorer;
@@ -61,5 +75,23 @@ impl Files for Explorer {
             0 => Ok(()),
             code => Err(PortError::failed("recycle bin", format!("error {code}"))),
         }
+    }
+
+    fn drag_out(&self, paths: &[PathBuf]) -> PortResult<()> {
+        // SAFETY: each text is alive for its call; a file that is gone gives no name.
+        let names = paths.iter().map(|path| ShellName(unsafe { ILCreateFromPathW(&HSTRING::from(path.as_path())) }));
+        let names: Vec<ShellName> = names.filter(|name| !name.0.is_null()).collect();
+        if names.is_empty() {
+            return Err(PortError::EmptyArea);
+        }
+        let list: Vec<*const ITEMIDLIST> = names.iter().map(|name| name.0.cast_const()).collect();
+        // SAFETY: the names live until the end of this function. The interface has started OLE on this thread.
+        unsafe {
+            SHCreateShellItemArrayFromIDLists(&list)
+                .and_then(|items| items.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
+                .and_then(|files| SHDoDragDrop(None, &files, None::<&IDropSource>, DROPEFFECT_COPY))
+        }
+        .map(|_| ())
+        .map_err(|e| PortError::failed("drag", e))
     }
 }

@@ -1,35 +1,48 @@
-# Builds the Windows program, only when a person starts it. Each run keeps two artifacts: the program for testers, and the compiled shaders, which a
-# build from Linux needs (GPUI_SHADERS_DIR).
+# Builds the Windows program and publishes it as a release, only when a person starts it. The release takes its number from
+# the version in Cargo.toml. The compiled shaders are kept beside it as an artifact: a build from Linux needs them
+# (GPUI_SHADERS_DIR).
 name: windows
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+      # before the long build: a version is released once
+      - name: Read the version
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "arrodes") | .version')
+          test -n "$version"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
+            echo "::error::v$version is released already; raise the version in Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=v$version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --release -p arrodes-core
       - run: cargo build --locked --release -p arrodes
-      - uses: actions/upload-artifact@v7
-        with:
-          name: arrodes-windows
-          path: target/release/arrodes.exe
-          if-no-files-found: error
-          retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
           name: gpui-shaders
           path: target/release/build/gpui_renderer_d3d11-*/out/*.cso
           if-no-files-found: error
           retention-days: 90
+      - name: Publish the release
+        run: gh release create "$VERSION" target/release/arrodes.exe --target "$GITHUB_SHA" --title "Arrodes $VERSION" --generate-notes

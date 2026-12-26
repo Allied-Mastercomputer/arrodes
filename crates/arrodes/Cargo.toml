@@ -6,11 +6,15 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+allied-gpui.workspace = true
+am-tokens.workspace = true
 arrodes-core.workspace = true
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
 gpui-kit.workspace = true
+image = { version = "0.25", default-features = false }
 jiff = "0.2"
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 arrodes-windows.workspace = true

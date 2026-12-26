@@ -1,0 +1,290 @@
+//! The cards in the corner of the screen: what was just captured, and the last moments.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, Segmented, Tone};
+use arrodes_core::area::Area;
+use arrodes_core::markup::Document;
+use arrodes_core::port::Monitor;
+use arrodes_core::settings::{hotkey_text, Deed};
+use gpui_kit::{
+    div, img, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit,
+    ParentElement, Render, RenderImage, Styled, StyledImage, Task, Window,
+};
+
+use super::place::physical;
+use super::support::{act, change, fitted, keep_out, to_image};
+use crate::studio::{Studio, StudioEvent};
+
+/// Pixels of the picture on a card: enough for a monitor at 200%.
+const WIDTH: u32 = 720;
+const HEIGHT: u32 = 450;
+/// The lengths the replay offers, in seconds.
+const LENGTHS: [u64; 3] = [15, 30, 60];
+
+pub enum CardEvent {
+    Annotate(Document, PathBuf),
+    Merge(Document),
+    /// Show the video in the window for finished recordings.
+    Watch(PathBuf),
+    Closed,
+}
+
+/// Lower right corner of the monitor.
+fn corner(card: Area, monitor: Area, gap: i32) -> Area {
+    let right = monitor.left.saturating_add_unsigned(monitor.width) - card.width.cast_signed() - gap;
+    let bottom = monitor.top.saturating_add_unsigned(monitor.height) - card.height.cast_signed() - gap;
+    Area { left: right, top: bottom, ..card }
+}
+
+fn small(label: &'static str, id: &'static str, icon: Icon) -> Button {
+    Button::new(id, label).icon(icon).tone(Tone::Secondary).size(ButtonSize::Small)
+}
+
+/// The card after a picture.
+pub struct PictureCard {
+    studio: Entity<Studio>,
+    document: Document,
+    file: PathBuf,
+    monitor: Monitor,
+    picture: Arc<RenderImage>,
+    title: &'static str,
+    _leave: Option<Task<()>>,
+}
+
+impl EventEmitter<CardEvent> for PictureCard {}
+
+impl PictureCard {
+    pub fn new(
+        studio: Entity<Studio>,
+        document: Document,
+        file: PathBuf,
+        monitor: Monitor,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let (seconds, title, system) = {
+            let studio = studio.read(cx);
+            (studio.settings().card_seconds, studio.words().copied(), studio.system().clone())
+        };
+        keep_out(window, &system);
+        let picture = to_image(&document.render(&*system.letters).fitted(WIDTH, HEIGHT));
+        let leave = (seconds > 0).then(|| {
+            cx.spawn(async move |card, cx| {
+                cx.background_executor().timer(Duration::from_secs(seconds)).await;
+                let _ = card.update(cx, |_: &mut Self, cx| cx.emit(CardEvent::Closed));
+            })
+        });
+        Self { studio, document, file, monitor, picture, title, _leave: leave }
+    }
+}
+
+impl Render for PictureCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let studio = self.studio.read(cx);
+        let words = studio.words();
+        let (own_windows, monitor) = (studio.system().own_windows.clone(), self.monitor);
+        let gap = physical(&monitor, look.density.inset_wide);
+        let shown = self.picture.clone();
+        let picture =
+            div().id("picture").cursor_grab().on_mouse_move(cx.listener(|card, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    let paths = vec![card.file.clone()];
+                    card.studio.update(cx, |studio, cx| studio.drag_out(paths, cx));
+                }
+            }));
+        let card = FloatingCard::new(self.title, words.drag_or_paste())
+            .media(move |corner| {
+                let shown = img(shown).w_full().object_fit(ObjectFit::ScaleDown).rounded_t(corner);
+                picture.child(shown).into_any_element()
+            })
+            .action(small(words.annotate(), "annotate", Icon::Arrow).on_click(act(cx, |card: &mut Self, _, cx| {
+                cx.emit(CardEvent::Annotate(card.document.clone(), card.file.clone()));
+            })))
+            .action(small(words.join(), "merge", Icon::Merge).on_click(act(cx, |card: &mut Self, _, cx| {
+                cx.emit(CardEvent::Merge(card.document.clone()));
+            })))
+            .action(small(words.save(), "save", Icon::Save).on_click(act(cx, |card: &mut Self, _, cx| {
+                // every capture is on disk already, so this only says so
+                card.title = card.studio.read(cx).words().saved_to_pictures();
+                cx.notify();
+            })))
+            .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
+        div().flex().child(div().relative().p(look.density.inset_wide).child(card).child(fitted(
+            own_windows,
+            monitor,
+            move |content| corner(content, monitor.area, gap),
+        )))
+    }
+}
+
+/// Tells what did not work, also when no window is open. It stays until it is closed: the person may be looking elsewhere.
+pub struct NoticeCard {
+    studio: Entity<Studio>,
+    text: String,
+    monitor: Monitor,
+}
+
+impl EventEmitter<CardEvent> for NoticeCard {}
+
+impl NoticeCard {
+    pub fn new(
+        studio: Entity<Studio>,
+        text: String,
+        monitor: Monitor,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        keep_out(window, studio.read(cx).system());
+        Self { studio, text, monitor }
+    }
+}
+
+impl Render for NoticeCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let studio = self.studio.read(cx);
+        let words = studio.words();
+        let (own_windows, monitor) = (studio.system().own_windows.clone(), self.monitor);
+        let gap = physical(&monitor, look.density.inset_wide);
+        let card = FloatingCard::new(words.failed(), self.text.clone())
+            .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
+        div().flex().child(div().relative().p(look.density.inset_wide).child(card).child(fitted(
+            own_windows,
+            monitor,
+            move |content| corner(content, monitor.area, gap),
+        )))
+    }
+}
+
+/// The card of the last moments: how long they are kept, and saving them.
+pub struct ReplayCard {
+    studio: Entity<Studio>,
+    monitor: Monitor,
+    /// What was saved last.
+    saved: Option<(PathBuf, Option<Arc<RenderImage>>)>,
+}
+
+impl EventEmitter<CardEvent> for ReplayCard {}
+
+impl ReplayCard {
+    pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &Window, cx: &mut Context<'_, Self>) -> Self {
+        cx.subscribe(&studio, |card: &mut Self, _, event: &StudioEvent, cx| {
+            if let StudioEvent::ReplaySaved(path) = event {
+                card.show(path.clone(), cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        keep_out(window, studio.read(cx).system());
+        Self { studio, monitor, saved: None }
+    }
+
+    pub fn show(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        self.saved = Some((path.clone(), None));
+        let card = cx.weak_entity();
+        self.studio.update(cx, |studio, cx| {
+            studio.read_film(path.clone(), 1, HEIGHT, cx, move |_, _, pictures, cx| {
+                let picture = pictures.first().map(to_image);
+                let _ = card.update(cx, |card, cx| {
+                    card.saved = Some((path, picture));
+                    cx.notify();
+                });
+            });
+        });
+    }
+}
+
+impl Render for ReplayCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let studio = self.studio.read(cx);
+        let (words, on, seconds) = (studio.words(), studio.settings().replay, studio.settings().replay_seconds);
+        let (own_windows, monitor) = (studio.system().own_windows.clone(), self.monitor);
+        let (ready, hotkey) = (studio.keeps_replay(), hotkey_text(studio.settings().hotkeys.get(Deed::Replay)));
+        let gap = physical(&monitor, look.density.inset_wide);
+        let saved = self.saved.as_ref().map(|(_, picture)| {
+            let card = FloatingCard::new(words.saved_moments(seconds), words.paste_it())
+                .action(small(words.watch_and_trim(), "watch", Icon::Play).on_click(act(
+                    cx,
+                    |card: &mut Self, _, cx| {
+                        if let Some((path, _)) = &card.saved {
+                            cx.emit(CardEvent::Watch(path.clone()));
+                        }
+                    },
+                )))
+                .action(small(words.folder(), "folder", Icon::Folder).on_click(act(cx, |card: &mut Self, _, cx| {
+                    card.studio.update(cx, |studio, cx| {
+                        let folder = studio.video_folder().to_owned();
+                        studio.show(&folder, cx);
+                    });
+                })))
+                .on_close(
+                    words.close_card(),
+                    act(cx, |card: &mut Self, _, cx| {
+                        card.saved = None;
+                        cx.notify();
+                    }),
+                );
+            match picture {
+                Some(picture) => {
+                    let picture = picture.clone();
+                    card.media(move |corner| {
+                        img(picture).w_full().object_fit(ObjectFit::ScaleDown).rounded_t(corner).into_any_element()
+                    })
+                }
+                None => card,
+            }
+        });
+        let status = if on { words.keeping_moments(seconds) } else { words.keeping_is_off().to_owned() };
+        let chosen = LENGTHS.iter().position(|length| *length == seconds).unwrap_or(1);
+        let keep = FloatingCard::new(status, words.replay_hint(&hotkey))
+            .child(
+                Segmented::new(
+                    "length",
+                    LENGTHS.map(|length| words.seconds(length)),
+                    chosen,
+                    change(cx, |card: &mut Self, chosen: &usize, _, cx| {
+                        card.studio.update(cx, |studio, cx| {
+                            studio.change_settings(|settings| settings.replay_seconds = LENGTHS[*chosen], cx);
+                        });
+                    }),
+                )
+                .fill(),
+            )
+            .action(
+                Button::new("save", words.save_moments(seconds))
+                    .icon(Icon::Save)
+                    .size(ButtonSize::Small)
+                    .disabled(!ready)
+                    .on_click(act(cx, |card: &mut Self, _, cx| {
+                        card.studio.update(cx, Studio::save_replay);
+                    })),
+            )
+            .action(
+                Button::new("switch", if on { words.turn_off() } else { words.turn_on() })
+                    .tone(Tone::Secondary)
+                    .size(ButtonSize::Small)
+                    .on_click(act(cx, |card: &mut Self, _, cx| {
+                        card.studio.update(cx, |studio, cx| {
+                            studio.change_settings(|settings| settings.replay = !settings.replay, cx);
+                        });
+                    })),
+            )
+            .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
+        div().flex().child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(look.density.stack_gap)
+                .p(look.density.inset_wide)
+                .children(saved)
+                .child(keep)
+                .child(fitted(own_windows, monitor, move |content| corner(content, monitor.area, gap))),
+        )
+    }
+}

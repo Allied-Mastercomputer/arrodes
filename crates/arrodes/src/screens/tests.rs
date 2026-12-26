@@ -1,0 +1,206 @@
+//! Draws every screen without a monitor and leaves the pictures in `target/pictures`, to be held against the boards.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use allied_gpui::Look;
+use am_tokens::window::{theme, COMFORTABLE};
+use am_tokens::Shade;
+use arrodes_core::area::Area;
+use arrodes_core::bitmap::Bitmap;
+use arrodes_core::markup::{Document, Ink, Mark, Shape, Weight};
+use arrodes_core::port::{Monitor, PortResult, Screen, Shot};
+use arrodes_core::settings::{Language, Source};
+use arrodes_core::steps::Action;
+use gpui_kit::{size, App, AppContext, Entity, HeadlessAppContext, Pixels, Render, Size, Window};
+
+use super::place::View;
+use super::{bar, card, done, edit, home, library, merge, pick, preferences, steps, thumbs};
+use crate::studio::tests::{places, system, Asked, PretendShell};
+use crate::studio::{Picking, Purpose, Studio};
+
+const DESKTOP: Area = Area { left: 0, top: 0, width: 1280, height: 800 };
+const REGION: Area = Area { left: 240, top: 160, width: 800, height: 420 };
+const MONITOR: Monitor = Monitor { id: 1, area: DESKTOP, scale: 1.0, primary: true };
+
+/// Something that looks like a page, so that shades and frames can be told from it.
+fn page() -> Bitmap {
+    let mut page = Bitmap::filled(DESKTOP.width, DESKTOP.height, [0xec, 0xf0, 0xee, 0xff]);
+    page.put(&Bitmap::filled(DESKTOP.width, 72, [0x2c, 0x3b, 0x17, 0xff]), 0, 0);
+    page.put(&Bitmap::filled(360, 260, [0xff, 0xff, 0xff, 0xff]), 280, 220);
+    page.put(&Bitmap::filled(240, 48, [0x2c, 0x3b, 0x17, 0xff]), 740, 420);
+    page
+}
+
+/// One large monitor with a page on it.
+struct Desktop;
+
+impl Screen for Desktop {
+    fn monitors(&self) -> Vec<Monitor> {
+        vec![MONITOR]
+    }
+
+    fn windows(&self) -> Vec<Area> {
+        vec![REGION]
+    }
+
+    fn capture(&self, area: Area) -> PortResult<Shot> {
+        Ok(Shot { area, picture: page(), pointer: None })
+    }
+
+    fn pointer(&self) -> (i32, i32) {
+        (420, 300)
+    }
+
+    fn front_title(&self) -> Option<String> {
+        None
+    }
+}
+
+struct Album {
+    cx: HeadlessAppContext,
+    studio: Entity<Studio>,
+    name: &'static str,
+}
+
+impl Album {
+    fn new(shade: Shade, name: &'static str) -> Self {
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_kit::platform::current_platform(true).text_system(),
+            Arc::new(crate::brand::Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(allied_gpui::init).unwrap();
+        let theme = theme("github").unwrap();
+        cx.update(|cx| Look::set(Look::new(theme, shade, &COMFORTABLE), cx));
+        let (mut system, places) = (system(&Arc::new(Asked::default())), places(name));
+        system.screen = Arc::new(Desktop);
+        std::fs::create_dir_all(&places.pictures).unwrap();
+        for file in ["2026-12-26 14.02.11.png", "2026-12-26 11.15.40.png", "2026-12-25 16.20.03.png"] {
+            std::fs::write(places.pictures.join(file), []).unwrap();
+        }
+        let studio = cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx));
+        cx.run_until_parked();
+        Self { cx, studio, name }
+    }
+
+    /// Draws a screen and keeps the picture. A screen of one flat colour has drawn nothing.
+    fn take<V: Render + 'static>(
+        &mut self,
+        screen: &str,
+        size: Size<Pixels>,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    ) {
+        let window = self.cx.open_window(size, build).unwrap();
+        self.cx.run_until_parked();
+        let picture = self.cx.capture_screenshot(window.into()).unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pictures").join(self.name);
+        std::fs::create_dir_all(&folder).unwrap();
+        picture.save(folder.join(format!("{screen}.png"))).unwrap();
+        let first = picture.get_pixel(0, 0);
+        assert!(picture.pixels().any(|pixel| pixel != first), "{screen} is empty");
+    }
+}
+
+fn document() -> Document {
+    let shot = Shot { area: DESKTOP, picture: page(), pointer: None };
+    let mut document = Document::new(Arc::new(shot), REGION, true).unwrap();
+    let mark = |shape, from, to| Mark { shape, from, to, ink: Ink::Red, weight: Weight::Medium };
+    document.add(mark(Shape::Frame, (730.0, 410.0), (990.0, 480.0)));
+    document.add(mark(Shape::Arrow, (560.0, 520.0), (720.0, 450.0)));
+    document.add(mark(Shape::Text("Out of its card".into()), (420.0, 500.0), (420.0, 500.0)));
+    document.add(mark(Shape::Blur, (300.0, 240.0), (460.0, 300.0)));
+    document
+}
+
+fn draw_all(album: &mut Album) {
+    let look = album.cx.update(|cx| Look::of(cx));
+    let part = &look.part;
+    let dialog = size(part.window_dialog_width, part.window_dialog_height);
+    let page_size = size(part.window_page_width, part.window_page_height);
+    let desktop = View::of_monitor(&MONITOR, (0, 0)).bounds(DESKTOP).size;
+    let studio = album.studio.clone();
+    let system = album.cx.update(|cx| studio.read(cx).system().clone());
+    let small = album.cx.new(|_| thumbs::Thumbs::new(system));
+
+    let (s, t) = (studio.clone(), small.clone());
+    album.take("01-home", dialog, |window, cx| cx.new(|cx| home::HomeScreen::new(s, t, window, cx)));
+    for (name, source, at) in [("02-pick", Source::Region, (420, 300)), ("12-monitors", Source::Monitor, (420, 300))] {
+        let other = Monitor { id: 2, area: Area { left: 1280, ..DESKTOP }, primary: false, ..MONITOR };
+        let picking = Picking {
+            purpose: Purpose::Picture,
+            source,
+            shot: Arc::new(Shot { area: DESKTOP, picture: page(), pointer: None }),
+            monitors: vec![MONITOR, other],
+            windows: vec![REGION],
+        };
+        let s = studio.clone();
+        album.take(name, desktop, |window, cx| {
+            let state = cx.new(|_| pick::PickState::new(s, picking, at));
+            cx.new(|cx| pick::PickScreen::new(state, MONITOR, window, cx))
+        });
+    }
+    let s = studio.clone();
+    album.take("03-edit", desktop, |window, cx| {
+        cx.new(|cx| edit::EditScreen::new(s, document(), None, &MONITOR, window, cx))
+    });
+    let s = studio.clone();
+    album.take("04-card", page_size, |window, cx| {
+        cx.new(|cx| card::PictureCard::new(s, document(), "a.png".into(), MONITOR, window, cx))
+    });
+    let s = studio.clone();
+    album.take("06-done", page_size, |_, cx| {
+        cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), cx))
+    });
+    let s = studio.clone();
+    album.take("07-merge", page_size, |_, cx| {
+        let screen = cx.new(|_| merge::MergeScreen::new(s));
+        screen.update(cx, |screen, cx| {
+            screen.add(page(), cx);
+            screen.add(page(), cx);
+        });
+        screen
+    });
+    album.cx.update(|cx| {
+        studio.update(cx, |studio, cx| {
+            studio.edit_steps(
+                |steps| {
+                    let click = Action::Click { at: (860, 440), target: Some("Order".into()) };
+                    steps.add(click, page(), DESKTOP, Language::English);
+                    steps.add(Action::Shortcut("Ctrl + S".into()), page(), DESKTOP, Language::English);
+                },
+                cx,
+            );
+        });
+    });
+    let s = studio.clone();
+    album.take("08-steps", page_size, |window, cx| cx.new(|cx| steps::StepsScreen::new(s, window, cx)));
+    let s = studio.clone();
+    album.take("09-replay", page_size, |window, cx| cx.new(|cx| card::ReplayCard::new(s, MONITOR, window, cx)));
+    let (s, t) = (studio.clone(), small);
+    album.take("10-library", page_size, |window, cx| cx.new(|cx| library::LibraryScreen::new(s, t, window, cx)));
+    let s = studio.clone();
+    album.take("11-settings", page_size, |window, cx| cx.new(|cx| preferences::PreferencesScreen::new(s, window, cx)));
+    // a region is chosen, and nothing records yet
+    album.cx.update(|cx| {
+        studio.update(cx, |studio, cx| {
+            studio.begin(Purpose::Video, cx);
+            studio.picked(REGION, cx);
+        });
+    });
+    album.cx.run_until_parked();
+    let s = studio.clone();
+    album.take("05-bar", page_size, |window, cx| cx.new(|cx| bar::RecordBar::new(s, MONITOR, window, cx)));
+    let s = studio.clone();
+    album.take("05-frame", desktop, |window, cx| cx.new(|cx| bar::RecordFrame::new(s, MONITOR, window, cx)));
+}
+
+#[test]
+fn every_screen_draws_in_dark() {
+    draw_all(&mut Album::new(Shade::Dark, "dark"));
+}
+
+#[test]
+fn every_screen_draws_in_light() {
+    draw_all(&mut Album::new(Shade::Light, "light"));
+}

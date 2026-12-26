@@ -1,0 +1,22 @@
+//! The screens. Each is a view that puts components together, shows what the studio holds and calls it. [`desk`] opens and
+//! closes their windows.
+
+mod bar;
+mod card;
+mod desk;
+mod done;
+mod edit;
+mod home;
+mod library;
+mod marks;
+mod merge;
+mod pick;
+mod place;
+mod preferences;
+mod steps;
+mod support;
+#[cfg(test)]
+mod tests;
+mod thumbs;
+
+pub use desk::Desk;

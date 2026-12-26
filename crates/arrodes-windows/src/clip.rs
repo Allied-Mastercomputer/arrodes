@@ -1,7 +1,7 @@
 //! The clipboard: what was just made can be pasted at once.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::PathBuf;
 
 use arboard::{Clipboard as Board, ImageData};
 use arrodes_core::bitmap::Bitmap;
@@ -20,9 +20,9 @@ impl Clipboard for SystemClipboard {
         with(|board| board.set_image(ImageData { width, height, bytes: Cow::Owned(picture.rgba()) }))
     }
 
-    /// As copying the file in the file explorer does: a chat takes it as an upload.
-    fn put_file(&self, path: &Path) -> PortResult<()> {
-        with(|board| board.set().file_list(&[path]))
+    /// As copying the files in the file explorer does: a chat takes them as an upload.
+    fn put_files(&self, paths: &[PathBuf]) -> PortResult<()> {
+        with(|board| board.set().file_list(paths))
     }
 
     fn put_text(&self, text: &str) -> PortResult<()> {

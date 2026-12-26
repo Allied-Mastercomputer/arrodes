@@ -1,0 +1,7 @@
+id: no-own-components
+valid:
+  - |
+    impl Render for Library { fn render(&mut self) {} }
+invalid:
+  - |
+    impl RenderOnce for Button { fn render(self) {} }

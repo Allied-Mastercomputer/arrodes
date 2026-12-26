@@ -1,15 +1,17 @@
 id: no-raw-style-values
 valid:
   - |
-    fn f() { div().h(px(tokens.control_height)).bg(tokens.surface_raised) }
+    fn f() { div().h(look.density.control_height).bg(look.color.surface_ground) }
   - |
-    fn f() { cx.background_executor().timer(tokens.motion_fade) }
+    fn f() { cx.background_executor().timer(POLL) }
 invalid:
   - |
     fn f() { div().h(px(36.)) }
   - |
+    fn f() { div().h(px(HEIGHT)) }
+  - |
     fn f() { div().bg(rgb(0x22272e)) }
   - |
-    fn f() { hsla(0.5, 0.2, 0.1, 1.0) }
+    fn f() { div().bg(black()) }
   - |
     fn f() { timer(Duration::from_millis(200)) }
