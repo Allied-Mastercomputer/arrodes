@@ -102,6 +102,87 @@ pub struct ExportPlan {
     pub quality: Quality,
 }
 
+/// What the person has chosen for a finished video, and what follows from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+    pub length: Duration,
+    cut: Cut,
+    pub format: Format,
+    /// Whether the quality follows the limit. Choosing a height or a rate by hand ends that.
+    pub fit: bool,
+    pub limit: u64,
+    max_height: u32,
+    fps: u32,
+}
+
+impl Choice {
+    #[must_use]
+    pub fn new(length: Duration, limit: u64, fit: bool, fps: u32) -> Self {
+        let cut = Cut { from: Duration::ZERO, to: length };
+        Self { length, cut, format: Format::default(), fit, limit, max_height: 1080, fps }
+    }
+
+    #[must_use]
+    pub fn cut(&self) -> Cut {
+        self.cut
+    }
+
+    /// Moves the start; it stays before the end.
+    pub fn cut_from(&mut self, from: Duration) {
+        let least = Duration::from_millis(100).min(self.length);
+        self.cut.from = from.min(self.cut.to.saturating_sub(least));
+    }
+
+    /// Moves the end; it stays after the start.
+    pub fn cut_to(&mut self, to: Duration) {
+        self.cut = Cut { to, ..self.cut }.inside(self.length);
+    }
+
+    /// The quality now; `None` when the video is too long to fit and stay readable.
+    #[must_use]
+    pub fn quality(&self) -> Option<Quality> {
+        if self.fit && self.format == Format::Mp4 {
+            return Quality::fitting(self.cut.length(), self.limit, true);
+        }
+        Some(Quality::by_hand(self.max_height, self.fps, self.format == Format::Mp4))
+    }
+
+    pub fn set_height(&mut self, max_height: u32) {
+        self.take_over();
+        self.max_height = max_height;
+    }
+
+    pub fn set_fps(&mut self, fps: u32) {
+        self.take_over();
+        self.fps = fps;
+    }
+
+    /// Goes on by hand from what the limit had chosen.
+    fn take_over(&mut self) {
+        if let Some(quality) = self.quality().filter(|_| self.fit) {
+            (self.max_height, self.fps) = (quality.max_height, quality.fps);
+        }
+        self.fit = false;
+    }
+
+    /// About how large the file gets. A GIF cannot be told beforehand.
+    #[must_use]
+    pub fn size(&self) -> Option<u64> {
+        (self.format == Format::Mp4).then_some(())?;
+        self.quality().map(|quality| quality.size(self.cut.length()))
+    }
+
+    #[must_use]
+    pub fn is_over_limit(&self) -> bool {
+        self.size().is_some_and(|size| size > self.limit)
+    }
+
+    #[must_use]
+    pub fn plan(&self) -> Option<ExportPlan> {
+        self.quality().map(|quality| ExportPlan { cut: self.cut, format: self.format, quality })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +209,33 @@ mod tests {
         assert_eq!(picture(180), Some((720, 15)));
         assert_eq!(picture(400), Some((720, 10)));
         assert_eq!(picture(3600), None);
+    }
+
+    #[test]
+    fn trimming_a_fitted_video_makes_it_sharper() {
+        let mut choice = Choice::new(Duration::from_secs(180), LIMIT, true, 30);
+        assert_eq!(choice.quality().map(|q| q.max_height), Some(720));
+        choice.cut_to(Duration::from_secs(60));
+        assert_eq!(choice.quality().map(|q| q.max_height), Some(1080));
+        assert!(!choice.is_over_limit());
+    }
+
+    #[test]
+    fn choosing_by_hand_goes_on_from_the_fitted_quality() {
+        let mut choice = Choice::new(Duration::from_secs(180), LIMIT, true, 30);
+        choice.set_fps(30);
+        let quality = choice.quality().unwrap();
+        assert_eq!((choice.fit, quality.max_height, quality.fps), (false, 720, 30));
+        assert!(choice.is_over_limit());
+    }
+
+    #[test]
+    fn the_ends_of_a_cut_never_cross() {
+        let mut choice = Choice::new(Duration::from_secs(10), LIMIT, true, 30);
+        choice.cut_to(Duration::from_secs(4));
+        choice.cut_from(Duration::from_secs(9));
+        assert!(choice.cut().from < choice.cut().to);
+        assert_eq!(choice.cut().to, Duration::from_secs(4));
     }
 
     #[test]

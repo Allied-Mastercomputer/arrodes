@@ -1,0 +1,242 @@
+//! Marking up a document with a tool in the hand. The screen passes on what the pointer does and draws what is here.
+
+use crate::area::Area;
+use crate::gesture::Grip;
+use crate::markup::{Document, Ink, Mark, Place, Shape, Weight};
+
+/// A mark shorter than this was a slip of the hand.
+const SHORTEST: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tool {
+    /// Moves the frame and pulls its edges.
+    Select,
+    Line,
+    Frame,
+    #[default]
+    Arrow,
+    Text,
+    Blur,
+}
+
+impl Tool {
+    pub const ALL: [Self; 6] = [Self::Select, Self::Line, Self::Frame, Self::Arrow, Self::Text, Self::Blur];
+
+    /// The key that takes the tool into the hand.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Select => "v",
+            Self::Line => "l",
+            Self::Frame => "r",
+            Self::Arrow => "a",
+            Self::Text => "t",
+            Self::Blur => "b",
+        }
+    }
+
+    const fn shape(self) -> Option<Shape> {
+        match self {
+            Self::Line => Some(Shape::Line),
+            Self::Frame => Some(Shape::Frame),
+            Self::Arrow => Some(Shape::Arrow),
+            Self::Blur => Some(Shape::Blur),
+            Self::Select | Self::Text => None,
+        }
+    }
+}
+
+/// What the hand is doing between press and release.
+#[derive(Debug, Clone, PartialEq)]
+enum Hold {
+    Drawing(Mark),
+    Framing { grip: Grip, from: (i32, i32), before: Area, now: Area },
+}
+
+/// A text that is being typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Typing {
+    pub at: Place,
+    pub text: String,
+}
+
+/// A document and the tool that works on it.
+#[derive(Debug, Clone)]
+pub struct Editor {
+    document: Document,
+    pub tool: Tool,
+    pub ink: Ink,
+    pub weight: Weight,
+    hold: Option<Hold>,
+    typing: Option<Typing>,
+}
+
+impl Editor {
+    #[must_use]
+    pub fn new(document: Document, ink: Ink, weight: Weight) -> Self {
+        Self { document, tool: Tool::default(), ink, weight, hold: None, typing: None }
+    }
+
+    #[must_use]
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// The mark that is being drawn.
+    #[must_use]
+    pub fn draft(&self) -> Option<&Mark> {
+        match &self.hold {
+            Some(Hold::Drawing(mark)) => Some(mark),
+            _ => None,
+        }
+    }
+
+    /// The frame as it is now, also while it is being pulled.
+    #[must_use]
+    pub fn frame(&self) -> Area {
+        match &self.hold {
+            Some(Hold::Framing { now, .. }) => *now,
+            _ => self.document.frame(),
+        }
+    }
+
+    #[must_use]
+    pub fn typing(&self) -> Option<&Typing> {
+        self.typing.as_ref()
+    }
+
+    /// The edges can be pulled with every tool; `reach` is how near the pointer has to be.
+    pub fn press(&mut self, at: Place, reach: i32) {
+        self.finish_typing();
+        let whole = round(at);
+        let frame = self.document.frame();
+        let grip = Grip::at(frame, whole, reach).filter(|grip| self.tool == Tool::Select || *grip != Grip::Inside);
+        if let Some(grip) = grip {
+            self.hold = Some(Hold::Framing { grip, from: whole, before: frame, now: frame });
+        } else if self.tool == Tool::Text {
+            self.typing = Some(Typing { at, text: String::new() });
+        } else if let Some(shape) = self.tool.shape() {
+            self.hold = Some(Hold::Drawing(Mark { shape, from: at, to: at, ink: self.ink, weight: self.weight }));
+        }
+    }
+
+    pub fn move_to(&mut self, at: Place) {
+        let bounds = self.document.shot().picture.bounds();
+        match &mut self.hold {
+            Some(Hold::Drawing(mark)) => mark.to = at,
+            Some(Hold::Framing { grip, from, before, now }) => *now = grip.drag(*before, *from, round(at), bounds),
+            None => {}
+        }
+    }
+
+    /// Whether the document has changed.
+    pub fn release(&mut self, at: Place) -> bool {
+        self.move_to(at);
+        match self.hold.take() {
+            Some(Hold::Drawing(mark)) => {
+                let long = (mark.to.0 - mark.from.0).hypot(mark.to.1 - mark.from.1) >= SHORTEST;
+                if long {
+                    self.document.add(mark);
+                }
+                long
+            }
+            Some(Hold::Framing { before, now, .. }) => {
+                self.document.reframe(now);
+                now != before
+            }
+            None => false,
+        }
+    }
+
+    /// Lets go of what is half done.
+    pub fn cancel(&mut self) {
+        self.hold = None;
+        self.typing = None;
+    }
+
+    pub fn type_text(&mut self, text: String) {
+        if let Some(typing) = self.typing.as_mut() {
+            typing.text = text;
+        }
+    }
+
+    /// Puts the typed text on the picture. Whether there was any.
+    pub fn finish_typing(&mut self) -> bool {
+        let Some(typing) = self.typing.take().filter(|typing| !typing.text.trim().is_empty()) else { return false };
+        let shape = Shape::Text(typing.text);
+        self.document.add(Mark { shape, from: typing.at, to: typing.at, ink: self.ink, weight: self.weight });
+        true
+    }
+
+    pub fn undo(&mut self) {
+        self.cancel();
+        self.document.undo();
+    }
+
+    pub fn redo(&mut self) {
+        self.cancel();
+        self.document.redo();
+    }
+
+    pub fn toggle_pointer(&mut self) {
+        self.document.toggle_pointer();
+    }
+}
+
+fn round(at: Place) -> (i32, i32) {
+    #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
+    let whole = (at.0.round() as i32, at.1.round() as i32);
+    whole
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bitmap::Bitmap;
+
+    fn editor(tool: Tool) -> Editor {
+        let document = Document::of_picture(Bitmap::filled(100, 80, [255; 4]));
+        Editor { tool, ..Editor::new(document, Ink::Blue, Weight::Small) }
+    }
+
+    fn drag(editor: &mut Editor, from: Place, to: Place) -> bool {
+        editor.press(from, 4);
+        editor.move_to(to);
+        editor.release(to)
+    }
+
+    #[test]
+    fn a_drag_with_a_tool_leaves_a_mark_in_the_chosen_ink() {
+        let mut editor = editor(Tool::Frame);
+        assert!(drag(&mut editor, (20.0, 20.0), (60.0, 50.0)));
+        let mark = &editor.document().marks()[0];
+        assert_eq!((mark.shape.clone(), mark.ink, mark.weight), (Shape::Frame, Ink::Blue, Weight::Small));
+    }
+
+    #[test]
+    fn a_slip_leaves_nothing() {
+        let mut editor = editor(Tool::Arrow);
+        assert!(!drag(&mut editor, (20.0, 20.0), (22.0, 21.0)));
+        assert!(!editor.document().can_undo());
+    }
+
+    #[test]
+    fn an_edge_is_pulled_with_any_tool_and_can_be_undone() {
+        let mut editor = editor(Tool::Arrow);
+        assert!(drag(&mut editor, (100.0, 40.0), (70.0, 40.0)));
+        assert_eq!(editor.frame(), Area { left: 0, top: 0, width: 70, height: 80 });
+        editor.undo();
+        assert_eq!(editor.frame().width, 100);
+    }
+
+    #[test]
+    fn a_text_is_kept_when_the_hand_goes_on_elsewhere() {
+        let mut editor = editor(Tool::Text);
+        editor.press((30.0, 30.0), 4);
+        editor.type_text("Nút lệch".into());
+        editor.press((50.0, 50.0), 4);
+        assert_eq!(editor.document().marks()[0].shape, Shape::Text("Nút lệch".into()));
+        assert_eq!(editor.typing().map(|t| t.at), Some((50.0, 50.0)));
+        assert!(!editor.finish_typing());
+    }
+}
