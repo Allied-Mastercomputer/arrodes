@@ -1,0 +1,23 @@
+# Arrodes
+
+Screenshots and screen recording in one small desktop app, made for a QA team's daily work. Windows comes first, Linux
+follows. Written in Rust with GPUI.
+
+The repo is a skeleton: the app opens an empty window. What it will do is in [docs/scope.md](docs/scope.md).
+
+## Build
+
+- **Windows**: install Rust and the Visual Studio C++ build tools with the Windows SDK, then `cargo run --release`.
+  The SDK's `fxc.exe` compiles the interface's shaders, so a Windows program that runs is built on Windows.
+- **Linux**: `nix develop`, then `cargo run`. `cargo check --target x86_64-pc-windows-msvc` type-checks the Windows
+  build from here.
+
+`nix flake check` is the gate. Each push to `main` that changes the code builds the Windows program on GitHub Actions;
+testers take `arrodes-windows` from the run's artifacts.
+
+## Layout
+
+- `crates/arrodes-core`: what needs no operating system (capabilities, video size plans);
+- `crates/arrodes`: the desktop app.
+
+Code that calls one system's API goes into a backend crate of its own, never into the two above.

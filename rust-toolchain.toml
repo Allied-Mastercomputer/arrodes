@@ -1,0 +1,6 @@
+# Read by flake.nix through rust-overlay (flake.lock pins what "stable" is) and by rustup on Windows.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy", "rust-analyzer", "rust-src"]
+targets = ["x86_64-pc-windows-msvc"]
+profile = "minimal"

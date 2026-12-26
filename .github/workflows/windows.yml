@@ -1,0 +1,38 @@
+# Builds the Windows program. Each run keeps two artifacts: the program for testers, and the compiled shaders, which a
+# build from Linux needs (GPUI_SHADERS_DIR).
+name: windows
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --release -p arrodes-core
+      - run: cargo build --locked --release -p arrodes
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arrodes-windows
+          path: target/release/arrodes.exe
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gpui-shaders
+          path: target/release/build/gpui_renderer_d3d11-*/out/*.cso
+          if-no-files-found: error
+          retention-days: 90
