@@ -3,8 +3,9 @@
 Screenshots and screen recording in one small desktop app, made for a QA team's daily work. Windows comes first, Linux
 follows. Written in Rust with GPUI.
 
-The core, the Windows backend and the studio, which decides what each action does, are written. The screens are next, so
-the app shows no window yet.
+It takes pictures of a region, a window or a screen and marks them up, records video with sound, keys, clicks and the webcam,
+keeps the last moments on demand, writes steps to reproduce a bug, trims videos and makes them fit an upload limit. It runs on
+Windows; on Linux the tests run, but there is no program to use yet.
 
 ## Build
 

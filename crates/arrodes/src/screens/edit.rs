@@ -121,7 +121,9 @@ impl EditScreen {
     fn follow_window(&mut self, window: &Window, cx: &App) {
         if self.windowed {
             let (title, room) = (Look::of(cx).part.shell_header, window.viewport_size());
-            let room = Bounds { origin: Point::default(), size: size(room.width, room.height - title) };
+            // the tools keep the lower edge for themselves
+            let below = Self::tools_height(cx) + Look::of(cx).density.section_gap;
+            let room = Bounds { origin: Point::default(), size: size(room.width, room.height - title - below) };
             let view = View::centered(self.editor.document().shot().picture.bounds(), room, window.scale_factor());
             self.view = view.lowered(title);
         }
@@ -364,11 +366,16 @@ impl EditScreen {
         cx.notify();
     }
 
+    fn tools_height(cx: &App) -> Pixels {
+        let look = Look::of(cx);
+        look.part.shell_header + look.density.stack_gap + look.density.control_sm + look.density.inset * 2.0
+    }
+
     /// Below the frame, else above it, else inside its lower edge.
     fn tools_top(frame: Bounds<Pixels>, room: Pixels, cx: &App) -> Pixels {
         let look = Look::of(cx);
         let d = &look.density;
-        let height = look.part.shell_header + d.stack_gap + d.control_sm + d.inset * 2.0;
+        let height = Self::tools_height(cx);
         let below = frame.origin.y + frame.size.height + d.section_gap;
         if below + height <= room {
             below
@@ -407,7 +414,12 @@ impl Render for EditScreen {
             let field = Field::new(&writing.state, words.text());
             div().absolute().occlude().left(at.x).top(at.y).w(look.part.field_width).child(field)
         });
-        let tools_top = Self::tools_top(frame, window.viewport_size().height, cx);
+        let room = window.viewport_size().height;
+        let tools_top = if self.windowed {
+            room - Self::tools_height(cx) - look.density.section_gap
+        } else {
+            Self::tools_top(frame, room, cx)
+        };
         let cursor = match (self.near, self.editor.tool) {
             (Some(grip), _) => grip_cursor(grip),
             (None, Tool::Select) => CursorStyle::Arrow,

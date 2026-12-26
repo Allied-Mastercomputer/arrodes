@@ -145,7 +145,7 @@ static HEARD: Once = Once::new();
 fn name_of(key: &KBDLLHOOKSTRUCT) -> String {
     if key.vkCode == u32::from(VK_PACKET.0) {
         // programs for writing Vietnamese and other languages send letters instead of keys
-        return u16::try_from(key.scanCode).ok().map(|letter| String::from_utf16_lossy(&[letter])).unwrap_or_default();
+        return u16::try_from(key.scanCode).ok().map_or_else(String::new, |letter| String::from_utf16_lossy(&[letter]));
     }
     let extended = u32::from(key.flags.contains(LLKHF_EXTENDED));
     let place = (key.scanCode << 16) | (extended << 24);
