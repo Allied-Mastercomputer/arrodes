@@ -59,6 +59,8 @@ pub struct Machine {
     pub problems: Mutex<Vec<String>>,
     places: Mutex<HashMap<isize, Area>>,
     placed_last: Mutex<Option<Area>>,
+    /// The window that was put over every other one last; whoever presses a window clears it.
+    pub on_top: Mutex<Option<isize>>,
 }
 
 fn is(flag: &AtomicBool) -> bool {
@@ -368,6 +370,10 @@ impl OwnWindows for Parts {
     }
 
     fn stand_still(&self, _: isize) {}
+
+    fn put_on_top(&self, window: isize) {
+        *self.0.on_top.lock().unwrap() = Some(window);
+    }
 }
 
 /// Hotkeys and the tray, pressed by the test.

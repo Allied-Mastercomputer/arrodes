@@ -9,9 +9,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, PostMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE,
-    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_SYSCOMMAND, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_SYSCOMMAND,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 /// A place left of and above the window: -1, -1 as the two halves of the number.
@@ -86,6 +86,12 @@ impl OwnWindows for AppWindows {
             let still = (&raw const still).cast();
             DwmSetWindowAttribute(HWND(window as *mut _), DWMWA_TRANSITIONS_FORCEDISABLED, still, size)
         };
+    }
+
+    fn put_on_top(&self, window: isize) {
+        let how = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOSENDCHANGING;
+        // SAFETY: a wrong handle only makes the call fail.
+        let _ = unsafe { SetWindowPos(HWND(window as *mut _), Some(HWND_TOPMOST), 0, 0, 0, 0, how) };
     }
 
     fn let_clicks_through(&self, window: isize, through: bool) {

@@ -186,6 +186,8 @@ impl OwnWindows for Pretend {
     fn start_move(&self, _: isize) {}
 
     fn stand_still(&self, _: isize) {}
+
+    fn put_on_top(&self, _: isize) {}
 }
 
 #[derive(Clone, Default)]

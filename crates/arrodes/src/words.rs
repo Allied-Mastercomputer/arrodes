@@ -165,6 +165,8 @@ words! {
     folder: "Thư mục", "Folder";
     keeping_is_off: "Đang tắt", "Turned off";
     turn_off: "Tắt đi", "Turn off";
+    main_screen: "Màn chính", "Main screen";
+    choose_place: "Chọn…", "Choose…";
     turn_on: "Bật lên", "Turn on";
     play: "Phát", "Play";
     does_not_fit: "Quá dài", "Too long";
@@ -301,6 +303,11 @@ impl Words {
 
     pub fn saved_moments(self, n: u64) -> String {
         say!(self, "Đã lưu và chép {n} giây vừa rồi", "The last {n} s are saved and copied")
+    }
+
+    #[must_use]
+    pub fn kept_so_far(self, n: u64) -> String {
+        say!(self, "Đã giữ được {n} giây", "Kept so far: {n} s")
     }
 
     #[must_use]

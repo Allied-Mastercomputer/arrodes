@@ -10,7 +10,7 @@ use allied_gpui::{
 };
 use arrodes_core::area::Area;
 use arrodes_core::gesture::Grip;
-use arrodes_core::port::Monitor;
+use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::session::Session;
 use arrodes_core::settings::Settings;
 use gpui_kit::{
@@ -158,6 +158,17 @@ impl RecordBar {
         keep_out(window, studio.read(cx).system());
         let (floating, focus) = (Floating::new(studio.read(cx).system(), monitor), cx.focus_handle());
         window.focus(&focus, cx);
+        if let Some(number) = number(window) {
+            let own_windows = studio.read(cx).system().own_windows.clone();
+            // a press on the frame lifts it over the bar, and then no button could be reached: there would be no way out
+            cx.spawn(async move |bar, cx| {
+                while bar.upgrade().is_some() {
+                    own_windows.put_on_top(number);
+                    cx.background_executor().timer(POLL).await;
+                }
+            })
+            .detach();
+        }
         Self { studio, monitor, floating, focus }
     }
 
@@ -209,13 +220,14 @@ impl Render for RecordBar {
                     studio.change_settings(|settings| *field(settings) = !*field(settings), cx);
                 });
             });
-            ToolButton::new(id, icon, label, flip).show_label().pressed(on)
+            ToolButton::new(id, icon, label, flip).show_label().switch(on)
         });
         let stop = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::stop_recording));
         let bar = if let Some(recorded) = recorded {
             let (paused, seconds) = (session.is_paused(), recorded.as_secs());
             let pause = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::toggle_pause));
             Toolbar::new()
+                .framed()
                 // the whole bar can be dragged; the grip says so
                 .child(ToolbarGrip::new(|_, _, _| {}))
                 .child(ToolbarStatus {
@@ -241,7 +253,7 @@ impl Render for RecordBar {
                 )
         } else if session == Session::Closing {
             // the file is being completed; the choices for the next recording have no place here
-            Toolbar::new().child(div().debug_selector(|| words.saving_video().into()).child(ToolbarStatus {
+            Toolbar::new().framed().child(div().debug_selector(|| words.saving_video().into()).child(ToolbarStatus {
                 live: false,
                 value: words.saving_video().into(),
                 detail: "".into(),
@@ -255,6 +267,7 @@ impl Render for RecordBar {
                 Button::new("start", words.begin()).tone(Tone::Danger).size(ButtonSize::Large).on_click(start)
             };
             Toolbar::new()
+                .framed()
                 // the whole bar can be dragged; the grip says so
                 .child(ToolbarGrip::new(|_, _, _| {}))
                 .children(switches)

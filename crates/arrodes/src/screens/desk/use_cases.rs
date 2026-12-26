@@ -2079,6 +2079,9 @@ fn choose_what_the_last_moments_are_kept_of(cx: &mut TestAppContext) {
     let name = user.studio.read_with(user.cx, |studio, _| studio.words().monitor_number(other + 1));
     user.presses(Slot::Replay, &name);
     user.got(&[&format!("keep 30 s of {}", size(other))]);
+    // it has only just begun, and says so
+    let title = user.studio.read_with(user.cx, |studio, _| studio.kept());
+    assert_eq!(title, Some(0));
     // giving the choice up changes nothing
     user.presses(Slot::Replay, "Region");
     user.types(PICK, "escape");
@@ -2102,6 +2105,40 @@ fn the_last_moments_of_a_monitor_that_is_gone(cx: &mut TestAppContext) {
     user.presses(Slot::Replay, "Turn on");
     let main = user.studio.read_with(user.cx, |studio, _| studio.system().screen.monitors()[0].area);
     user.got(&[&format!("keep 30 s of {}x{}", main.width, main.height)]);
+}
+
+/// The frame of a recording covers the whole screen. Whatever is pressed on it, the bar stays reachable, and Escape is heard.
+#[gpui_kit::test]
+fn there_is_always_a_way_out_of_the_frame(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-way-out", cx, nothing_wrong);
+    for way in ["Cancel", "Escape"] {
+        user.calls(Call::Deed(Deed::Video));
+        user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+        user.sees(&["Bar", "Frame", "Home"]);
+        // pulling the region lifts the frame over everything
+        user.drags(Slot::Frame, (700.0, 350.0), (800.0, 350.0));
+        *user.machine.on_top.lock().unwrap() = None;
+        user.waits(1);
+        let bar = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Bar]);
+        let number = isize::try_from(bar.window_id().as_u64() & 0xffff_ffff).unwrap();
+        assert_eq!(*user.machine.on_top.lock().unwrap(), Some(number), "the bar comes over it again");
+        if way == "Cancel" {
+            user.presses(Slot::Bar, "Cancel");
+        } else {
+            user.calls(Call::Escape);
+        }
+        user.sees(&["Home"]);
+    }
+    // while a choice is asked for as well
+    user.calls(Call::Deed(Deed::Picture));
+    user.calls(Call::Escape);
+    user.sees(&["Home"]);
+    // a running recording is not ended by a key other programs use
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.calls(Call::Escape);
+    assert!(user.can_press(Slot::Bar, "Stop"));
 }
 
 // ---- nothing in the app is without a use case ----

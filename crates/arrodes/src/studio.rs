@@ -203,6 +203,11 @@ pub struct Studio {
     unsaved: bool,
     /// The seconds of the countdown and of the recording the screens know of.
     told: (Option<u64>, Option<u64>),
+    /// Since when the last moments are being kept without a break, and the seconds the card was told of.
+    kept_since: Option<Instant>,
+    told_kept: Option<u64>,
+    /// Whether Escape reaches the app from every window now.
+    hears_escape: bool,
     /// What went wrong before anybody could be told.
     early: Vec<String>,
     waiting: Option<Waiting>,
@@ -252,6 +257,9 @@ impl Studio {
             dragging: false,
             unsaved: false,
             told: (None, None),
+            kept_since: None,
+            told_kept: None,
+            hears_escape: false,
             early: Vec::new(),
             waiting: None,
             mute: false,
@@ -397,11 +405,36 @@ impl Studio {
         }
     }
 
+    /// Whether something covers the screen that Escape takes away: a choice, a count, or a recording that has not begun.
+    fn is_in_the_way(&self) -> bool {
+        let session = &self.recording.session;
+        let prepared = session.is_idle() || session.countdown(Instant::now()).is_some();
+        self.counting.is_some() || self.picking.is_some() || self.recording.plan.is_some() && prepared
+    }
+
+    /// Escape is heard from every window as long as something is in the way: there is always a way out.
+    fn follow_escape(&mut self) {
+        let wanted = self.is_in_the_way();
+        if std::mem::replace(&mut self.hears_escape, wanted) != wanted {
+            self.shell.hear_escape(wanted);
+        }
+    }
+
+    fn escape(&mut self, cx: &mut Context<'_, Self>) {
+        if self.counting.is_some() {
+            self.end_count(cx);
+        } else if self.picking.is_some() {
+            self.cancel_picking(cx);
+        } else if self.is_in_the_way() {
+            self.stop_recording(cx);
+        }
+    }
+
     /// Gives the picture up before its count is over.
     fn end_count(&mut self, cx: &mut Context<'_, Self>) {
         if self.counting.take().is_some() {
             self.waiting = None;
-            self.shell.hear_escape(false);
+            self.follow_escape();
             cx.emit(StudioEvent::CountGivenUp);
         }
     }
@@ -436,7 +469,6 @@ impl Studio {
             self.shoot_now(area, edit, cx);
             return;
         }
-        self.shell.hear_escape(true);
         self.counting = Some(cx.spawn(async move |this, cx| {
             for left in (1..=delay).rev() {
                 let told = this.update(cx, |studio, cx| {
@@ -451,13 +483,14 @@ impl Studio {
             }
             let _ = this.update(cx, |studio, cx| {
                 studio.waiting = None;
-                studio.shell.hear_escape(false);
                 cx.emit(StudioEvent::WaitingChanged);
                 studio.shoot_now(area, edit, cx);
                 // last: this ends the task that runs here
                 studio.counting = None;
+                studio.follow_escape();
             });
         }));
+        self.follow_escape();
     }
 
     /// The whole desktop is taken, so the frame can still be pulled over more of it.
@@ -885,6 +918,12 @@ impl Studio {
         chosen.or_else(|| main().map(|monitor| (*monitor, monitor.area)))
     }
 
+    /// The seconds that could be saved now: less than was asked for as long as it has not run for that time.
+    #[must_use]
+    pub fn kept(&self) -> Option<u64> {
+        self.kept_since.map(|since| since.elapsed().as_secs().min(self.settings.replay_seconds))
+    }
+
     /// The tray shows whenever the screen is being recorded, also for the last moments.
     fn show_in_tray(&mut self) {
         let recording = self.recording.session.recorded(Instant::now()).is_some();
@@ -894,6 +933,7 @@ impl Studio {
     /// Starts or stops keeping, whatever the settings now ask for.
     fn follow_replay_setting(&mut self, cx: &mut Context<'_, Self>) {
         self.show_in_tray();
+        self.kept_since = None;
         // the old one is closed on a thread of its own: it waits for its files
         if let Some(old) = self.replay.take() {
             cx.background_executor().spawn(async move { drop(old) }).detach();
@@ -915,6 +955,7 @@ impl Studio {
                     let same = (now.replay_seconds, now.replay_area) == (asked.replay_seconds, asked.replay_area);
                     if now.replay && same {
                         studio.replay = Some(replay);
+                        studio.kept_since = Some(Instant::now());
                     }
                 }
                 cx.emit(StudioEvent::SettingsChanged);
@@ -1306,7 +1347,7 @@ impl Studio {
                 Call::Deed(deed) => self.perform(deed, cx),
                 Call::Open => cx.emit(StudioEvent::OpenRequested),
                 Call::Quit => cx.emit(StudioEvent::QuitRequested),
-                Call::Escape => self.end_count(cx),
+                Call::Escape => self.escape(cx),
             }
         }
         let now = Instant::now();
@@ -1322,6 +1363,11 @@ impl Studio {
             cx.emit(StudioEvent::RecordingChanged);
         }
         self.told = seconds;
+        self.follow_escape();
+        let kept = self.kept();
+        if std::mem::replace(&mut self.told_kept, kept) != kept {
+            cx.emit(StudioEvent::RecordingChanged);
+        }
         if self.recording.take.as_ref().is_some_and(|take| take.has_ended()) {
             cx.emit(StudioEvent::Notice(Notice::Failed(self.words().recording_ended().to_owned())));
             self.stop_recording(cx);

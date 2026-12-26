@@ -233,8 +233,8 @@ dependencies = [
 
 [[package]]
 name = "allied-gpui"
-version = "0.18.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.18.0#f1d78ac6c63ebbf5837a63754144e4eb794362b1"
+version = "0.19.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.19.0#d76e44b0165b540ea68b0273e1fd04818ffca403"
 dependencies = [
  "am-tokens",
  "gpui-kit",
@@ -257,8 +257,8 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "am-tokens"
-version = "0.18.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.18.0#f1d78ac6c63ebbf5837a63754144e4eb794362b1"
+version = "0.19.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.19.0#d76e44b0165b540ea68b0273e1fd04818ffca403"
 
 [[package]]
 name = "android_system_properties"
@@ -408,7 +408,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "arrodes"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "allied-gpui",
  "am-tokens",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "gif",
  "lz4_flex",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-windows"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "arboard",
  "arrodes-core",

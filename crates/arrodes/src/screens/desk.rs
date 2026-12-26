@@ -15,7 +15,7 @@ use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed};
 use gpui_kit::{
     size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, PathPromptOptions, Pixels, Render,
-    RenderImage, Size, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
+    RenderImage, Size, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
 
 use super::bar::{RecordBar, RecordFrame};
@@ -283,7 +283,11 @@ impl Desk {
         let bounds = Bounds::centered(None, size, cx);
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui_kit::component::TitleBar::title_bar_options()),
+            // the taskbar shows the name over the small picture of the window
+            titlebar: Some(TitlebarOptions {
+                title: Some("Arrodes".into()),
+                ..gpui_kit::component::TitleBar::title_bar_options()
+            }),
             window_min_size: Some(size),
             ..WindowOptions::default()
         }

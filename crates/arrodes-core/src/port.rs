@@ -244,6 +244,8 @@ pub trait OwnWindows: Send + Sync {
     fn start_move(&self, window: isize);
     /// The window comes and goes without the animation of the system.
     fn stand_still(&self, window: isize);
+    /// Puts the window over every other one, where it stands. It does not take the keyboard.
+    fn put_on_top(&self, window: isize);
 }
 
 /// Everything a system provides, handed to the app once at the start.

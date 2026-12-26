@@ -436,12 +436,27 @@ impl Render for ReplayCard {
                 None => card,
             }
         });
-        let status = if on { words.keeping_moments(seconds) } else { words.keeping_is_off().to_owned() };
+        let status = match studio.kept() {
+            Some(kept) if on && kept < seconds => words.kept_so_far(kept),
+            _ if on => words.keeping_moments(seconds),
+            _ => words.keeping_is_off().to_owned(),
+        };
         let chosen = LENGTHS.iter().position(|length| *length == seconds).unwrap_or(1);
         let monitors = studio.system().screen.monitors();
         let kept = studio.replay_place().map(|(_, area)| area);
+        // the names of three screens find no room in a card; then the others are chosen on the screen itself
+        let monitors: Vec<Monitor> = if monitors.len() > 2 {
+            monitors.into_iter().filter(|monitor| monitor.primary).collect()
+        } else {
+            monitors
+        };
         let place = monitors.iter().position(|monitor| Some(monitor.area) == kept).unwrap_or(monitors.len());
-        let names = (1..=monitors.len()).map(|n| words.monitor_number(n)).chain([words.region().to_owned()]);
+        let few = studio.system().screen.monitors().len() <= 2;
+        let names: Vec<String> = if few {
+            (1..=monitors.len()).map(|n| words.monitor_number(n)).chain([words.region().to_owned()]).collect()
+        } else {
+            vec![words.main_screen().to_owned(), words.choose_place().to_owned()]
+        };
         let places = Segmented::new(
             "place",
             names,

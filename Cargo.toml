@@ -4,14 +4,14 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-allied-gpui = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.18.0" }
-am-tokens = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.18.0" }
+allied-gpui = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.19.0" }
+am-tokens = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.19.0" }
 arrodes-core = { path = "crates/arrodes-core" }
 arrodes-windows = { path = "crates/arrodes-windows" }
 # exact: the kit pins the matching GPUI release, and both still change their API between releases
