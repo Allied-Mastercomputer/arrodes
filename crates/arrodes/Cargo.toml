@@ -8,5 +8,13 @@ publish.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+arrodes-core.workspace = true
+arrodes-windows.workspace = true
+global-hotkey = "0.11"
+image = { version = "0.25", default-features = false }
+tray-icon = { version = "0.29", default-features = false }
+
 [lints]
 workspace = true

@@ -9,6 +9,8 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
+arrodes-core = { path = "crates/arrodes-core" }
+arrodes-windows = { path = "crates/arrodes-windows" }
 # exact: the kit pins the matching GPUI release, and both still change their API between releases
 gpui-kit = "=1.1.0"
 
