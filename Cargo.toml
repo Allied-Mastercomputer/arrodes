@@ -13,6 +13,9 @@ arrodes-core = { path = "crates/arrodes-core" }
 arrodes-windows = { path = "crates/arrodes-windows" }
 # exact: the kit pins the matching GPUI release, and both still change their API between releases
 gpui-kit = "=1.1.0"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "1"
 
 # Strict lints: pedantic clippy as warnings, `-D warnings` in the gate (`nix flake check`). A crate opts in with
 # `[lints] workspace = true`; an exception is a local `#[allow(…, reason = "…")]`, never a crate-wide switch-off.

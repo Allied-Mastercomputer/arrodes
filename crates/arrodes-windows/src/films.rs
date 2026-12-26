@@ -1,0 +1,178 @@
+//! Reads, cuts, joins and converts finished videos with what Windows brings along.
+
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use arrodes_core::bitmap::{fit_into, Bitmap};
+use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
+use arrodes_core::port::{Film, Films, PortError, PortResult};
+use image::codecs::gif::{GifEncoder, Repeat};
+use windows::core::{Result, HSTRING};
+use windows::Foundation::TimeSpan;
+use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat};
+use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference, VideoFramePrecision};
+use windows::Media::MediaProperties::{MediaEncodingProfile, VideoEncodingQuality};
+use windows::Media::Transcoding::{MediaTranscoder, TranscodeFailureReason};
+use windows::Storage::{CreationCollisionOption, StorageFile, StorageFolder};
+
+use crate::webcam::to_bitmap;
+
+/// A GIF with more pictures a second or a larger picture gets too large to send.
+const GIF_FPS: u32 = 10;
+const GIF_HEIGHT: u32 = 480;
+
+/// The media functions of Windows.
+pub struct MediaFoundation;
+
+impl Films for MediaFoundation {
+    fn open(&self, path: &Path) -> PortResult<Film> {
+        clip(path).and_then(|clip| film(&clip)).map_err(failed)
+    }
+
+    fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>> {
+        let reader = Reader::open(path, height).map_err(failed)?;
+        moments.iter().map(|moment| reader.picture(*moment).map_err(failed)).collect()
+    }
+
+    fn export(&self, from: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()> {
+        match plan.format {
+            Format::Mp4 => write_mp4(from, plan.cut, plan.quality, to).map_err(failed)?,
+            Format::Gif => return write_gif(from, plan.cut, plan.quality, to),
+        }
+        .map_or(Ok(()), |reason| Err(PortError::failed("video", format!("cannot be converted ({})", reason.0))))
+    }
+}
+
+fn failed(error: windows::core::Error) -> PortError {
+    PortError::failed("video", error)
+}
+
+fn span(time: Duration) -> TimeSpan {
+    TimeSpan { Duration: i64::try_from(time.as_nanos() / 100).unwrap_or(i64::MAX) }
+}
+
+fn clip(path: &Path) -> Result<MediaClip> {
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
+    MediaClip::CreateFromFileAsync(&file)?.join()
+}
+
+fn film(clip: &MediaClip) -> Result<Film> {
+    let picture = clip.GetVideoEncodingProperties()?;
+    let length = Duration::from_nanos(clip.OriginalDuration()?.Duration.unsigned_abs() * 100);
+    Ok(Film { length, width: picture.Width()?, height: picture.Height()? })
+}
+
+/// A new, empty file for Windows to write into; an old one of that name is replaced.
+fn target(path: &Path) -> Result<StorageFile> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default();
+    StorageFolder::GetFolderFromPathAsync(&HSTRING::from(folder))?
+        .join()?
+        .CreateFileAsync(&HSTRING::from(name), CreationCollisionOption::ReplaceExisting)?
+        .join()
+}
+
+/// Reads single pictures of a video.
+struct Reader {
+    film: MediaComposition,
+    size: (u32, u32),
+    length: Duration,
+}
+
+impl Reader {
+    fn open(path: &Path, height: u32) -> Result<Self> {
+        let clip = clip(path)?;
+        let about = film(&clip)?;
+        let film = MediaComposition::new()?;
+        film.Clips()?.Append(&clip)?;
+        Ok(Self { film, size: fit_into((about.width, about.height), (u32::MAX, height)), length: about.length })
+    }
+
+    fn picture(&self, moment: Duration) -> Result<Bitmap> {
+        // there is no picture at the very end
+        let moment = moment.min(self.length.saturating_sub(Duration::from_millis(1)));
+        let (width, height) = (self.size.0.cast_signed(), self.size.1.cast_signed());
+        let precision = VideoFramePrecision::NearestFrame;
+        let stream = self.film.GetThumbnailAsync(span(moment), width, height, precision)?.join()?;
+        let picture = BitmapDecoder::CreateAsync(&stream)?
+            .join()?
+            .GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied)?
+            .join()?;
+        Ok(to_bitmap(&picture)?.unwrap_or_else(|| Bitmap::filled(self.size.0, self.size.1, [0, 0, 0, 255])))
+    }
+}
+
+/// A reason when Windows says beforehand that it cannot do it.
+fn write_mp4(from: &Path, cut: Cut, quality: Quality, to: &Path) -> Result<Option<TranscodeFailureReason>> {
+    let about = film(&clip(from)?)?;
+    let (width, height) = fit_into((about.width, about.height), (u32::MAX, quality.max_height));
+    let profile = MediaEncodingProfile::CreateMp4(VideoEncodingQuality::HD1080p)?;
+    let video = profile.Video()?;
+    video.SetWidth(width & !1)?;
+    video.SetHeight(height & !1)?;
+    video.SetBitrate(u32::try_from(quality.video_bps).unwrap_or(u32::MAX))?;
+    let rate = video.FrameRate()?;
+    rate.SetNumerator(quality.fps)?;
+    rate.SetDenominator(1)?;
+    if quality.audio_bps == 0 {
+        profile.SetAudio(None)?;
+    } else {
+        profile.Audio()?.SetBitrate(u32::try_from(quality.audio_bps).unwrap_or(u32::MAX))?;
+    }
+    let work = MediaTranscoder::new()?;
+    work.SetHardwareAccelerationEnabled(true)?;
+    work.SetAlwaysReencode(true)?;
+    work.SetTrimStartTime(span(cut.from))?;
+    // zero means the end of the video
+    work.SetTrimStopTime(if cut.to < about.length { span(cut.to) } else { TimeSpan::default() })?;
+    let source = StorageFile::GetFileFromPathAsync(&HSTRING::from(from))?.join()?;
+    let ready = work.PrepareFileTranscodeAsync(&source, &target(to)?, &profile)?.join()?;
+    if !ready.CanTranscode()? {
+        return Ok(Some(ready.FailureReason()?));
+    }
+    ready.TranscodeAsync()?.join()?;
+    Ok(None)
+}
+
+fn write_gif(from: &Path, cut: Cut, quality: Quality, to: &Path) -> PortResult<()> {
+    let bad = |e: image::ImageError| PortError::failed("gif", e);
+    let reader = Reader::open(from, quality.max_height.min(GIF_HEIGHT)).map_err(failed)?;
+    let pause = Duration::from_secs(1) / quality.fps.clamp(1, GIF_FPS);
+    let file = File::create(to).map_err(|e| PortError::failed("gif", e))?;
+    let mut gif = GifEncoder::new_with_speed(BufWriter::new(file), 10);
+    gif.set_repeat(Repeat::Infinite).map_err(bad)?;
+    let mut moment = cut.from;
+    while moment < cut.to {
+        let picture = reader.picture(moment).map_err(failed)?;
+        let pixels = image::RgbaImage::from_raw(picture.width(), picture.height(), picture.rgba());
+        let pixels = pixels.ok_or(PortError::EmptyArea)?;
+        let delay = image::Delay::from_saturating_duration(pause);
+        gif.encode_frame(image::Frame::from_parts(pixels, 0, 0, delay)).map_err(bad)?;
+        moment += pause;
+    }
+    Ok(())
+}
+
+/// Puts videos of the same format one after the other, without the first `skip`.
+pub fn join(parts: &[PathBuf], skip: Duration, to: &Path) -> PortResult<()> {
+    let work = || -> Result<TranscodeFailureReason> {
+        let film = MediaComposition::new()?;
+        let mut skip = skip;
+        for part in parts {
+            let clip = clip(part)?;
+            let length = Duration::from_nanos(clip.OriginalDuration()?.Duration.unsigned_abs() * 100);
+            let here = skip.min(length.saturating_sub(Duration::from_millis(100)));
+            clip.SetTrimTimeFromStart(span(here))?;
+            skip = skip.saturating_sub(here);
+            film.Clips()?.Append(&clip)?;
+        }
+        let profile = film.CreateDefaultEncodingProfile()?;
+        film.RenderToFileWithProfileAsync(&target(to)?, MediaTrimmingPreference::Precise, &profile)?.join()
+    };
+    match work().map_err(failed)? {
+        TranscodeFailureReason::None => Ok(()),
+        reason => Err(PortError::failed("replay", format!("cannot be joined ({})", reason.0))),
+    }
+}

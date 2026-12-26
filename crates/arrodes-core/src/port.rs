@@ -1,0 +1,178 @@
+//! What a system has to provide. The app holds these as trait objects, so another system is another set of
+//! implementations and nothing else changes.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::area::Area;
+use crate::bitmap::Bitmap;
+use crate::capability::Capabilities;
+use crate::export::ExportPlan;
+use crate::steps::Action;
+
+/// Why the system could not do what was asked.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum PortError {
+    #[error("the area is empty or not on a monitor")]
+    EmptyArea,
+    #[error("this system cannot do that")]
+    Unsupported,
+    #[error("{what}: {why}")]
+    Failed { what: &'static str, why: String },
+}
+
+impl PortError {
+    pub fn failed(what: &'static str, why: impl std::fmt::Display) -> Self {
+        Self::Failed { what, why: why.to_string() }
+    }
+}
+
+pub type PortResult<T> = Result<T, PortError>;
+
+/// One monitor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    /// The system's number for it, the same the interface uses.
+    pub id: u64,
+    pub area: Area,
+    /// 1.0 for 100%, 1.5 for 150%.
+    pub scale: f32,
+    pub primary: bool,
+}
+
+/// A moment of the desktop.
+#[derive(Debug, Clone)]
+pub struct Shot {
+    /// Where the picture was, in desktop pixels.
+    pub area: Area,
+    pub picture: Bitmap,
+    /// The same place with the pointer drawn in, and where it goes in the picture.
+    pub pointer: Option<(Bitmap, (i32, i32))>,
+}
+
+/// Looks at the desktop.
+pub trait Screen: Send + Sync {
+    /// The monitors from left to right.
+    fn monitors(&self) -> Vec<Monitor>;
+    /// The windows a person can see, the front one first.
+    fn windows(&self) -> Vec<Area>;
+    fn capture(&self, area: Area) -> PortResult<Shot>;
+    /// Where the pointer is.
+    fn pointer(&self) -> (i32, i32);
+}
+
+/// Puts things where the person can paste them.
+pub trait Clipboard: Send + Sync {
+    fn put_picture(&self, picture: &Bitmap) -> PortResult<()>;
+    fn put_file(&self, path: &Path) -> PortResult<()>;
+    fn put_text(&self, text: &str) -> PortResult<()>;
+}
+
+/// How much each pixel of a line of text is covered, from 0 to 255.
+#[derive(Debug, Clone)]
+pub struct Lettering {
+    pub width: usize,
+    pub height: usize,
+    pub cover: Vec<u8>,
+}
+
+/// Turns text into a shape, so a saved picture shows the letters the screen showed.
+pub trait Letters: Send + Sync {
+    fn draw(&self, text: &str, size: i32) -> Option<Lettering>;
+}
+
+/// What can be switched while a recording runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extras {
+    pub microphone: bool,
+    pub system_sound: bool,
+    pub keys: bool,
+    pub clicks: bool,
+    pub webcam: bool,
+}
+
+/// What to record.
+#[derive(Debug, Clone)]
+pub struct RecordPlan {
+    pub monitor: Monitor,
+    /// In desktop pixels; it is cut to the monitor.
+    pub area: Area,
+    pub path: PathBuf,
+    pub fps: u32,
+    pub video_bps: u32,
+    pub extras: Extras,
+}
+
+/// What a finished recording was like.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub path: PathBuf,
+    pub length: Duration,
+    /// Sources that failed on the way; the recording went on without them.
+    pub problems: Vec<String>,
+}
+
+/// A recording that is running.
+pub trait Take: Send {
+    fn pause(&mut self, paused: bool);
+    fn switch(&mut self, extras: Extras);
+    /// Whether it ended by itself, for example because its monitor was unplugged.
+    fn has_ended(&self) -> bool;
+    fn finish(self: Box<Self>) -> PortResult<Report>;
+}
+
+/// Keeps the last moments, ready to be saved.
+pub trait Replay: Send {
+    /// Writes the last `length` to `to`; keeping goes on.
+    fn save(&mut self, length: Duration, to: &Path) -> PortResult<Report>;
+}
+
+/// Records the screen.
+pub trait Recorder: Send + Sync {
+    fn start(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>>;
+    /// Keeps the last `keep` of `plan`; its path is not used.
+    fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>>;
+}
+
+/// What a video file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Film {
+    pub length: Duration,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Reads and writes finished videos. The calls take long: never from the thread of the interface.
+pub trait Films: Send + Sync {
+    fn open(&self, path: &Path) -> PortResult<Film>;
+    /// The pictures at the given moments, each at most `height` pixels high.
+    fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>>;
+    fn export(&self, from: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()>;
+}
+
+/// Tells what the person does in other applications, for as long as the returned guard lives.
+pub trait Watcher: Send + Sync {
+    fn watch(&self, tell: Box<dyn Fn(Action) + Send>) -> PortResult<Box<dyn Send>>;
+}
+
+/// Reads and writes pictures, opens folders, moves files to the bin.
+pub trait Files: Send + Sync {
+    fn save_picture(&self, picture: &Bitmap, path: &Path) -> PortResult<()>;
+    fn load_picture(&self, path: &Path) -> PortResult<Bitmap>;
+    fn show(&self, path: &Path) -> PortResult<()>;
+    fn discard(&self, path: &Path) -> PortResult<()>;
+}
+
+/// Everything a system provides, handed to the app once at the start.
+#[derive(Clone)]
+pub struct System {
+    pub capabilities: Capabilities,
+    pub screen: Arc<dyn Screen>,
+    pub clipboard: Arc<dyn Clipboard>,
+    pub letters: Arc<dyn Letters>,
+    pub recorder: Arc<dyn Recorder>,
+    pub films: Arc<dyn Films>,
+    pub watcher: Arc<dyn Watcher>,
+    pub files: Arc<dyn Files>,
+}

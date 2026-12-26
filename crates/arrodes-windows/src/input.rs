@@ -1,16 +1,15 @@
-//! Listens to key presses and clicks in every application, to draw them into a recording. It runs only while an
-//! [`Input`] is alive, keeps nothing but the last keys and the last click, and writes nothing down.
+//! Listens to key presses and clicks in every application, for as long as an [`Input`] lives. What is heard goes only to
+//! the listener given; nothing is written down here.
 
-use std::sync::mpsc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
+use arrodes_core::port::{PortError, PortResult};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyNameTextW, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyNameTextW, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
@@ -18,36 +17,83 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
 };
 
-use crate::Error;
-
-/// How long keys stay on the picture after the press.
-const KEYS_STAY: Duration = Duration::from_millis(1500);
-/// How long the mark of a click stays after the button is up.
-const CLICK_STAYS: Duration = Duration::from_millis(350);
-
-struct Last {
-    keys: Option<(String, Instant)>,
-    click: Option<((i32, i32), Instant)>,
-    held: bool,
+/// Something the person did.
+#[derive(Debug, Clone)]
+pub enum Heard {
+    /// The keys, such as `Ctrl + S`, and whether Ctrl, Alt or Win was held.
+    Keys {
+        text: String,
+        command: bool,
+    },
+    Down((i32, i32)),
+    Up,
 }
 
-static LAST: Mutex<Last> = Mutex::new(Last { keys: None, click: None, held: false });
+type Listener = Box<dyn Fn(Heard) + Send>;
 
-fn last() -> MutexGuard<'static, Last> {
-    LAST.lock().unwrap_or_else(PoisonError::into_inner)
+/// The hooks are plain functions and cannot carry a listener, so the listeners stand here, each with its number.
+static LISTENERS: Mutex<Vec<(u32, Listener)>> = Mutex::new(Vec::new());
+
+fn listeners() -> MutexGuard<'static, Vec<(u32, Listener)>> {
+    LISTENERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The keys to show now, such as `Ctrl + S`.
-#[must_use]
-pub fn keys() -> Option<String> {
-    last().keys.as_ref().filter(|(_, at)| at.elapsed() < KEYS_STAY).map(|(keys, _)| keys.clone())
+/// A running listener; dropping it stops listening.
+pub struct Input {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
 }
 
-/// Where to mark a click now, in desktop pixels.
-#[must_use]
-pub fn click() -> Option<(i32, i32)> {
-    let last = last();
-    last.click.filter(|(_, at)| last.held || at.elapsed() < CLICK_STAYS).map(|(place, _)| place)
+impl Input {
+    /// Calls `listener` for everything the person does. It must return fast: Windows waits for it.
+    pub fn listen(listener: impl Fn(Heard) + Send + 'static) -> PortResult<Self> {
+        let failed = |e: String| PortError::Failed { what: "keys and clicks", why: e };
+        let (ready, started) = mpsc::channel();
+        let thread = std::thread::spawn(move || run_hooks(&ready));
+        let thread_id = started
+            .recv()
+            .map_err(|_| failed("the listener ended early".into()))?
+            .map_err(|e: windows::core::Error| failed(e.to_string()))?;
+        listeners().push((thread_id, Box::new(listener)));
+        Ok(Self { thread_id, thread: Some(thread) })
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        listeners().retain(|(id, _)| *id != self.thread_id);
+        // SAFETY: the message only ends the loop of our own thread.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run_hooks(ready: &mpsc::Sender<windows::core::Result<u32>>) {
+    // SAFETY: the hooks live on this thread, which runs the message loop they need, and are removed before it ends; the
+    // callbacks are plain functions.
+    unsafe {
+        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0);
+        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0);
+        let failed = keyboard.as_ref().err().or(mouse.as_ref().err()).cloned();
+        let works = failed.is_none();
+        let _ = ready.send(failed.map_or(Ok(GetCurrentThreadId()), Err));
+        let mut message = MSG::default();
+        while works && GetMessageW(&raw mut message, None, 0, 0).0 > 0 {}
+        for hook in [keyboard, mouse].into_iter().flatten() {
+            let _ = UnhookWindowsHookEx(hook);
+        }
+    }
+}
+
+/// Tells the listener of the hook that is running: each has hooks of its own, on its own thread.
+fn tell(heard: Heard) {
+    // SAFETY: the call only reads the number of this thread.
+    let here = unsafe { GetCurrentThreadId() };
+    if let Some((_, listener)) = listeners().iter().find(|(id, _)| *id == here) {
+        listener(heard);
+    }
 }
 
 fn is_down(key: VIRTUAL_KEY) -> bool {
@@ -56,65 +102,18 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
     state < 0
 }
 
-/// Whether Esc is held down now, whichever window has the focus.
-#[must_use]
-pub fn escape_is_down() -> bool {
-    is_down(VK_ESCAPE)
-}
-
-/// The running listener; dropping it stops listening.
-pub struct Input {
-    thread_id: u32,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Input {
-    pub fn listen() -> Result<Self, Error> {
-        let (ready, started) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            // SAFETY: the hooks live on this thread, which runs the message loop they need, and are removed before it
-            // ends; the callbacks are plain functions.
-            unsafe {
-                let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0);
-                let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0);
-                let failed = keyboard.as_ref().err().or(mouse.as_ref().err()).cloned();
-                let _ = ready.send(failed.map_or(Ok(GetCurrentThreadId()), Err));
-                let mut message = MSG::default();
-                if keyboard.is_ok() && mouse.is_ok() {
-                    while GetMessageW(&raw mut message, None, 0, 0).0 > 0 {}
-                }
-                for hook in [keyboard, mouse].into_iter().flatten() {
-                    let _ = UnhookWindowsHookEx(hook);
-                }
-            }
-        });
-        let thread_id = started.recv().map_err(|_| Error::Capture("the key listener ended early".into()))??;
-        Ok(Self { thread_id, thread: Some(thread) })
-    }
-}
-
-impl Drop for Input {
-    fn drop(&mut self) {
-        // SAFETY: the message only ends the loop of our own thread.
-        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        *last() = Last { keys: None, click: None, held: false };
-    }
-}
-
 unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESULT {
     if code >= 0 && matches!(u32::try_from(what.0), Ok(WM_KEYDOWN | WM_SYSKEYDOWN)) {
         // SAFETY: for this hook and a code of 0 or more, Windows passes a KBDLLHOOKSTRUCT.
         let key = unsafe { *(data.0 as *const KBDLLHOOKSTRUCT) };
         let modifiers = [VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
         if !modifiers.iter().any(|m| u32::from(m.0) == key.vkCode) {
+            let command = [VK_CONTROL, VK_LWIN, VK_MENU].into_iter().any(is_down);
             let held = [(VK_CONTROL, "Ctrl"), (VK_LWIN, "Win"), (VK_MENU, "Alt"), (VK_SHIFT, "Shift")];
             let mut parts: Vec<String> =
                 held.into_iter().filter(|(k, _)| is_down(*k)).map(|(_, name)| name.to_owned()).collect();
             parts.push(name_of(&key));
-            last().keys = Some((parts.join(" + "), Instant::now()));
+            tell(Heard::Keys { text: parts.join(" + "), command });
         }
     }
     // SAFETY: every hook passes the event on.
@@ -136,17 +135,9 @@ unsafe extern "system" fn on_mouse(code: i32, what: WPARAM, data: LPARAM) -> LRE
             Ok(WM_LBUTTONDOWN | WM_RBUTTONDOWN) => {
                 // SAFETY: for this hook and a code of 0 or more, Windows passes an MSLLHOOKSTRUCT.
                 let place = unsafe { (*(data.0 as *const MSLLHOOKSTRUCT)).pt };
-                let mut last = last();
-                last.click = Some(((place.x, place.y), Instant::now()));
-                last.held = true;
+                tell(Heard::Down((place.x, place.y)));
             }
-            Ok(WM_LBUTTONUP | WM_RBUTTONUP) => {
-                let mut last = last();
-                last.held = false;
-                if let Some((_, at)) = last.click.as_mut() {
-                    *at = Instant::now();
-                }
-            }
+            Ok(WM_LBUTTONUP | WM_RBUTTONUP) => tell(Heard::Up),
             _ => {}
         }
     }

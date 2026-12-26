@@ -18,6 +18,11 @@ impl<'a> Picture<'a> {
         (pixels.len() == width * height * 4).then_some(Self { pixels, width, height })
     }
 
+    /// Over a buffer already known to hold `width` × `height` pixels.
+    pub(crate) fn over(pixels: &'a mut [u8], width: u32, height: u32) -> Self {
+        Self { pixels, width: width as usize, height: height as usize }
+    }
+
     fn blend(&mut self, x: i32, y: i32, color: Bgra, cover: u8) {
         let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else { return };
         if x >= self.width || y >= self.height {
@@ -50,6 +55,29 @@ impl<'a> Picture<'a> {
         for y in top..top + height {
             for x in left..left + width {
                 self.blend(x, y, color, 255);
+            }
+        }
+    }
+
+    /// A straight line with round ends and smooth edges.
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Bgra) {
+        let half = width / 2.0;
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = (dx * dx + dy * dy).max(f32::EPSILON);
+        #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
+        let edge = |a: f32, b: f32| ((a.min(b) - half - 1.0).floor() as i32, (a.max(b) + half + 1.0).ceil() as i32);
+        let ((left, right), (top, bottom)) = (edge(from.0, to.0), edge(from.1, to.1));
+        #[allow(clippy::cast_precision_loss, reason = "a place in a picture is far inside what f32 holds exactly")]
+        for y in top.max(0)..=bottom {
+            for x in left.max(0)..=right {
+                let (px, py) = (x as f32 + 0.5 - from.0, y as f32 + 0.5 - from.1);
+                let along = ((px * dx + py * dy) / length).clamp(0.0, 1.0);
+                let far = (px - along * dx).hypot(py - along * dy);
+                let cover = (half + 0.5 - far).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "from 0 to 255")]
+                    self.blend(x, y, color, (cover * 255.0) as u8);
+                }
             }
         }
     }
@@ -101,6 +129,14 @@ mod tests {
         let mut pixels = vec![0; 4];
         Picture::new(&mut pixels, 1, 1).unwrap().fill(0, 0, 1, 1, [200, 100, 50, 128]);
         assert_eq!(pixels, [100, 50, 25, 0]);
+    }
+
+    #[test]
+    fn a_line_covers_its_middle_and_nothing_far_away() {
+        let mut pixels = vec![0; 20 * 20 * 4];
+        Picture::new(&mut pixels, 20, 20).unwrap().line((2.0, 10.0), (18.0, 10.0), 4.0, WHITE);
+        assert_eq!(pixels[(10 * 20 + 10) * 4], 255);
+        assert_eq!(pixels[(2 * 20 + 10) * 4], 0);
     }
 
     #[test]

@@ -1,0 +1,229 @@
+//! Looks at the desktop: monitors, windows and screenshots.
+
+use arrodes_core::area::Area;
+use arrodes_core::bitmap::Bitmap;
+use arrodes_core::port::{Monitor, PortError, PortResult, Screen, Shot};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE,
+};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC,
+    GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC,
+    HGDIOBJ, HMONITOR, MONITORINFO, SRCCOPY,
+};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetIconInfo, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO, MONITORINFOF_PRIMARY,
+};
+
+/// A window smaller than this is a helper of some program, not something a person picks.
+const SMALLEST_WINDOW: u32 = 40;
+
+/// The desktop of the person who is signed in.
+pub struct Desktop;
+
+impl Screen for Desktop {
+    fn monitors(&self) -> Vec<Monitor> {
+        let mut handles: Vec<HMONITOR> = Vec::new();
+        // SAFETY: `collect_monitor` runs only during this call and gets the pointer to `handles`, which outlives it.
+        let _ = unsafe { EnumDisplayMonitors(None, None, Some(collect_monitor), pointer_to(&mut handles)) };
+        let mut monitors: Vec<Monitor> = handles.into_iter().filter_map(describe).collect();
+        monitors.sort_by_key(|m| (m.area.left, m.area.top));
+        monitors
+    }
+
+    fn windows(&self) -> Vec<Area> {
+        let mut handles: Vec<HWND> = Vec::new();
+        // SAFETY: as in `monitors`.
+        let _ = unsafe { EnumWindows(Some(collect_window), pointer_to(&mut handles)) };
+        handles.into_iter().filter_map(visible_frame).collect()
+    }
+
+    fn capture(&self, area: Area) -> PortResult<Shot> {
+        let canvas = Canvas::new(area)?;
+        canvas.copy_screen()?;
+        let picture = canvas.read(area.width, area.height);
+        let pointer = canvas.draw_pointer().and_then(|place| {
+            let seen = place.within(picture.bounds())?;
+            let patch = canvas.read(area.width, area.height).crop(seen)?;
+            Some((patch, (seen.left, seen.top)))
+        });
+        Ok(Shot { area, picture, pointer })
+    }
+
+    fn pointer(&self) -> (i32, i32) {
+        let mut place = POINT::default();
+        // SAFETY: the pointer is valid for the call; on failure the place stays at zero.
+        let _ = unsafe { GetCursorPos(&raw mut place) };
+        (place.x, place.y)
+    }
+}
+
+fn pointer_to<T>(list: &mut Vec<T>) -> LPARAM {
+    LPARAM(std::ptr::from_mut(list) as isize)
+}
+
+unsafe extern "system" fn collect_monitor(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+    // SAFETY: `monitors` passes a pointer to its own vector and waits for the enumeration to end.
+    unsafe { (*(list.0 as *mut Vec<HMONITOR>)).push(monitor) };
+    true.into()
+}
+
+unsafe extern "system" fn collect_window(window: HWND, list: LPARAM) -> BOOL {
+    // SAFETY: `windows` passes a pointer to its own vector and waits for the enumeration to end.
+    unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
+    true.into()
+}
+
+fn size_of_u32<T>() -> u32 {
+    u32::try_from(size_of::<T>()).unwrap_or_default()
+}
+
+fn area_of(r: RECT) -> Area {
+    Area::between((r.left, r.top), (r.right, r.bottom))
+}
+
+fn describe(handle: HMONITOR) -> Option<Monitor> {
+    let mut info = MONITORINFO { cbSize: size_of_u32::<MONITORINFO>(), ..Default::default() };
+    // SAFETY: `info` is a MONITORINFO with its size filled in.
+    unsafe { GetMonitorInfoW(handle, &raw mut info) }.ok().ok()?;
+    let (mut dpi, mut dpi_y) = (96, 96);
+    // SAFETY: both pointers are valid for the call; on failure the value stays at 96, which is 100%.
+    let _ = unsafe { GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut dpi_y) };
+    Some(Monitor {
+        id: handle.0 as u64,
+        area: area_of(info.rcMonitor),
+        scale: f32::from(u16::try_from(dpi).ok()?) / 96.0,
+        primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+    })
+}
+
+fn attribute<T: Default>(window: HWND, which: DWMWINDOWATTRIBUTE) -> Option<T> {
+    let mut value = T::default();
+    // SAFETY: the pointer and the size describe `value`, whose type is the one Windows documents for `which`.
+    unsafe { DwmGetWindowAttribute(window, which, (&raw mut value).cast(), size_of_u32::<T>()) }.ok()?;
+    Some(value)
+}
+
+/// The place of a window as a person sees it, without its invisible border. The app's own windows are left out.
+fn visible_frame(window: HWND) -> Option<Area> {
+    let mut process = 0;
+    // SAFETY: the calls only read the state of a window; one that is gone makes them fail.
+    let shown = unsafe {
+        GetWindowThreadProcessId(window, Some(&raw mut process));
+        IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && process != GetCurrentProcessId()
+    };
+    if !shown || attribute::<u32>(window, DWMWA_CLOAKED).is_some_and(|cloaked| cloaked != 0) {
+        return None;
+    }
+    let area = area_of(attribute::<RECT>(window, DWMWA_EXTENDED_FRAME_BOUNDS)?);
+    (area.width >= SMALLEST_WINDOW && area.height >= SMALLEST_WINDOW).then_some(area)
+}
+
+/// A picture in memory that Windows can draw into; everything is released when it goes.
+struct Canvas {
+    area: Area,
+    screen: HDC,
+    memory: HDC,
+    bitmap: HBITMAP,
+    before: HGDIOBJ,
+    bits: *mut u8,
+}
+
+impl Canvas {
+    fn new(area: Area) -> PortResult<Self> {
+        let (width, height) = (area.width.cast_signed(), area.height.cast_signed());
+        if width <= 0 || height <= 0 {
+            return Err(PortError::EmptyArea);
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of_u32::<BITMAPINFOHEADER>(),
+                biWidth: width,
+                // negative: the first row is the top one
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: the handles are kept in the canvas and released in `drop`, or here when the bitmap cannot be made.
+        unsafe {
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let mut bits = std::ptr::null_mut();
+            match CreateDIBSection(Some(screen), &raw const info, DIB_RGB_COLORS, &raw mut bits, None, 0) {
+                Ok(bitmap) => {
+                    let before = SelectObject(memory, bitmap.into());
+                    Ok(Self { area, screen, memory, bitmap, before, bits: bits.cast() })
+                }
+                Err(error) => {
+                    let _ = DeleteDC(memory);
+                    ReleaseDC(None, screen);
+                    Err(PortError::failed("screenshot", error))
+                }
+            }
+        }
+    }
+
+    fn copy_screen(&self) -> PortResult<()> {
+        let Area { left, top, width, height } = self.area;
+        let (width, height) = (width.cast_signed(), height.cast_signed());
+        // SAFETY: both device contexts are alive as long as the canvas.
+        unsafe { BitBlt(self.memory, 0, 0, width, height, Some(self.screen), left, top, SRCCOPY | CAPTUREBLT) }
+            .map_err(|e| PortError::failed("screenshot", e))
+    }
+
+    fn read(&self, width: u32, height: u32) -> Bitmap {
+        // SAFETY: the bitmap holds width × height × 4 bytes, and GdiFlush makes Windows finish drawing into them first.
+        let mut bgra = unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts(self.bits, width as usize * height as usize * 4).to_vec()
+        };
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        Bitmap::new(width, height, bgra).unwrap_or_else(|| Bitmap::filled(width, height, [0, 0, 0, 255]))
+    }
+
+    /// Draws the pointer where it is now and returns the place it covers in the picture.
+    fn draw_pointer(&self) -> Option<Area> {
+        let mut cursor = CURSORINFO { cbSize: size_of_u32::<CURSORINFO>(), ..Default::default() };
+        // SAFETY: `cursor` has its size filled in; the two bitmaps GetIconInfo makes are deleted here.
+        unsafe {
+            GetCursorInfo(&raw mut cursor).ok()?;
+            if cursor.flags != CURSOR_SHOWING {
+                return None;
+            }
+            let icon = HICON(cursor.hCursor.0);
+            let mut shape = ICONINFO::default();
+            GetIconInfo(icon, &raw mut shape).ok()?;
+            let left = cursor.ptScreenPos.x - shape.xHotspot.cast_signed() - self.area.left;
+            let top = cursor.ptScreenPos.y - shape.yHotspot.cast_signed() - self.area.top;
+            let _ = DrawIconEx(self.memory, left, top, icon, 0, 0, 0, None, DI_NORMAL);
+            let _ = DeleteObject(shape.hbmMask.into());
+            if !shape.hbmColor.is_invalid() {
+                let _ = DeleteObject(shape.hbmColor.into());
+            }
+            // the largest pointer Windows offers
+            Some(Area { left, top, width: 256, height: 256 })
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: the canvas owns these handles and nothing uses them after it.
+        unsafe {
+            SelectObject(self.memory, self.before);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.memory);
+            ReleaseDC(None, self.screen);
+        }
+    }
+}

@@ -1,0 +1,21 @@
+id: no-raw-style-values
+language: rust
+severity: error
+message: a colour or a size written into the interface
+note: |
+  Every colour, size, space, corner, shadow, time and opacity of the interface comes from the design tokens. A role that is
+  missing is added to the tokens, not written here. Colours that end up inside an exported picture or video are not part of
+  the interface: they live in the core and the backends.
+files:
+  - crates/arrodes/src/**/*.rs
+rule:
+  any:
+    - pattern: px($N)
+    - pattern: rems($N)
+    - pattern: rgb($N)
+    - pattern: rgba($N)
+    - pattern: hsla($$$A)
+    - pattern: Duration::from_millis($N)
+constraints:
+  N:
+    regex: "^[0-9]"

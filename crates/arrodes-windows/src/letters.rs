@@ -1,5 +1,6 @@
-//! Turns a short text into a shape that can be drawn into a video.
+//! Turns a line of text into a shape, with the letters of the interface.
 
+use arrodes_core::port::{Lettering, Letters};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -8,15 +9,16 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 
-/// How much each pixel of a line of text is covered, from 0 to 255.
-pub struct Label {
-    pub width: usize,
-    pub height: usize,
-    pub cover: Vec<u8>,
+/// Letters drawn by Windows.
+pub struct GdiLetters;
+
+impl Letters for GdiLetters {
+    fn draw(&self, text: &str, size: i32) -> Option<Lettering> {
+        draw(text, size)
+    }
 }
 
-/// Draws `text` with letters `size` pixels high. `None` when there is nothing to draw or Windows refuses.
-pub fn draw(text: &str, size: i32) -> Option<Label> {
+fn draw(text: &str, size: i32) -> Option<Lettering> {
     let mut letters: Vec<u16> = text.encode_utf16().collect();
     // SAFETY: every handle is released before the block ends; the pixels are read after GdiFlush and before the bitmap that
     // owns them is deleted, and it holds width × height × 4 bytes.
@@ -69,7 +71,7 @@ pub fn draw(text: &str, size: i32) -> Option<Label> {
             let cover = pixels.chunks_exact(4).map(|p| p[1]).collect();
             SelectObject(canvas, old_bitmap);
             let _ = DeleteObject(bitmap.into());
-            Label { width, height, cover }
+            Lettering { width, height, cover }
         });
         SelectObject(canvas, old_font);
         let _ = DeleteObject(font.into());

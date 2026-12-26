@@ -1,30 +1,43 @@
-//! The Windows backend: everything that calls the Windows API. Empty on other systems.
+//! The Windows backend: one adapter for each port of the core. Empty on other systems.
 #![cfg(windows)]
 #![allow(unsafe_code, reason = "the Windows API is unsafe to call; each block says why it is sound")]
 
-pub mod clip;
-pub mod input;
-mod label;
-pub mod monitor;
-pub mod record;
+mod clip;
+mod files;
+mod films;
+mod input;
+mod letters;
+mod record;
+mod replay;
+mod screen;
 mod sound;
-pub mod still;
+mod watch;
+mod webcam;
 
-/// Why the backend could not do what was asked.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("Windows: {0}")]
-    Windows(#[from] windows::core::Error),
-    #[error("clipboard: {0}")]
-    Clipboard(#[from] arboard::Error),
-    #[error("picture file: {0}")]
-    Picture(#[from] image::ImageError),
-    #[error("sound: {0}")]
-    Sound(#[from] wasapi::WasapiError),
-    #[error("video: {0}")]
-    Encoder(#[from] windows_capture::encoder::VideoEncoderError),
-    #[error("screen capture: {0}")]
-    Capture(String),
-    #[error("the area is empty or not on this monitor")]
-    EmptyArea,
+pub mod window;
+
+use std::sync::Arc;
+
+use arrodes_core::capability::{Capabilities, Support};
+use arrodes_core::port::System;
+
+/// Everything Windows provides.
+#[must_use]
+pub fn system() -> System {
+    let letters = Arc::new(letters::GdiLetters);
+    System {
+        capabilities: Capabilities {
+            window_capture: Support::Ready,
+            system_audio: Support::Ready,
+            global_hotkeys: Support::Ready,
+            input_overlay: Support::Ready,
+        },
+        screen: Arc::new(screen::Desktop),
+        clipboard: Arc::new(clip::SystemClipboard),
+        recorder: Arc::new(record::WindowsRecorder::new(letters.clone())),
+        letters,
+        films: Arc::new(films::MediaFoundation),
+        watcher: Arc::new(watch::HookWatcher),
+        files: Arc::new(files::Explorer),
+    }
 }

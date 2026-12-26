@@ -1,7 +1,17 @@
 //! The part of Arrodes that knows no operating system. It builds and is tested on every system.
+//!
+//! [`port`] names what a system has to provide; everything else here only computes, and asks through those traits.
 
 pub mod area;
+pub mod bitmap;
 pub mod capability;
-pub mod fit;
+pub mod compose;
+pub mod export;
+pub mod library;
+pub mod markup;
 pub mod paint;
+pub mod port;
+pub mod session;
+pub mod settings;
 pub mod sound;
+pub mod steps;
