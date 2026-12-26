@@ -42,6 +42,8 @@ impl StepsScreen {
             _ => {}
         })
         .detach();
+        // nobody could stop them without this window
+        cx.on_release(|screen, cx| screen.studio.update(cx, Studio::stop_steps)).detach();
         let mut screen = Self { studio, rows: Vec::new(), chosen: 0, machine: true, copied: false, told: None };
         screen.follow(window, cx);
         screen
@@ -220,12 +222,10 @@ impl Render for StepsScreen {
                     })),
             );
         let title = title_bar(words.record_steps(), |window, _| window.remove_window(), cx);
-        WindowFrame::new()
-            .child(match self.told {
-                Some(text) => title.status(Badge::done(text)),
-                None => title,
-            })
-            .child(div().flex().flex_1().min_h_0().child(list).child(shown))
-            .child(bar)
+        let title = match self.told {
+            Some(text) => title.status(Badge::done(text)),
+            None => title,
+        };
+        WindowFrame::new().child(title).child(div().flex().flex_1().min_h_0().child(list).child(shown)).child(bar)
     }
 }

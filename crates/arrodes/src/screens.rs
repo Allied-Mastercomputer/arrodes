@@ -8,6 +8,8 @@ mod done;
 mod edit;
 mod home;
 mod library;
+#[cfg(test)]
+mod machine;
 mod marks;
 mod merge;
 mod pick;
@@ -18,5 +20,6 @@ mod support;
 #[cfg(test)]
 mod tests;
 mod thumbs;
+mod wait;
 
 pub use desk::Desk;

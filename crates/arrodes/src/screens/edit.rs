@@ -5,28 +5,35 @@ use std::sync::Arc;
 
 use allied_gpui::{
     Button, ButtonSize, Field, Icon, Look, ScreenNote, Segmented, SelectionFrame, Swatches, ToolButton, Toolbar,
-    ToolbarSeparator,
+    ToolbarGrip, ToolbarSeparator,
 };
 use arrodes_core::area::Area;
 use arrodes_core::editor::{Editor, Tool};
+use arrodes_core::gesture::Grip;
 use arrodes_core::markup::{Document, Ink, Weight};
 use arrodes_core::port::Monitor;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, AppContext, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Render, RenderImage, Styled, Subscription, Window,
+    ParentElement, Pixels, Point, Render, RenderImage, Styled, Subscription, Window,
 };
 
 use super::marks::{self, Hidden};
 use super::place::View;
-use super::support::{act, change, keep_out, to_image};
+use super::support::{act, change, everywhere, grip_cursor, keep_out, to_image};
 use crate::studio::Studio;
 
 /// What the person wants after the marks.
+#[derive(Clone)]
 pub enum EditEvent {
-    Done { document: Document, file: Option<PathBuf> },
+    Done {
+        document: Document,
+        file: Option<PathBuf>,
+    },
     Again,
+    /// Nothing is kept.
+    Cancel,
 }
 
 /// The field for a text mark, open while one is typed.
@@ -43,8 +50,18 @@ pub struct EditScreen {
     pointer: Option<(Area, Arc<RenderImage>)>,
     hidden: Hidden,
     writing: Option<Writing>,
+    /// The person was told that the marks would be lost.
+    warned: bool,
+    /// Whether the picture lies where it was taken, so another part of the desktop can be picked.
+    in_place: bool,
     /// The file that holds exactly what is shown.
     file: Option<PathBuf>,
+    /// What of the frame the pointer is over.
+    near: Option<Grip>,
+    /// How far the tools were dragged from their place.
+    tools_away: Point<Pixels>,
+    /// Where the tools are held, and how far away they were then.
+    tools_held: Option<(Point<Pixels>, Point<Pixels>)>,
     focus: FocusHandle,
 }
 
@@ -64,10 +81,13 @@ impl EditScreen {
         let (ink, weight) = (settings.ink, settings.weight);
         let shot = document.shot().clone();
         // a shot lies where it was taken; a picture from a file has no place and goes to the middle
-        let view = if shot.area.within(monitor.area).is_some() && document.frame() != shot.picture.bounds() {
+        let frame = document.frame();
+        let place = Area { left: shot.area.left + frame.left, top: shot.area.top + frame.top, ..frame };
+        let in_place = place.within(monitor.area).is_some() && frame != shot.picture.bounds();
+        let view = if in_place {
             View::of_monitor(monitor, (shot.area.left, shot.area.top))
         } else {
-            let window_bounds = Bounds { origin: gpui_kit::Point::default(), size: window.viewport_size() };
+            let window_bounds = Bounds { origin: Point::default(), size: window.viewport_size() };
             View::centered(shot.picture.bounds(), window_bounds, monitor.scale)
         };
         let pointer = shot.pointer.as_ref().map(|(patch, (left, top))| {
@@ -83,17 +103,20 @@ impl EditScreen {
             pointer,
             hidden: Hidden::default(),
             writing: None,
+            warned: false,
+            in_place,
             file,
+            near: None,
+            tools_away: Point::default(),
+            tools_held: None,
             focus,
         }
     }
 
-    /// After every change: the blocks and the clipboard follow.
+    /// After every change: the blocks follow, and no file holds the picture any more.
     fn changed(&mut self, cx: &mut Context<'_, Self>) {
-        self.file = None;
-        let document = self.editor.document().clone();
-        self.hidden.follow(&document);
-        self.studio.update(cx, |studio, cx| studio.document_changed(document, cx));
+        (self.file, self.warned) = (None, false);
+        self.hidden.follow(self.editor.document());
         cx.notify();
     }
 
@@ -106,7 +129,7 @@ impl EditScreen {
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.finish_writing(cx);
-        let reach = self.view.reach(Look::of(cx).density.inset);
+        let reach = self.view.reach(Look::of(cx).density.inset_wide);
         self.editor.press(self.view.to_picture(event.position), reach);
         if self.editor.typing().is_some() {
             let state = cx.new(|cx| InputState::new(window, cx));
@@ -124,6 +147,25 @@ impl EditScreen {
             cx.stop_propagation();
         }
         cx.notify();
+    }
+
+    fn follow_pointer(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let inset = Look::of(cx).density;
+        let at = self.view.to_picture(event.position);
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.tools_held = None;
+            let near = self.editor.grip(at, self.view.reach(inset.inset_wide));
+            if std::mem::replace(&mut self.near, near) != near {
+                cx.notify();
+            }
+        } else if let Some((from, before)) = self.tools_held {
+            let way = event.position - from;
+            self.tools_away = before + way;
+            cx.notify();
+        } else {
+            self.editor.move_to(at);
+            cx.notify();
+        }
     }
 
     fn take(&mut self, tool: Tool, cx: &mut Context<'_, Self>) {
@@ -144,6 +186,16 @@ impl EditScreen {
         self.changed(cx);
     }
 
+    /// Marks are only dropped when it is asked for twice.
+    fn cancel(&mut self, cx: &mut Context<'_, Self>) {
+        if self.editor.document().marks().is_empty() || self.warned {
+            cx.emit(EditEvent::Cancel);
+        } else {
+            self.warned = true;
+            cx.notify();
+        }
+    }
+
     fn done(&mut self, cx: &mut Context<'_, Self>) {
         self.finish_writing(cx);
         cx.emit(EditEvent::Done { document: self.editor.document().clone(), file: self.file.clone() });
@@ -162,7 +214,10 @@ impl EditScreen {
         match key {
             "z" if held.control && !held.shift => self.undo(cx),
             "y" | "z" if held.control => self.redo(cx),
-            "enter" | "escape" => self.done(cx),
+            "enter" => self.done(cx),
+            // the first one only puts the tool down: marks are not lost by one press
+            "escape" if self.editor.tool != Tool::Select => self.take(Tool::Select, cx),
+            "escape" => self.cancel(cx),
             _ if held.control || held.alt => {}
             key => {
                 if let Some(tool) = Tool::ALL.into_iter().find(|tool| tool.key() == key) {
@@ -191,7 +246,11 @@ impl EditScreen {
         let inks = Ink::ALL.map(|ink| (words.ink(ink).into(), marks::color(ink))).to_vec();
         let ink = Ink::ALL.iter().position(|ink| *ink == editor.ink).unwrap_or_default();
         let weight = Weight::ALL.iter().position(|weight| *weight == editor.weight).unwrap_or_default();
+        let grip = ToolbarGrip::new(change(cx, |screen: &mut Self, event: &MouseDownEvent, _, _| {
+            screen.tools_held = Some((event.position, screen.tools_away));
+        }));
         Toolbar::new()
+            .child(div().debug_selector(|| "grip".into()).child(grip))
             .children(tools)
             .child(ToolbarSeparator)
             .child(Swatches::new(
@@ -241,24 +300,16 @@ impl EditScreen {
                 .disabled(!document.can_redo()),
             )
             .child(ToolbarSeparator)
+            .when(self.in_place, |bar| {
+                let again = act(cx, |_: &mut Self, _, cx| cx.emit(EditEvent::Again));
+                bar.child(ToolButton::new("again", Icon::Region, words.pick_again(), again).show_label())
+            })
             .child(
                 ToolButton::new(
-                    "again",
-                    Icon::Region,
-                    words.pick_again(),
-                    act(cx, |_: &mut Self, _, cx| cx.emit(EditEvent::Again)),
-                )
-                .show_label(),
-            )
-            .child(
-                ToolButton::new(
-                    "save",
-                    Icon::Save,
-                    words.save(),
-                    act(cx, |screen: &mut Self, _, cx| {
-                        let document = screen.editor.document().clone();
-                        screen.file = Some(screen.studio.update(cx, |studio, cx| studio.save_document(&document, cx)));
-                    }),
+                    "cancel",
+                    Icon::Close,
+                    words.cancel(),
+                    act(cx, |screen: &mut Self, _, cx| screen.cancel(cx)),
                 )
                 .show_label(),
             )
@@ -323,10 +374,11 @@ impl Render for EditScreen {
             div().absolute().occlude().left(at.x).top(at.y).w(look.part.field_width).child(field)
         });
         let tools_top = Self::tools_top(frame, window.viewport_size().height, cx);
-        let cursor = match self.editor.tool {
-            Tool::Select => CursorStyle::OpenHand,
-            Tool::Text => CursorStyle::IBeam,
-            _ => CursorStyle::Crosshair,
+        let cursor = match (self.near, self.editor.tool) {
+            (Some(grip), _) => grip_cursor(grip),
+            (None, Tool::Select) => CursorStyle::Arrow,
+            (None, Tool::Text) => CursorStyle::IBeam,
+            (None, _) => CursorStyle::Crosshair,
         };
         div()
             .id("edit")
@@ -338,21 +390,14 @@ impl Render for EditScreen {
             .cursor(cursor)
             .on_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| screen.key(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-            .on_mouse_move(cx.listener(|screen, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    screen.editor.move_to(screen.view.to_picture(event.position));
-                    cx.notify();
+            .child(everywhere(change(cx, Self::follow_pointer)))
+            .child(everywhere(change(cx, |screen: &mut Self, event: &MouseUpEvent, _, cx| {
+                screen.tools_held = None;
+                if screen.editor.release(screen.view.to_picture(event.position)) {
+                    screen.changed(cx);
                 }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|screen, event: &MouseUpEvent, _, cx| {
-                    if screen.editor.release(screen.view.to_picture(event.position)) {
-                        screen.changed(cx);
-                    }
-                    cx.notify();
-                }),
-            )
+                cx.notify();
+            })))
             .child(place(picture, &self.picture))
             .children(pointer.map(|(area, image)| place(self.view.bounds(*area), image)))
             .children(self.hidden.draw(self.view))
@@ -376,8 +421,8 @@ impl Render for EditScreen {
                     .flex_col()
                     .items_center()
                     .gap(look.density.stack_gap)
-                    .child(self.tools(cx))
-                    .child(ScreenNote::done(words.copied_follows())),
+                    .child(div().relative().left(self.tools_away.x).top(self.tools_away.y).child(self.tools(cx)))
+                    .child(ScreenNote::new(if self.warned { words.drop_marks() } else { words.done_hint() })),
             )
     }
 }

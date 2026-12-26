@@ -1,6 +1,8 @@
 //! Draws every screen without a monitor and leaves the pictures in `target/pictures`, to be held against the boards.
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use allied_gpui::Look;
@@ -12,16 +14,20 @@ use arrodes_core::markup::{Document, Ink, Mark, Shape, Weight};
 use arrodes_core::port::{Monitor, PortResult, Screen, Shot};
 use arrodes_core::settings::{Language, Source};
 use arrodes_core::steps::Action;
-use gpui_kit::{size, App, AppContext, Entity, HeadlessAppContext, Pixels, Render, Size, Window};
+use gpui_kit::{
+    size, App, AppContext, Entity, HeadlessAppContext, Modifiers, MouseButton, Pixels, Render, Size, TestAppContext,
+    VisualTestContext, Window,
+};
 
+use super::edit::EditEvent;
 use super::place::View;
 use super::{bar, card, done, edit, home, library, merge, pick, preferences, steps, thumbs};
 use crate::studio::tests::{places, system, Asked, PretendShell};
 use crate::studio::{Picking, Purpose, Studio};
 
 const DESKTOP: Area = Area { left: 0, top: 0, width: 1280, height: 800 };
-const REGION: Area = Area { left: 240, top: 160, width: 800, height: 420 };
-const MONITOR: Monitor = Monitor { id: 1, area: DESKTOP, scale: 1.0, primary: true };
+pub const REGION: Area = Area { left: 240, top: 160, width: 800, height: 420 };
+pub const MONITOR: Monitor = Monitor { id: 1, area: DESKTOP, scale: 1.0, primary: true };
 
 /// Something that looks like a page, so that shades and frames can be told from it.
 fn page() -> Bitmap {
@@ -33,7 +39,13 @@ fn page() -> Bitmap {
 }
 
 /// One large monitor with a page on it.
-struct Desktop;
+pub struct Desktop;
+
+impl Desktop {
+    pub fn whole() -> Shot {
+        Shot { area: DESKTOP, picture: page(), pointer: None }
+    }
+}
 
 impl Screen for Desktop {
     fn monitors(&self) -> Vec<Monitor> {
@@ -136,7 +148,7 @@ fn draw_all(album: &mut Album) {
         };
         let s = studio.clone();
         album.take(name, desktop, |window, cx| {
-            let state = cx.new(|_| pick::PickState::new(s, picking, at));
+            let state = cx.new(|_| pick::PickState::new(s, picking, at, false));
             cx.new(|cx| pick::PickScreen::new(state, MONITOR, window, cx))
         });
     }
@@ -176,6 +188,12 @@ fn draw_all(album: &mut Album) {
     let s = studio.clone();
     album.take("08-steps", page_size, |window, cx| cx.new(|cx| steps::StepsScreen::new(s, window, cx)));
     let s = studio.clone();
+    album.take("04-notice", page_size, |window, cx| {
+        let told = card::Told { title: "That did not work".into(), lines: vec!["clipboard: busy".into()] };
+        let told = cx.new(|_| told);
+        cx.new(|cx| card::NoticeCard::new(s, told, MONITOR, window, cx))
+    });
+    let s = studio.clone();
     album.take("09-replay", page_size, |window, cx| cx.new(|cx| card::ReplayCard::new(s, MONITOR, window, cx)));
     let (s, t) = (studio.clone(), small);
     album.take("10-library", page_size, |window, cx| cx.new(|cx| library::LibraryScreen::new(s, t, window, cx)));
@@ -203,4 +221,74 @@ fn every_screen_draws_in_dark() {
 #[test]
 fn every_screen_draws_in_light() {
     draw_all(&mut Album::new(Shade::Light, "light"));
+}
+
+/// The marking screen in a window, with what it told in the end.
+fn marking(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<EditEvent>>>, &mut VisualTestContext) {
+    let studio = cx.update(|cx| {
+        allied_gpui::init(cx).unwrap();
+        let (mut system, places) = (system(&Arc::new(Asked::default())), places("marking"));
+        system.screen = Arc::new(Desktop);
+        cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx))
+    });
+    let shot = Shot { area: DESKTOP, picture: page(), pointer: None };
+    let document = Document::new(Arc::new(shot), REGION, true).unwrap();
+    let (screen, cx) =
+        cx.add_window_view(|window, cx| edit::EditScreen::new(studio, document, None, &MONITOR, window, cx));
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let heard = told.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&screen, move |_, event: &EditEvent, _| heard.borrow_mut().push(event.clone())).detach();
+    });
+    cx.run_until_parked();
+    (told, cx)
+}
+
+fn drag(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {
+    let view = View::of_monitor(&MONITOR, (0, 0));
+    let (from, to, held) = (view.to_window(from), view.to_window(to), Modifiers::default());
+    cx.simulate_mouse_move(from, None, held);
+    cx.simulate_mouse_down(from, MouseButton::Left, held);
+    cx.simulate_mouse_move(to, MouseButton::Left, held);
+    cx.simulate_mouse_up(to, MouseButton::Left, held);
+}
+
+#[gpui_kit::test]
+fn a_chosen_region_is_resized_and_moved_with_the_mouse(cx: &mut TestAppContext) {
+    let (told, cx) = marking(cx);
+    // the right edge outwards, the upper left corner inwards, then the whole frame
+    drag(cx, (1040.0, 370.0), (1140.0, 370.0));
+    drag(cx, (240.0, 160.0), (300.0, 200.0));
+    drag(cx, (700.0, 400.0), (680.0, 390.0));
+    cx.simulate_keystrokes("enter");
+    let told = told.borrow();
+    let Some(EditEvent::Done { document, .. }) = told.last() else { panic!("Enter did not finish") };
+    assert_eq!(document.frame(), Area { left: 280, top: 190, width: 840, height: 380 });
+}
+
+#[gpui_kit::test]
+fn escape_gives_the_picture_up(cx: &mut TestAppContext) {
+    let (told, cx) = marking(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(matches!(told.borrow().as_slice(), [EditEvent::Cancel]));
+}
+
+#[gpui_kit::test]
+fn escape_puts_the_tool_down_before_it_gives_up(cx: &mut TestAppContext) {
+    let (told, cx) = marking(cx);
+    cx.simulate_keystrokes("a escape");
+    assert!(told.borrow().is_empty());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(told.borrow().len(), 1);
+}
+
+#[gpui_kit::test]
+fn marks_are_not_dropped_by_one_press(cx: &mut TestAppContext) {
+    let (told, cx) = marking(cx);
+    cx.simulate_keystrokes("a");
+    drag(cx, (400.0, 300.0), (600.0, 400.0));
+    cx.simulate_keystrokes("escape escape");
+    assert!(told.borrow().is_empty());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(told.borrow().len(), 1);
 }

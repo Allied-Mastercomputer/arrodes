@@ -233,8 +233,8 @@ dependencies = [
 
 [[package]]
 name = "allied-gpui"
-version = "0.16.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.16.0#ccc8c03c00ac2ad1e3f6c725447bc3f868db7b5a"
+version = "0.17.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.17.0#b258be73d0f6119727bf35c76922e9b38856f8bd"
 dependencies = [
  "am-tokens",
  "gpui-kit",
@@ -257,8 +257,8 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "am-tokens"
-version = "0.16.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.16.0#ccc8c03c00ac2ad1e3f6c725447bc3f868db7b5a"
+version = "0.17.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.17.0#b258be73d0f6119727bf35c76922e9b38856f8bd"
 
 [[package]]
 name = "android_system_properties"
@@ -408,12 +408,13 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "arrodes"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allied-gpui",
  "am-tokens",
  "arrodes-core",
  "arrodes-windows",
+ "embed-resource",
  "futures-channel",
  "futures-util",
  "gpui-kit",
@@ -424,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.24",
@@ -433,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-windows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "arrodes-core",

@@ -113,6 +113,7 @@ pub fn flip_rows(pixels: &mut [u8], width: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bitmap::Bitmap;
 
     const WHITE: Bgra = [255, 255, 255, 255];
 
@@ -149,5 +150,15 @@ mod tests {
         let mut pixels = vec![1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
         flip_rows(&mut pixels, 1);
         assert_eq!(pixels, [3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn nothing_is_drawn_where_there_is_nothing() {
+        let mut picture = Bitmap::filled(4, 4, [0; 4]);
+        picture.picture().stamp(1, 1, 0, &[255], [255; 4]);
+        picture.picture().stamp(3, 3, 2, &[255; 4], [255; 4]);
+        assert_eq!(picture.bgra()[..60], [0; 60]);
+        assert_eq!(picture.bgra()[60..63], [255; 3]);
+        flip_rows(&mut [], 0);
     }
 }

@@ -1,11 +1,14 @@
 //! The small main window.
 
 use allied_gpui::{
-    ActionTile, Button, Icon, Look, MediaTile, OptionList, OptionRow, Segmented, Select, Styling, Switch, Tone,
-    WindowFrame,
+    ActionTile, Button, Icon, Look, MediaTile, Note, NoteTone, OptionList, OptionRow, Segmented, Select, Styling,
+    Switch, Tone, WindowFrame,
 };
 use arrodes_core::settings::{hotkey_text, Deed, Settings, Source};
-use gpui_kit::{div, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled, Window};
+use gpui_kit::{
+    div, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window,
+};
 
 use super::support::{act, change, cover, keep_out, title_bar};
 use super::thumbs::Thumbs;
@@ -14,6 +17,8 @@ use crate::words::Words;
 
 /// Recent things shown.
 const RECENT: usize = 3;
+/// One column each, also while there are fewer.
+const RECENT_COLUMNS: u16 = 3;
 /// The delays offered, in seconds.
 const DELAYS: [u64; 3] = [0, 3, 5];
 
@@ -21,6 +26,10 @@ const DELAYS: [u64; 3] = [0, 3, 5];
 type Field = fn(&mut Settings) -> &mut bool;
 
 pub enum HomeEvent {
+    /// The window goes first: it would stand in the way of what is captured.
+    Begin(Purpose),
+    /// The window is closed, and the app goes on in the tray. A window that closed itself could not tell it any more.
+    Closed,
     Settings,
     Library,
     Steps,
@@ -50,6 +59,7 @@ impl HomeScreen {
         .detach();
         let mut screen = Self { studio, thumbs, copied: None };
         screen.follow(cx);
+        screen.studio.update(cx, Studio::check_microphone);
         screen
     }
 
@@ -57,12 +67,6 @@ impl HomeScreen {
         let recent: Vec<_> = self.studio.read(cx).entries().iter().take(RECENT).cloned().collect();
         self.copied = None;
         self.thumbs.update(cx, |thumbs, cx| thumbs.read(recent, cx));
-    }
-
-    /// Closes the window first: it would stand in the way of what is captured.
-    fn begin(&self, purpose: Purpose, window: &mut Window, cx: &mut Context<'_, Self>) {
-        window.remove_window();
-        self.studio.update(cx, |studio, cx| studio.begin(purpose, cx));
     }
 
     /// What can be taken from the source, with its names.
@@ -92,7 +96,7 @@ impl HomeScreen {
     }
 
     fn switches(&self, words: Words, cx: &Context<'_, Self>) -> OptionList {
-        let s = self.studio.read(cx).settings();
+        let (s, mute) = (self.studio.read(cx).settings(), self.studio.read(cx).is_mute());
         let rows: [(&'static str, Icon, &'static str, &'static str, bool, Field); 6] = [
             ("mic", Icon::Microphone, words.microphone(), words.default_microphone(), s.microphone, |s| {
                 &mut s.microphone
@@ -114,7 +118,12 @@ impl HomeScreen {
                     screen.studio.update(cx, |studio, cx| studio.change_settings(|s| *field(s) = on, cx));
                 }),
             );
-            OptionRow::new(label, switch).icon(icon).value(if on { value } else { words.off() })
+            let row = OptionRow::new(label, switch).icon(icon).value(if on { value } else { words.off() });
+            if id == "mic" && mute {
+                row.warning(words.no_microphone())
+            } else {
+                row
+            }
         }))
     }
 
@@ -137,10 +146,10 @@ impl HomeScreen {
                     screen.studio.update(cx, |studio, cx| studio.copy_entry(&entry, cx));
                     cx.notify();
                 });
-                div().flex_1().min_w_0().child(MediaTile::new(id, cover(picture, cx), name, copy))
+                div().min_w_0().child(MediaTile::new(id, cover(picture, cx), name, copy))
             })
             .collect();
-        div().flex().gap(look.density.row_gap).children(tiles)
+        div().grid().grid_cols(RECENT_COLUMNS).gap(look.density.row_gap).children(tiles)
     }
 }
 
@@ -163,9 +172,9 @@ impl Render for HomeScreen {
             .icon_only(Icon::Gear)
             .tone(Tone::Ghost)
             .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Settings)));
-        let title = title_bar("Arrodes", |window, _| window.remove_window(), cx)
+        let title = title_bar("Arrodes", act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Closed)), cx)
             .action(gear)
-            .minimize(|window, _| window.remove_window());
+            .minimize(|window, _| window.minimize_window());
         let picks = div()
             .flex()
             .items_center()
@@ -197,7 +206,7 @@ impl Render for HomeScreen {
                     Icon::Camera,
                     words.capture(),
                     keys(Deed::Picture),
-                    act(cx, |screen: &mut Self, window, cx| screen.begin(Purpose::Picture, window, cx)),
+                    act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Begin(Purpose::Picture))),
                 )
                 .primary(),
             )
@@ -207,10 +216,18 @@ impl Render for HomeScreen {
                     Icon::Record,
                     words.record(),
                     keys(Deed::Video),
-                    act(cx, |screen: &mut Self, window, cx| screen.begin(Purpose::Video, window, cx)),
+                    act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Begin(Purpose::Video))),
                 )
                 .live(),
             );
+        // a hotkey that does nothing is told where the person looks for it
+        let taken: Vec<String> = studio
+            .refused_hotkeys()
+            .iter()
+            .filter(|deed| matches!(deed, Deed::Picture | Deed::Video))
+            .map(|deed| keys(*deed))
+            .collect();
+        let taken = (!taken.is_empty()).then(|| words.keys_are_taken(&taken.join(", ")));
         let more = div()
             .flex()
             .gap(d.row_gap)
@@ -221,10 +238,13 @@ impl Render for HomeScreen {
                     .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Steps))),
             )
             .child(
-                Button::new("replay", words.save_last_moments())
-                    .tone(Tone::Secondary)
-                    .wide()
-                    .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Replay))),
+                Button::new(
+                    "replay",
+                    if settings.replay { words.save_last_moments() } else { words.keep_last_moments() },
+                )
+                .tone(Tone::Secondary)
+                .wide()
+                .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Replay))),
             );
         let library = Button::new("library", words.open_library())
             .tone(Tone::Link)
@@ -235,6 +255,10 @@ impl Render for HomeScreen {
                 .flex_col()
                 .gap(d.section_gap)
                 .p(d.panel_padding)
+                .id("home")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .child(
                     Segmented::new(
                         "source",
@@ -249,6 +273,7 @@ impl Render for HomeScreen {
                 )
                 .child(picks)
                 .child(actions)
+                .children(taken.map(|text| Note::new(text).tone(NoteTone::Warning)))
                 .child(more)
                 .child(
                     div()

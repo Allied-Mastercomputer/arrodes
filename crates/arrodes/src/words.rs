@@ -55,7 +55,7 @@ words! {
     open_library: "Mở thư viện", "Open the library";
     record_steps: "Ghi từng bước", "Record steps";
     save_last_moments: "Lưu đoạn vừa xảy ra", "Save the last moments";
-    pick_hint: "Kéo để chọn vùng, hoặc bấm vào khung đang sáng", "Drag a region, or click the lit frame";
+    pick_hint: "Kéo để chọn vùng, hoặc bấm vào một cửa sổ. Esc: hủy", "Drag a region, or click a window. Esc: cancel";
     select: "Chọn", "Select";
     line: "Đường", "Line";
     frame: "Khung", "Box";
@@ -63,10 +63,9 @@ words! {
     text: "Chữ", "Text";
     blur: "Làm mờ", "Blur";
     pick_again: "Chọn lại", "Pick again";
-    save: "Lưu", "Save";
     copy: "Chép", "Copy";
     copied: "Đã chép", "Copied";
-    copied_follows: "Đã chép. Vẽ thêm thì bản chép tự cập nhật, Ctrl + V là dán", "Copied. New marks are copied too; press Ctrl + V to paste";
+    done_hint: "Kéo cạnh để đổi vùng. Xong là chép và lưu vào Ảnh\\Arrodes; Esc để hủy", "Pull an edge to change the region. Done copies it and saves it in Pictures\\Arrodes; Esc cancels";
     annotate: "Đánh dấu", "Annotate";
     merge: "Ghép ảnh", "Join pictures";
     add_picture: "Thêm ảnh", "Add a picture";
@@ -87,7 +86,7 @@ words! {
     keep_recording_steps: "Ghi tiếp", "Go on recording";
     with_machine: "Kèm thông tin máy", "Add details of this machine";
     copy_markdown: "Chép Markdown", "Copy as Markdown";
-    no_steps: "Chưa có bước nào. Bấm Ghi tiếp rồi thao tác trên app cần test", "No steps yet. Press Go on recording, then use the app under test";
+    no_steps: "Chưa có bước nào", "No steps yet";
     library: "Thư viện", "Library";
     everything: "Tất cả", "All";
     pictures: "Ảnh", "Pictures";
@@ -103,8 +102,6 @@ words! {
     limit_hint: "File xuất ra luôn nhỏ hơn mức này", "Exported files stay under it";
     frames_per_second: "Số hình mỗi giây", "Frames a second";
     without_fit: "Khi không bật Vừa Discord", "When Fit Discord is off";
-    countdown: "Đếm ngược trước khi quay", "Count down before recording";
-    no_countdown: "Không đếm", "No count";
     keys_place: "Chỗ hiện phím", "Where keys show";
     bottom_center: "Dưới, giữa", "Bottom, centre";
     bottom_left: "Dưới, trái", "Bottom, left";
@@ -116,7 +113,7 @@ words! {
     name_window: "Tên cửa sổ + giờ", "Window name + time";
     throw_away: "Tự xóa file cũ", "Delete old files";
     throw_away_hint: "Chỉ xóa file do Arrodes tạo, và nằm trong thùng rác", "Only files made by Arrodes; they go to the bin";
-    never: "Không", "None";
+    never: "Không bao giờ", "Never";
     follow_system: "Theo Windows", "As Windows";
     open_at_login: "Mở cùng Windows", "Start with Windows";
     open_at_login_hint: "Nằm sẵn dưới khay", "Waits in the tray";
@@ -136,7 +133,6 @@ words! {
     quit: "Thoát", "Quit";
     video_ready: "Đã chép video, Ctrl + V để gửi", "Video copied; press Ctrl + V to send it";
     replay_saved: "Đã lưu và chép đoạn vừa xảy ra", "The last moments are saved and copied";
-    replay_is_off: "Chưa bật giữ đoạn vừa xảy ra", "Keeping the last moments is off";
     steps_saved: "Đã lưu các bước", "Steps saved";
     recording_ended: "Quay đã tự dừng, phần đã quay vẫn được giữ", "The recording ended by itself; what was recorded is kept";
     failed: "Không làm được", "That did not work";
@@ -156,13 +152,14 @@ words! {
     drag_or_paste: "Kéo ảnh thả vào chat, hoặc Ctrl + V", "Drag it into a chat, or press Ctrl + V";
     paste_it: "Ctrl + V để gửi", "Press Ctrl + V to send it";
     join: "Ghép", "Join";
-    saved_to_pictures: "Đã lưu vào thư mục Ảnh", "Saved to Pictures";
+    copied_and_saved: "Đã chép và lưu", "Copied and saved";
+    hide_this: "Ẩn thẻ này", "Hide this card";
     close_card: "Đóng thẻ", "Close the card";
     watch_and_trim: "Xem và cắt", "View and trim";
     folder: "Thư mục", "Folder";
     keeping_is_off: "Đang tắt", "Turned off";
-    turn_off: "Tắt", "Off";
-    turn_on: "Bật", "On";
+    turn_off: "Tắt đi", "Turn off";
+    turn_on: "Bật lên", "Turn on";
     play: "Phát", "Play";
     does_not_fit: "Quá dài", "Too long";
     gif_detail: "Không có tiếng. Dung lượng hiện sau khi xuất", "No sound. The size shows after the export";
@@ -171,7 +168,8 @@ words! {
     picture_height: "Độ phân giải", "Resolution";
     video_copied: "Đã chép, Ctrl + V để gửi", "Copied; press Ctrl + V to send it";
     writing: "Đang xuất…", "Exporting…";
-    copy_this: "Chép bản này", "Copy this version";
+    copy_and_save: "Chép và lưu", "Copy and save";
+    unreadable_video: "Không đọc được video này. File có thể đã hỏng hoặc bị xóa", "This video cannot be read. The file may be damaged or gone";
     reading_video: "Đang đọc video…", "Reading the video…";
     today: "Hôm nay", "Today";
     yesterday: "Hôm qua", "Yesterday";
@@ -186,10 +184,17 @@ words! {
     in_pictures: "Ảnh và video", "Pictures and videos";
     lower_left: "Góc trái", "Left corner";
     monitor_with_pointer: "Màn có chuột", "With the mouse";
-    monitor_hint: "Khung xanh là màn sẽ được chụp hoặc quay", "The blue frame is the screen to capture or record";
+    window_hint: "Bấm vào một cửa sổ. Esc: hủy", "Click a window. Esc: cancel";
+    drop_marks: "Bấm Esc lần nữa để bỏ các nét đã vẽ", "Press Esc again to drop your marks";
+    keep_last_moments: "Giữ đoạn vừa xảy ra", "Keep the last moments";
+    still_running: "Arrodes vẫn đang chạy", "Arrodes is still running";
+    no_microphone: "Không nghe được micro. Kiểm tra dây cắm và quyền dùng micro của Windows", "The microphone cannot be heard. Check the plug and the microphone permission of Windows";
+    record_without_voice: "Không nghe được micro, video sẽ không có tiếng nói", "The microphone cannot be heard; the video will have no voice";
+    still_on_clipboard: "Ảnh vẫn đã chép, dán được", "The picture is still copied and can be pasted";
+    monitor_hint: "Bấm vào một màn hình. Esc: hủy", "Click a screen. Esc: cancel";
     step_words: "Mô tả bước", "What was done";
     remove_step: "Xóa bước này", "Remove this step";
-    no_steps_hint: "Bấm Ghi tiếp rồi thao tác trên app cần test", "Press Go on recording, then use the app under test";
+    no_steps_hint: "Bấm Bắt đầu rồi thao tác trên app cần test", "Press Start, then use the app under test";
     steps_hint: "Mỗi lần bấm chuột hay phím tắt là một bước", "Every click or hotkey is a step";
     clear_steps: "Xóa hết các bước", "Remove all steps";
     save_folder: "Lưu thư mục", "Save as a folder";
@@ -230,7 +235,31 @@ impl Words {
 
     #[must_use]
     pub fn press_start(self, width: u32, height: u32) -> String {
-        say!(self, "{width} × {height}. Bấm Bắt đầu để đếm ngược", "{width} × {height}. Press Start to count down")
+        say!(self, "{width} × {height}. Bấm Bắt đầu để quay", "{width} × {height}. Press Start to record")
+    }
+
+    #[must_use]
+    pub fn press_again_to_cancel(self, keys: &str) -> String {
+        say!(self, "Esc hoặc {keys} để hủy", "Esc or {keys} cancels")
+    }
+
+    #[must_use]
+    pub fn how_to_quit(self, keys: &str) -> String {
+        say!(
+            self,
+            "{keys} để chụp; bấm chuột phải vào icon cạnh đồng hồ để thoát",
+            "{keys} captures; right-click its icon by the clock to quit"
+        )
+    }
+
+    /// Hotkeys that another program holds.
+    #[must_use]
+    pub fn keys_are_taken(self, keys: &str) -> String {
+        say!(
+            self,
+            "{keys} đang bị app khác dùng. Đổi trong Cài đặt",
+            "{keys} is used by another app. Change it in Settings"
+        )
     }
 
     #[must_use]
@@ -304,6 +333,15 @@ impl Words {
     pub fn keys_belong_to(self, deed: Deed) -> String {
         let name = self.deed(deed);
         say!(self, "Phím này đang dùng cho: {name}", "These keys belong to: {name}")
+    }
+}
+
+#[cfg(test)]
+impl Words {
+    /// The name and the text of everything that is said, in this language.
+    pub fn all(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let english = self.0 == Language::English;
+        Self::ALL.iter().map(move |(name, vi, en)| (*name, if english { *en } else { *vi }))
     }
 }
 
@@ -381,5 +419,19 @@ mod tests {
     fn a_size_is_never_told_too_small() {
         assert_eq!(Words(Language::English).about_size(19_010_000), "About 19.1 MB");
         assert_eq!(Words(Language::Vietnamese).about_size(4_000_000), "Khoảng 4,0 MB");
+    }
+
+    #[test]
+    fn a_text_keeps_what_is_put_into_it() {
+        for words in [Words(Language::English), Words(Language::Vietnamese)] {
+            for text in [words.how_to_quit("K"), words.keys_are_taken("K"), words.replay_hint("K")] {
+                assert!(text.contains('K'), "{text}");
+            }
+            for place in [KeysPlace::Left, KeysPlace::Center, KeysPlace::Right] {
+                assert_ne!(words.keys_where(place), "");
+            }
+            assert!(Deed::ALL.iter().all(|deed| !words.deed_long(*deed).is_empty()));
+            assert!(Ink::ALL.iter().all(|ink| !words.ink(*ink).is_empty()));
+        }
     }
 }

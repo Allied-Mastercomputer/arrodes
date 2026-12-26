@@ -136,6 +136,8 @@ pub trait Replay: Send {
 /// Records the screen.
 pub trait Recorder: Send + Sync {
     fn start(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>>;
+    /// Why the microphone cannot be heard: none is plugged in, or the system keeps it from the app. It may take a moment.
+    fn microphone_problem(&self) -> Option<String>;
     /// Keeps the last `keep` of `plan`; its path is not used.
     fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>>;
 }
@@ -169,7 +171,8 @@ pub trait Files: Send + Sync {
     fn discard(&self, path: &Path) -> PortResult<()>;
     /// Drags files out of the app until the mouse button goes up; another program takes them as an upload. It needs the
     /// thread of the interface and holds it, while the windows go on being drawn.
-    fn drag_out(&self, paths: &[PathBuf]) -> PortResult<()>;
+    /// `picture` goes along with the pointer.
+    fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<()>;
 }
 
 /// What reaches the app from outside its windows.
@@ -180,6 +183,8 @@ pub enum Call {
     /// The tray icon was clicked, or the app was started a second time.
     Open,
     Quit,
+    /// Escape was pressed while it was asked for with [`Shell::hear_escape`].
+    Escape,
 }
 
 /// The words of the tray menu.
@@ -198,6 +203,8 @@ pub trait Shell {
     fn set_words(&mut self, words: TrayWords) -> PortResult<()>;
     /// Whether the system starts the app, with `IN_TRAY`, when the person signs in.
     fn set_open_at_login(&mut self, open: bool) -> PortResult<()>;
+    /// Whether Escape reaches the app from every window. Other programs miss it in the meantime.
+    fn hear_escape(&mut self, hear: bool);
     /// The tray icon shows whether a recording runs.
     fn set_recording(&mut self, recording: bool);
     fn next_call(&mut self) -> Option<Call>;
@@ -217,6 +224,12 @@ pub trait OwnWindows: Send + Sync {
     fn let_clicks_through(&self, window: isize, through: bool);
     /// Moves a window and gives it a size, in desktop pixels.
     fn place(&self, window: isize, area: Area);
+    /// Gives a window a size and leaves it where it is.
+    fn resize(&self, window: isize, width: u32, height: u32);
+    /// The window follows the pointer until the mouse button goes up. Returns at once.
+    fn start_move(&self, window: isize);
+    /// The window comes and goes without the animation of the system.
+    fn stand_still(&self, window: isize);
 }
 
 /// Everything a system provides, handed to the app once at the start.

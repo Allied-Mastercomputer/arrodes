@@ -28,3 +28,14 @@ impl AssetSource for Assets {
         SharedAssets.list(path)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mark_stands_beside_the_shared_drawings() {
+        assert!(Assets.load(MARK).unwrap().is_some());
+        assert_eq!(Assets.list("").unwrap(), SharedAssets.list("").unwrap());
+    }
+}

@@ -16,6 +16,9 @@ image = { version = "0.25", default-features = false }
 jiff = "0.2"
 raw-window-handle = "0.6"
 
+[build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(windows)'.dependencies]
 arrodes-windows.workspace = true
 

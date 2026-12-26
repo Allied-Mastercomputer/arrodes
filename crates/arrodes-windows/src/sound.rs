@@ -107,6 +107,20 @@ impl Drop for Sound {
     }
 }
 
+/// Why the microphone cannot be heard, if so. It is only opened, not listened to.
+pub fn microphone_problem() -> Option<String> {
+    let _ = wasapi::initialize_mta();
+    let open = || -> Result<(), WasapiError> {
+        let device = DeviceEnumerator::new()?.get_default_device(Direction::Capture)?;
+        let mut client = device.get_iaudioclient()?;
+        let format = WaveFormat::new(32, 32, SampleType::Float, RATE as usize, CHANNELS as usize, None);
+        let (period, _) = client.get_device_period()?;
+        let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: period };
+        client.initialize_client(&format, Direction::Capture, mode, None)
+    };
+    open().err().map(|error| error.to_string())
+}
+
 /// Listens whenever the source is on. The device is closed while it is off, so Windows shows no microphone in use.
 fn follow(source: &Source, direction: Direction, stop: &AtomicBool) -> Result<(), WasapiError> {
     let _ = wasapi::initialize_mta();

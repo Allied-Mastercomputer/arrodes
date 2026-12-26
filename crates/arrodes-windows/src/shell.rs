@@ -2,12 +2,13 @@
 
 use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayWords, IN_TRAY};
 use arrodes_core::settings::{Deed, Hotkeys};
-use global_hotkey::hotkey::HotKey;
+use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows::core::{w, HSTRING};
+use windows::core::{w, HSTRING, PCSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
@@ -25,6 +26,8 @@ struct Entries {
 pub struct WindowsShell {
     manager: GlobalHotKeyManager,
     hotkeys: Vec<(HotKey, Deed)>,
+    /// While Escape is asked for.
+    escape: Option<HotKey>,
     tray: Option<(TrayIcon, Entries)>,
     recording: bool,
     first: FirstCopy,
@@ -32,8 +35,9 @@ pub struct WindowsShell {
 
 impl WindowsShell {
     pub fn new(first: FirstCopy) -> PortResult<Self> {
+        follow_dark_menus();
         let manager = GlobalHotKeyManager::new().map_err(|e| PortError::failed("hotkeys", e))?;
-        Ok(Self { manager, hotkeys: Vec::new(), tray: None, recording: false, first })
+        Ok(Self { manager, hotkeys: Vec::new(), escape: None, tray: None, recording: false, first })
     }
 
     fn menu_call(&self, event: &MenuEvent) -> Option<Call> {
@@ -105,6 +109,16 @@ impl Shell for WindowsShell {
             .map_err(|e| PortError::failed("start with Windows", e))
     }
 
+    fn hear_escape(&mut self, hear: bool) {
+        if let Some(old) = self.escape.take() {
+            let _ = self.manager.unregister(old);
+        }
+        if hear {
+            let escape = HotKey::new(None, Code::Escape);
+            self.escape = self.manager.register(escape).is_ok().then_some(escape);
+        }
+    }
+
     fn set_recording(&mut self, recording: bool) {
         if self.recording == recording {
             return;
@@ -117,6 +131,9 @@ impl Shell for WindowsShell {
 
     fn next_call(&mut self) -> Option<Call> {
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
+            if self.escape.is_some_and(|escape| escape.id() == event.id) {
+                return Some(Call::Escape);
+            }
             let deed = self.hotkeys.iter().find(|(hotkey, _)| hotkey.id() == event.id).map(|(_, deed)| *deed);
             if let (Some(deed), HotKeyState::Pressed) = (deed, event.state) {
                 return Some(Call::Deed(deed));
@@ -133,6 +150,25 @@ impl Shell for WindowsShell {
             }
         }
         self.first.was_called().then_some(Call::Open)
+    }
+}
+
+/// Menus of the system are light in a program that does not say that it knows the dark ones. Windows has no documented call
+/// for this; its own programs use these two, which have kept their numbers since version 1903. Without them the menu stays
+/// light.
+fn follow_dark_menus() {
+    /// Follow what the person has set for Windows.
+    const ALLOW_DARK: i32 = 1;
+    type SetMode = unsafe extern "system" fn(i32) -> i32;
+    type Flush = unsafe extern "system" fn();
+    // SAFETY: the functions are looked up by the numbers and called with the types they have in every version that has them.
+    unsafe {
+        let Ok(library) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
+        let numbered = |number: usize| GetProcAddress(library, PCSTR(number as *const u8));
+        if let (Some(set_mode), Some(flush)) = (numbered(135), numbered(136)) {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetMode>(set_mode)(ALLOW_DARK);
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Flush>(flush)();
+        }
     }
 }
 

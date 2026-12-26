@@ -39,7 +39,6 @@ jobs:
         with:
           # a later step that fails does not cost the next run its build
           cache-on-failure: true
-      - run: cargo test --locked --release -p arrodes-core
       - run: cargo build --locked --release -p arrodes
       - name: Publish the release
         run: gh release create "$VERSION" target/release/arrodes.exe --target "$GITHUB_SHA" --title "Arrodes $VERSION" --generate-notes

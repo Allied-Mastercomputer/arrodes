@@ -275,9 +275,6 @@ impl Document {
 /// The typeface of text marks, on the screen and in the saved picture alike.
 pub const LETTERS: &str = "Segoe UI";
 
-/// The clipboard follows the marks once the hand has rested this long.
-pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
-
 /// The side of the blocks that hide something, in pixels.
 pub const BLUR_BLOCK: u32 = 12;
 
@@ -349,5 +346,12 @@ mod tests {
         let strokes = Mark { shape: Shape::Arrow, ..line() }.strokes();
         assert_eq!(strokes.len(), 3);
         assert!(strokes[1..].iter().all(|(wing, tip)| *tip == (30.0, 12.0) && wing.0 < 30.0));
+    }
+
+    #[test]
+    fn every_weight_is_heavier_than_the_one_before() {
+        let [small, medium, large] = Weight::ALL;
+        assert!(small.line() < medium.line() && medium.line() < large.line());
+        assert!(small.text() < medium.text() && medium.text() < large.text());
     }
 }

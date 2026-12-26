@@ -458,6 +458,10 @@ impl Recorder for WindowsRecorder {
         Ok(Box::new(WindowsTake { capture, path }))
     }
 
+    fn microphone_problem(&self) -> Option<String> {
+        crate::sound::microphone_problem()
+    }
+
     fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>> {
         let rolling = Rolling::new(keep).map_err(|e| PortError::failed("folder", e))?;
         let parts = rolling.parts();

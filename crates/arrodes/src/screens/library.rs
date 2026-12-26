@@ -1,14 +1,20 @@
 //! Everything the person has made.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::SystemTime;
 
-use allied_gpui::{Button, EmptyState, Field, Icon, Look, MediaTile, Segmented, Tone, WindowBar, WindowFrame};
+use allied_gpui::{
+    Button, EmptyState, Field, Icon, Look, MediaTile, Segmented, SelectionFrame, Tone, WindowBar, WindowFrame,
+};
 use arrodes_core::library::{Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    div, prelude::FluentBuilder, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    MouseButton, MouseMoveEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    canvas, div, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::support::{act, change, cover, hint, title_bar};
@@ -23,6 +29,8 @@ pub enum LibraryEvent {
     Merge(Vec<PathBuf>),
     Watch(PathBuf),
     Annotate(PathBuf),
+    /// Opens a folder of steps.
+    Show(PathBuf),
 }
 
 pub struct LibraryScreen {
@@ -31,6 +39,20 @@ pub struct LibraryScreen {
     filter: Filter,
     search: Entity<InputState>,
     chosen: Vec<PathBuf>,
+    /// Where each tile stands in the window.
+    places: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
+    /// Where the room for the tiles stands in the window.
+    room: Rc<Cell<Bounds<Pixels>>>,
+    hold: Option<Hold>,
+    focus: FocusHandle,
+}
+
+/// What a pressed mouse button has hold of.
+enum Hold {
+    /// A tile, pressed here: it is dragged out once the pointer has gone far enough.
+    Tile(PathBuf, Point<Pixels>),
+    /// The empty room: tiles are chosen by a frame drawn around them. `before` stays chosen.
+    Room { from: Point<Pixels>, to: Point<Pixels>, before: Vec<PathBuf> },
 }
 
 impl EventEmitter<LibraryEvent> for LibraryScreen {}
@@ -59,7 +81,18 @@ impl LibraryScreen {
             }
         })
         .detach();
-        let mut screen = Self { studio, thumbs, filter: Filter::default(), search, chosen: Vec::new() };
+        let mut screen = Self {
+            studio,
+            thumbs,
+            filter: Filter::default(),
+            search,
+            chosen: Vec::new(),
+            places: Rc::default(),
+            room: Rc::default(),
+            hold: None,
+            focus: cx.focus_handle(),
+        };
+        window.focus(&screen.focus, cx);
         screen.follow(cx);
         screen
     }
@@ -100,17 +133,112 @@ impl LibraryScreen {
             Some(thumb) => tile.tag(thumb.tag),
             None => tile,
         };
-        div().id(gpui_kit::SharedString::from(format!("drag-{id}"))).min_w_0().child(tile).on_mouse_move(cx.listener(
-            move |screen, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    // everything chosen goes along when the dragged one is chosen
-                    let chosen = screen.chosen.contains(&dragged);
-                    let paths = if chosen { screen.chosen.clone() } else { vec![dragged.clone()] };
-                    screen.studio.update(cx, |studio, cx| studio.drag_out(paths, cx));
-                }
+        let places = self.places.clone();
+        let (here, kind) = (entry.path.clone(), entry.kind);
+        let measure = canvas(
+            move |bounds, _, _| {
+                places.borrow_mut().insert(here, bounds);
             },
-        ))
+            |_, (), _, _| {},
+        );
+        div()
+            .id(gpui_kit::SharedString::from(format!("drag-{id}")))
+            .relative()
+            .min_w_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |screen, event: &MouseDownEvent, _, cx| {
+                    if event.click_count == 2 {
+                        screen.hold = None;
+                        let path = dragged.clone();
+                        cx.emit(opening(kind, path));
+                    } else {
+                        screen.hold = Some(Hold::Tile(dragged.clone(), event.position));
+                    }
+                    // the room behind it is not what was pressed
+                    cx.stop_propagation();
+                }),
+            )
+            .child(measure.absolute().top_0().left_0().size_full())
+            .child(tile)
     }
+
+    fn follow_pointer(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.hold = None;
+            return;
+        }
+        match &mut self.hold {
+            Some(Hold::Tile(path, from)) => {
+                let way = event.position - *from;
+                if way.x.abs().max(way.y.abs()) < Look::of(cx).density.inset {
+                    return;
+                }
+                let path = path.clone();
+                self.hold = None;
+                self.drag_out(path, cx);
+            }
+            Some(Hold::Room { from, to, before }) => {
+                *to = event.position;
+                let frame = between(*from, *to);
+                let mut chosen = before.clone();
+                for (path, bounds) in self.places.borrow().iter() {
+                    if bounds.intersects(&frame) && !chosen.contains(path) {
+                        chosen.push(path.clone());
+                    }
+                }
+                self.chosen = chosen;
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    /// Everything chosen goes along when the dragged one is chosen.
+    fn drag_out(&self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        let entry = self.studio.read(cx).entries().iter().find(|entry| entry.path == path);
+        let small = entry.and_then(|entry| self.thumbs.read(cx).get(entry)).and_then(|thumb| thumb.small.clone());
+        let paths = if self.chosen.contains(&path) { self.chosen.clone() } else { vec![path] };
+        self.studio.update(cx, |studio, cx| studio.drag_out(paths, small, cx));
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        match event.keystroke.key.as_str() {
+            "a" if event.keystroke.modifiers.control => {
+                let entries = self.studio.read(cx).entries();
+                self.chosen = entries.iter().filter(|e| self.filter.takes(e)).map(|e| e.path.clone()).collect();
+            }
+            "enter" => {
+                if let [entry] = self.chosen_entries(cx).as_slice() {
+                    cx.emit(opening(entry.kind, entry.path.clone()));
+                }
+            }
+            "escape" => self.chosen.clear(),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// The frame drawn around tiles, inside the room.
+    fn frame(&self) -> Option<Bounds<Pixels>> {
+        let Some(Hold::Room { from, to, .. }) = &self.hold else { return None };
+        let room = self.room.get();
+        let frame = between(*from, *to).intersect(&room);
+        (from != to).then(|| Bounds { origin: frame.origin - room.origin, ..frame })
+    }
+}
+
+/// What opens a file: marks for a picture, the strip for a video, the folder for steps.
+fn opening(kind: Kind, path: PathBuf) -> LibraryEvent {
+    match kind {
+        Kind::Picture => LibraryEvent::Annotate(path),
+        Kind::Video => LibraryEvent::Watch(path),
+        Kind::Steps => LibraryEvent::Show(path),
+    }
+}
+
+fn between(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds::from_corners(a.min(&b), a.max(&b))
 }
 
 /// When a file was made, the way people say it.
@@ -128,6 +256,7 @@ fn when(time: SystemTime, words: Words) -> String {
 }
 
 impl Render for LibraryScreen {
+    #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
@@ -136,6 +265,9 @@ impl Render for LibraryScreen {
         let shown: Vec<Entry> = studio.entries().iter().filter(|entry| self.filter.takes(entry)).cloned().collect();
         let kinds = [None, Some(Kind::Picture), Some(Kind::Video), Some(Kind::Steps)];
         let shown_kind = kinds.iter().position(|kind| *kind == self.filter.kind).unwrap_or_default();
+        self.places.borrow_mut().clear();
+        let room = self.room.clone();
+        let measure = canvas(move |bounds, _, _| room.set(bounds), |_, (), _, _| {});
         let tiles: Vec<_> = shown.iter().map(|entry| self.tile(entry, words, cx)).collect();
         let none = tiles.is_empty();
         let chosen = self.chosen_entries(cx);
@@ -153,7 +285,12 @@ impl Render for LibraryScreen {
                     cx.notify();
                 }),
             ))
-            .end(div().w(look.part.field_width).child(Field::new(&self.search, words.find())));
+            .end(
+                div()
+                    .debug_selector(|| words.find().into())
+                    .w(look.part.field_width)
+                    .child(Field::new(&self.search, words.find())),
+            );
         let tip = if count > 0 { words.chosen(count) } else { words.library_hint().to_owned() };
         let bottom = WindowBar::bottom().child(hint(tip, cx)).when(count > 0, |bar| {
             bar.end(Button::new("discard", words.discard()).tone(Tone::Ghost).on_click(act(
@@ -191,19 +328,64 @@ impl Render for LibraryScreen {
             .child(top)
             .child(
                 div()
-                    .id("tiles")
+                    .relative()
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p(d.panel_padding)
-                    .child(div().grid().grid_cols(COLUMNS).gap(d.section_gap).children(tiles))
-                    .when(none, |tiles| {
-                        tiles.child(EmptyState {
-                            title: words.nothing_found().into(),
-                            hint: words.nothing_found_hint().into(),
-                        })
-                    }),
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::key))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|screen, event: &MouseDownEvent, window, cx| {
+                            window.focus(&screen.focus, cx);
+                            if !event.modifiers.control {
+                                screen.chosen.clear();
+                            }
+                            let (at, before) = (event.position, screen.chosen.clone());
+                            screen.hold = Some(Hold::Room { from: at, to: at, before });
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(Self::follow_pointer))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|screen, _: &MouseUpEvent, _, cx| {
+                            screen.hold = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(measure.absolute().top_0().left_0().size_full())
+                    .child(
+                        div()
+                            .id("tiles")
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .p(d.panel_padding)
+                            .child(div().grid().grid_cols(COLUMNS).gap(d.section_gap).children(tiles))
+                            .when(none, |tiles| {
+                                tiles.child(EmptyState {
+                                    title: words.nothing_found().into(),
+                                    hint: words.nothing_found_hint().into(),
+                                })
+                            }),
+                    )
+                    .children(self.frame().map(SelectionFrame::new)),
             )
             .child(bottom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_is_told_the_way_people_say_it() {
+        let (now, day) = (SystemTime::now(), std::time::Duration::from_hours(24));
+        let words = Words(arrodes_core::settings::Language::English);
+        assert!(when(now, words).starts_with("Today, "));
+        assert!(when(now - day, words).starts_with("Yesterday, "));
+        assert!(when(now - 9 * day, words).starts_with("20"));
     }
 }

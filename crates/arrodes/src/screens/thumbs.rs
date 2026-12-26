@@ -16,6 +16,8 @@ use super::support::to_image;
 /// Pixels of a small picture: enough for a tile on a monitor at 200%.
 const WIDTH: u32 = 480;
 const HEIGHT: u32 = 300;
+/// Pixels of the picture beside the pointer when a file is dragged.
+pub const DRAGGED: (u32, u32) = (160, 100);
 
 /// A small picture and what is said on it.
 #[derive(Clone)]
@@ -23,6 +25,8 @@ pub struct Thumb {
     /// `None` when the file cannot be read.
     pub image: Option<Arc<RenderImage>>,
     pub tag: SharedString,
+    /// Goes along with the pointer when the file is dragged.
+    pub small: Option<Arc<Bitmap>>,
 }
 
 pub struct Thumbs {
@@ -76,5 +80,7 @@ fn read(system: &System, entry: &Entry) -> Thumb {
             (first, files.saturating_sub(1).to_string())
         }
     };
-    Thumb { image: picture.ok().map(|picture| to_image(&picture.fitted(WIDTH, HEIGHT))), tag: tag.into() }
+    let picture = picture.ok().map(|picture| picture.fitted(WIDTH, HEIGHT));
+    let small = picture.as_ref().map(|picture| Arc::new(picture.fitted(DRAGGED.0, DRAGGED.1)));
+    Thumb { image: picture.as_ref().map(to_image), tag: tag.into(), small }
 }

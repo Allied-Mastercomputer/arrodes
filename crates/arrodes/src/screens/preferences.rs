@@ -163,14 +163,6 @@ impl PreferencesScreen {
                 )
                 .detail(words.without_fit()),
                 Self::choice(
-                    "countdown",
-                    words.countdown(),
-                    &[(3, words.seconds(3)), (5, words.seconds(5)), (0, words.no_countdown().to_owned())],
-                    s.countdown,
-                    |s, v| s.countdown = v,
-                    cx,
-                ),
-                Self::choice(
                     "keys-place",
                     words.keys_place(),
                     &[

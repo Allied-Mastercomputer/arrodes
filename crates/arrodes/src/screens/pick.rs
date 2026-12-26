@@ -34,12 +34,14 @@ pub struct PickState {
     at: (i32, i32),
     /// The monitor chosen in the bar; `None` for the one with the pointer.
     monitor: Option<u64>,
+    /// The main window has asked what to take already, so nothing of it is asked again.
+    asked: bool,
 }
 
 impl PickState {
-    pub fn new(studio: Entity<Studio>, picking: Picking, at: (i32, i32)) -> Self {
+    pub fn new(studio: Entity<Studio>, picking: Picking, at: (i32, i32), asked: bool) -> Self {
         let source = picking.source;
-        Self { studio, picking, source, pick: Pick::default(), at, monitor: None }
+        Self { studio, picking, source, pick: Pick::default(), at, monitor: None, asked }
     }
 
     fn monitor_at(&self, place: (i32, i32)) -> Option<Monitor> {
@@ -128,6 +130,11 @@ impl PickScreen {
             Source::Monitor => 2,
         };
         let has_last = state.studio.read(cx).settings().last_region.is_some();
+        let cancel =
+            ToolButton::new("cancel", Icon::Close, words.cancel_key(), act(cx, |screen, _, cx| screen.cancel(cx)));
+        if state.asked {
+            return Toolbar::new().child(cancel.show_label());
+        }
         Toolbar::new()
             .child(Segmented::new(
                 "purpose",
@@ -156,12 +163,7 @@ impl PickScreen {
                     screen.tell(cx, |state, cx| state.finish(last.map(Area::from), cx));
                 },
             )))
-            .child(ToolButton::new(
-                "cancel",
-                Icon::Close,
-                words.cancel_key(),
-                act(cx, |screen, _, cx| screen.cancel(cx)),
-            ))
+            .child(cancel.show_label())
     }
 
     /// The bar with which a monitor is chosen by name.
@@ -345,7 +347,8 @@ impl Render for PickScreen {
                         .child(self.tools(cx))
                         .child(ScreenNote::new(match source {
                             Source::Monitor => words.monitor_hint(),
-                            Source::Window | Source::Region => words.pick_hint(),
+                            Source::Window => words.window_hint(),
+                            Source::Region => words.pick_hint(),
                         })),
                 )
             })
@@ -365,8 +368,8 @@ impl Render for PickScreen {
 }
 
 /// The shared state, made where the windows are opened.
-pub fn state(studio: &Entity<Studio>, picking: Picking, cx: &mut App) -> Entity<PickState> {
+pub fn state(studio: &Entity<Studio>, picking: Picking, asked: bool, cx: &mut App) -> Entity<PickState> {
     let at = studio.read(cx).system().screen.pointer();
     let studio = studio.clone();
-    cx.new(|_| PickState::new(studio, picking, at))
+    cx.new(|_| PickState::new(studio, picking, at, asked))
 }

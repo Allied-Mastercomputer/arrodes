@@ -196,8 +196,8 @@ pub struct Settings {
     pub webcam: bool,
     /// Seconds before a picture is taken, for menus that close when the pointer leaves.
     pub delay: u64,
-    /// Seconds before a recording starts.
-    pub countdown: u64,
+    /// Whether the person knows that the app goes on in the tray when its window is closed.
+    pub knows_tray: bool,
     pub fps: u32,
     /// The upload limit a fitted video stays under, in megabytes.
     pub limit_mb: u64,
@@ -237,7 +237,7 @@ impl Default for Settings {
             pointer: true,
             webcam: false,
             delay: 0,
-            countdown: 3,
+            knows_tray: false,
             fps: 30,
             limit_mb: 20,
             fit_limit: true,
@@ -341,6 +341,7 @@ mod tests {
         let keys = hotkey_from(held, "k").unwrap();
         assert_eq!(keys, "ctrl+shift+KeyK");
         assert_eq!(hotkey_text(&keys), "Ctrl + Shift + K");
+        assert_eq!(hotkey_text("alt+super+F9"), "Alt + Win + F9");
         assert_eq!(hotkey_from(Held::default(), "f9").as_deref(), Some("F9"));
         assert_eq!(hotkey_from(Held { shift: true, ..Held::default() }, "a"), None);
         assert_eq!(hotkey_from(held, "enter"), None);

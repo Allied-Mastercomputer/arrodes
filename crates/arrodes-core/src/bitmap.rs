@@ -76,7 +76,11 @@ impl Bitmap {
     pub fn crop(&self, area: Area) -> Option<Self> {
         let area = area.within(self.bounds())?;
         let (left, top) = (area.left.unsigned_abs(), area.top.unsigned_abs());
-        let bgra = (top..top + area.height).flat_map(|y| self.row(y, left, area.width).iter().copied()).collect();
+        // row by row: a desktop has tens of millions of bytes
+        let mut bgra = Vec::with_capacity(area.width as usize * area.height as usize * 4);
+        for y in top..top + area.height {
+            bgra.extend_from_slice(self.row(y, left, area.width));
+        }
         Some(Self { width: area.width, height: area.height, bgra })
     }
 
@@ -213,5 +217,13 @@ mod tests {
         let mut picture = halves();
         picture.pixelate(Area { left: 0, top: 0, width: 4, height: 2 }, 4);
         assert_eq!(picture.bgra(), [127, 0, 127, 255].repeat(8));
+    }
+
+    #[test]
+    fn a_picture_is_made_of_all_its_bytes_and_says_little_of_itself() {
+        assert!(Bitmap::new(2, 2, vec![0; 15]).is_none());
+        let picture = Bitmap::new(1, 1, vec![1, 2, 3, 4]).unwrap();
+        assert_eq!(picture.rgba(), [3, 2, 1, 4]);
+        assert_eq!(format!("{picture:?}"), "Bitmap(1 × 1)");
     }
 }

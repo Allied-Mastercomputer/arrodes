@@ -10,10 +10,10 @@ const SHORTEST: f32 = 6.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tool {
     /// Moves the frame and pulls its edges.
+    #[default]
     Select,
     Line,
     Frame,
-    #[default]
     Arrow,
     Text,
     Blur,
@@ -105,13 +105,19 @@ impl Editor {
         self.typing.as_ref()
     }
 
-    /// The edges can be pulled with every tool; `reach` is how near the pointer has to be.
+    /// What of the frame a press at `at` would take hold of. The edges can be pulled with every tool.
+    #[must_use]
+    pub fn grip(&self, at: Place, reach: i32) -> Option<Grip> {
+        let grip = Grip::at(self.document.frame(), round(at), reach);
+        grip.filter(|grip| self.tool == Tool::Select || *grip != Grip::Inside)
+    }
+
+    /// `reach` is how near the pointer has to be to an edge.
     pub fn press(&mut self, at: Place, reach: i32) {
         self.finish_typing();
         let whole = round(at);
         let frame = self.document.frame();
-        let grip = Grip::at(frame, whole, reach).filter(|grip| self.tool == Tool::Select || *grip != Grip::Inside);
-        if let Some(grip) = grip {
+        if let Some(grip) = self.grip(at, reach) {
             self.hold = Some(Hold::Framing { grip, from: whole, before: frame, now: frame });
         } else if self.tool == Tool::Text {
             self.typing = Some(Typing { at, text: String::new() });

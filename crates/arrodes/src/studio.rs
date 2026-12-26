@@ -9,7 +9,7 @@ use arrodes_core::bitmap::Bitmap;
 use arrodes_core::compose::{join, Layout};
 use arrodes_core::export::ExportPlan;
 use arrodes_core::library::{self, Entry};
-use arrodes_core::markup::{Document, SETTLE};
+use arrodes_core::markup::Document;
 use arrodes_core::port::{
     Call, Extras, Film, Monitor, PortError, PortResult, RecordPlan, Replay, Report, Shell, Shot, System, Take, POLL,
 };
@@ -47,6 +47,24 @@ pub enum Target {
     LastRegion,
 }
 
+/// How picking an area came to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickingEnd {
+    Cancelled,
+    /// A window follows at once in the place of the picking screen.
+    Replaced,
+    /// A count runs first, over the living desktop.
+    Counting,
+}
+
+/// The count between the choice of an area and its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waiting {
+    /// Seconds.
+    pub left: u64,
+    pub area: Area,
+}
+
 /// A frozen desktop on which an area is being picked.
 #[derive(Debug, Clone)]
 pub struct Picking {
@@ -81,13 +99,16 @@ pub enum Notice {
 #[derive(Debug, Clone)]
 pub enum StudioEvent {
     PickingStarted(Picking),
-    PickingEnded,
-    /// There is a picture, on the clipboard already when it was just taken. `edit`: the person chose the area by hand or
-    /// opened the file, so the marks are wanted next; else a small card is enough.
+    PickingEnded(PickingEnd),
+    /// The count before a picture has moved on or ended.
+    WaitingChanged,
+    CountGivenUp,
+    /// There is a picture. `edit`: the person chose the area by hand or opened a file, so the marks are wanted next and
+    /// nothing is kept before they are done; else it is copied and saved already, and a small card is enough.
     Captured {
         document: Document,
-        /// Where it is on disk.
-        file: PathBuf,
+        /// The file that holds it, when there is one.
+        file: Option<PathBuf>,
         edit: bool,
     },
     /// The recording has moved on: countdown, running, paused, closing, idle.
@@ -97,6 +118,8 @@ pub enum StudioEvent {
     StepsChanged,
     LibraryChanged,
     SettingsChanged,
+    /// The last moments are wanted, but they are not being kept.
+    ReplayWanted,
     Notice(Notice),
     /// The main window is wanted at the front.
     OpenRequested,
@@ -148,8 +171,13 @@ pub struct Studio {
     dragging: bool,
     /// The seconds of the countdown and of the recording the screens know of.
     told: (Option<u64>, Option<u64>),
-    /// Counts the changes of the open document, so that only the last one reaches the clipboard.
-    changes: u64,
+    /// What went wrong before anybody could be told.
+    early: Vec<String>,
+    waiting: Option<Waiting>,
+    /// Whether the microphone was found silent when it was looked at last.
+    mute: bool,
+    /// Ends the count when it goes.
+    counting: Option<Task<()>>,
     _poll: Task<()>,
 }
 
@@ -159,7 +187,11 @@ impl Studio {
     pub fn new(system: System, shell: Box<dyn Shell>, places: Places, cx: &mut Context<'_, Self>) -> Self {
         let (settings, problem) = match Settings::load(&places.settings) {
             Ok(settings) => (settings, None),
-            Err(error) => (Settings::default(), Some(error.to_string())),
+            Err(error) => {
+                // the next change would write over what the person had set
+                let _ = std::fs::copy(&places.settings, places.settings.with_extension("broken.toml"));
+                (Settings::default(), Some(error.to_string()))
+            }
         };
         let poll = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(POLL).await;
@@ -184,21 +216,27 @@ impl Studio {
             typing_hotkey: false,
             dragging: false,
             told: (None, None),
-            changes: 0,
+            early: Vec::new(),
+            waiting: None,
+            mute: false,
+            counting: None,
             _poll: poll,
         };
         studio.refused = studio.shell.set_hotkeys(&studio.settings.hotkeys);
         let words = studio.shell.set_words(studio.words().tray());
-        Self::report(words, cx);
-        if let Some(problem) = problem {
-            cx.emit(StudioEvent::Notice(Notice::Failed(problem)));
-        }
+        // nobody listens yet
+        studio.early = problem.into_iter().chain(words.err().map(|error| error.to_string())).collect();
         studio.follow_replay_setting(cx);
         studio.throw_away_outdated(cx);
         studio
     }
 
     // ---- what screens read ----
+
+    /// What went wrong at the start. It is handed out once.
+    pub fn take_early(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.early)
+    }
 
     #[must_use]
     pub fn settings(&self) -> &Settings {
@@ -264,22 +302,20 @@ impl Studio {
 
     // ---- picking and pictures ----
 
-    /// Starts a picture or a video from the source that is set, after the delay that is set.
+    /// Starts a picture or a video from the source that is set. While a count runs, it ends the count instead.
     pub fn begin(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
-        let delay = Duration::from_secs(self.settings.delay);
-        if delay.is_zero() {
-            self.begin_now(purpose, cx);
+        crate::log::note(format_args!("begin {purpose:?}"));
+        if self.counting.is_some() {
+            self.end_count(cx);
             return;
         }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |studio, cx| studio.begin_now(purpose, cx));
-        })
-        .detach();
-    }
-
-    fn begin_now(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
-        if self.picking.is_some() || !self.recording.session.is_idle() {
+        // the picking screen would stand in the way of the work that is recorded
+        let recorded = self.recording.plan.as_ref().map(|plan| plan.area);
+        if let Some(area) = recorded.filter(|_| purpose == Purpose::Picture && !self.recording.session.is_idle()) {
+            self.shoot_now(area, false, cx);
+            return;
+        }
+        if self.picking.is_some() || self.recording.plan.is_some() {
             return;
         }
         if purpose == Purpose::Picture && self.target == Target::Everything {
@@ -290,8 +326,13 @@ impl Studio {
         let Some(desktop) = around(&monitors) else { return };
         self.front = self.system.screen.front_title();
         let shot = self.system.screen.capture(desktop);
-        let Some(shot) = Self::report(shot, cx) else { return };
+        let Some(shot) = Self::report(shot, cx) else {
+            cx.emit(StudioEvent::PickingEnded(PickingEnd::Cancelled));
+            return;
+        };
+        crate::log::note(format_args!("captured {} x {}", desktop.width, desktop.height));
         let (source, windows) = (self.settings.source, self.system.screen.windows());
+        crate::log::note(format_args!("{} windows", windows.len()));
         let picking = Picking { purpose, source, shot: Arc::new(shot), monitors, windows };
         let known = self.known_target(&picking);
         self.picking = Some(picking.clone());
@@ -314,14 +355,20 @@ impl Studio {
         }
     }
 
+    /// Gives the picture up before its count is over.
+    fn end_count(&mut self, cx: &mut Context<'_, Self>) {
+        if self.counting.take().is_some() {
+            self.waiting = None;
+            self.shell.hear_escape(false);
+            cx.emit(StudioEvent::CountGivenUp);
+        }
+    }
+
     /// Every monitor in one picture.
     pub fn capture_everything(&mut self, cx: &mut Context<'_, Self>) {
         self.front = self.system.screen.front_title();
-        let monitors = self.system.screen.monitors();
-        let Some(desktop) = around(&monitors) else { return };
-        let shot = self.system.screen.capture(desktop);
-        if let Some(shot) = Self::report(shot, cx) {
-            self.keep_picture(&Arc::new(shot), desktop, false, cx);
+        if let Some(desktop) = around(&self.system.screen.monitors()) {
+            self.shoot(desktop, false, cx);
         }
     }
 
@@ -331,11 +378,80 @@ impl Studio {
             return;
         };
         self.front = self.system.screen.front_title();
-        let area = Area::from(region);
-        let shot = self.system.screen.capture(area);
-        if let Some(shot) = Self::report(shot, cx) {
-            self.keep_picture(&Arc::new(shot), area, false, cx);
+        self.shoot(region.into(), false, cx);
+    }
+
+    /// Takes a picture of `area` as it is after the delay that is set. The person sees the count in the meantime.
+    fn shoot(&mut self, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
+        let delay = self.settings.delay;
+        if delay == 0 {
+            self.shoot_now(area, edit, cx);
+            return;
         }
+        self.shell.hear_escape(true);
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            for left in (1..=delay).rev() {
+                let told = this.update(cx, |studio, cx| {
+                    studio.waiting = Some(Waiting { left, area });
+                    cx.emit(StudioEvent::WaitingChanged);
+                });
+                if told.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+            let _ = this.update(cx, |studio, cx| {
+                studio.waiting = None;
+                studio.shell.hear_escape(false);
+                cx.emit(StudioEvent::WaitingChanged);
+                studio.shoot_now(area, edit, cx);
+                // last: this ends the task that runs here
+                studio.counting = None;
+            });
+        }));
+    }
+
+    /// The whole desktop is taken, so the frame can still be pulled over more of it.
+    fn shoot_now(&mut self, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
+        let Some(desktop) = around(&self.system.screen.monitors()) else { return };
+        let shot = self.system.screen.capture(desktop);
+        match Self::report(shot, cx) {
+            Some(shot) => self.keep_picture(&Arc::new(shot), area, edit, cx),
+            None => cx.emit(StudioEvent::PickingEnded(PickingEnd::Cancelled)),
+        }
+    }
+
+    /// Looks whether the microphone can be heard, so that it is told before a recording and not after it.
+    pub fn check_microphone(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.settings.microphone {
+            return;
+        }
+        let recorder = self.system.recorder.clone();
+        Self::work(
+            cx,
+            move || recorder.microphone_problem(),
+            |studio, problem, cx| {
+                if let Some(problem) = &problem {
+                    crate::log::note(format_args!("microphone: {problem}"));
+                }
+                if std::mem::replace(&mut studio.mute, problem.is_some()) != problem.is_some() {
+                    cx.emit(StudioEvent::SettingsChanged);
+                    cx.emit(StudioEvent::RecordingChanged);
+                }
+            },
+        );
+    }
+
+    /// Whether a microphone is wanted that cannot be heard.
+    #[must_use]
+    pub fn is_mute(&self) -> bool {
+        self.settings.microphone && self.mute
+    }
+
+    /// The count before a picture, while it runs.
+    #[must_use]
+    pub fn waiting(&self) -> Option<Waiting> {
+        self.waiting
     }
 
     /// The answer of the picking screen, in desktop pixels.
@@ -352,14 +468,23 @@ impl Studio {
 
     fn take(&mut self, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
         let Some(picking) = self.picking.take() else { return };
-        cx.emit(StudioEvent::PickingEnded);
+        let delayed = self.settings.delay > 0;
+        let counting = delayed && picking.purpose == Purpose::Picture;
+        cx.emit(StudioEvent::PickingEnded(if counting { PickingEnd::Counting } else { PickingEnd::Replaced }));
         if edit {
             self.settings.last_region = Some(area.into());
             self.save_settings(cx);
         }
         match picking.purpose {
+            Purpose::Picture if delayed => self.shoot(area, edit, cx),
             Purpose::Picture => self.keep_picture(&picking.shot, area, edit, cx),
-            Purpose::Video => self.prepare_recording(area, &picking.monitors, cx),
+            Purpose::Video => {
+                self.prepare_recording(area, &picking.monitors, cx);
+                // with a delay nothing else has to be pressed
+                if delayed {
+                    self.count_down(self.settings.delay, cx);
+                }
+            }
         }
     }
 
@@ -393,7 +518,7 @@ impl Studio {
 
     pub fn cancel_picking(&mut self, cx: &mut Context<'_, Self>) {
         if self.picking.take().is_some() {
-            cx.emit(StudioEvent::PickingEnded);
+            cx.emit(StudioEvent::PickingEnded(PickingEnd::Cancelled));
         }
     }
 
@@ -402,8 +527,10 @@ impl Studio {
             Self::report::<()>(Err(PortError::EmptyArea), cx);
             return;
         };
-        self.copy_document(&document, cx);
-        let file = self.save_document(&document, cx);
+        let file = (!edit).then(|| {
+            self.copy_document(&document, cx);
+            self.save_document(&document, cx)
+        });
         cx.emit(StudioEvent::Captured { document, file, edit });
     }
 
@@ -415,25 +542,14 @@ impl Studio {
             move || files.load_picture(&path),
             |_, picture, cx| {
                 if let Some(picture) = Self::report(picture, cx) {
-                    cx.emit(StudioEvent::Captured { document: Document::of_picture(picture), file, edit: true });
+                    cx.emit(StudioEvent::Captured {
+                        document: Document::of_picture(picture),
+                        file: Some(file),
+                        edit: true,
+                    });
                 }
             },
         );
-    }
-
-    /// Call it after every change of a document: the clipboard follows once the hand rests.
-    pub fn document_changed(&mut self, document: Document, cx: &mut Context<'_, Self>) {
-        self.changes += 1;
-        let change = self.changes;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SETTLE).await;
-            let _ = this.update(cx, |studio, cx| {
-                if studio.changes == change {
-                    studio.copy_document(&document, cx);
-                }
-            });
-        })
-        .detach();
     }
 
     pub fn copy_document(&mut self, document: &Document, cx: &mut Context<'_, Self>) {
@@ -455,9 +571,11 @@ impl Studio {
         Self::work(
             cx,
             move || system.files.save_picture(&document.render(&*system.letters), &path),
-            |studio, saved, cx| {
-                if Self::report(saved, cx).is_some() {
-                    studio.refresh_library(cx);
+            |studio, saved, cx| match saved {
+                Ok(()) => studio.refresh_library(cx),
+                Err(error) => {
+                    let text = format!("{error}. {}", studio.words().still_on_clipboard());
+                    cx.emit(StudioEvent::Notice(Notice::Failed(text)));
                 }
             },
         );
@@ -498,6 +616,7 @@ impl Studio {
             return;
         };
         self.recording.plan = Some(self.plan_for(*monitor, area, RECORD_BPS));
+        self.check_microphone(cx);
         cx.emit(StudioEvent::RecordingChanged);
     }
 
@@ -519,10 +638,14 @@ impl Studio {
         }
     }
 
-    /// Begins the countdown of the prepared recording.
+    /// Starts the prepared recording. With a delay it has started by itself.
     pub fn start_recording(&mut self, cx: &mut Context<'_, Self>) {
+        self.count_down(0, cx);
+    }
+
+    fn count_down(&mut self, seconds: u64, cx: &mut Context<'_, Self>) {
         if self.recording.plan.is_some() {
-            let countdown = Duration::from_secs(self.settings.countdown);
+            let countdown = Duration::from_secs(seconds);
             let effect = self.recording.session.begin(Instant::now(), countdown);
             self.follow(effect, cx);
         }
@@ -610,14 +733,15 @@ impl Studio {
 
     // ---- finished videos ----
 
-    /// Reads a video and `count` pictures spread over it, for the strip on which it is trimmed.
+    /// Reads a video and `count` pictures spread over it, for the strip on which it is trimmed. `then` gets `None` for a file
+    /// that cannot be read.
     pub fn read_film(
         &mut self,
         path: PathBuf,
         count: u32,
         height: u32,
         cx: &mut Context<'_, Self>,
-        then: impl FnOnce(&mut Self, Film, Vec<Bitmap>, &mut Context<'_, Self>) + 'static,
+        then: impl FnOnce(&mut Self, Option<(Film, Vec<Bitmap>)>, &mut Context<'_, Self>) + 'static,
     ) {
         let films = self.system.films.clone();
         let job = move || {
@@ -626,9 +750,8 @@ impl Studio {
             Ok((film, films.pictures(&path, &moments, height)?))
         };
         Self::work(cx, job, |studio, read, cx| {
-            if let Some((film, pictures)) = Self::report(read, cx) {
-                then(studio, film, pictures, cx);
-            }
+            let read = Self::report(read, cx);
+            then(studio, read, cx);
         });
     }
 
@@ -689,7 +812,7 @@ impl Studio {
     /// Saves the last moments; keeping goes on.
     pub fn save_replay(&mut self, cx: &mut Context<'_, Self>) {
         let Some(mut replay) = self.replay.take() else {
-            cx.emit(StudioEvent::Notice(Notice::Failed(self.words().replay_is_off().to_owned())));
+            cx.emit(StudioEvent::ReplayWanted);
             return;
         };
         let (length, path) = (self.settings.replay_length(), self.new_path("mp4"));
@@ -866,14 +989,14 @@ impl Studio {
     }
 
     /// Lets the person drop files into another program. Call it while the mouse button is held.
-    pub fn drag_out(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
+    pub fn drag_out(&mut self, paths: Vec<PathBuf>, picture: Option<Arc<Bitmap>>, cx: &mut Context<'_, Self>) {
         if std::mem::replace(&mut self.dragging, true) {
             return;
         }
         let files = self.system.files.clone();
         cx.spawn(async move |this, cx| {
             // outside of any update: the windows are drawn while this waits
-            let dropped = files.drag_out(&paths);
+            let dropped = files.drag_out(&paths, picture.as_deref());
             let _ = this.update(cx, |studio, cx| {
                 studio.dragging = false;
                 Self::report(dropped, cx);
@@ -974,6 +1097,7 @@ impl Studio {
                 Call::Deed(deed) => self.perform(deed, cx),
                 Call::Open => cx.emit(StudioEvent::OpenRequested),
                 Call::Quit => cx.emit(StudioEvent::QuitRequested),
+                Call::Escape => self.end_count(cx),
             }
         }
         let now = Instant::now();

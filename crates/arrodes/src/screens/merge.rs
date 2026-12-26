@@ -69,10 +69,13 @@ impl MergeScreen {
         let screen = cx.weak_entity();
         self.studio.update(cx, |studio, cx| {
             studio.join_pictures(pictures, layout, cx, move |_, joined, cx| {
-                let _ = screen.update(cx, |screen, cx| {
-                    screen.copied = true;
-                    then(screen, joined, cx);
-                    cx.notify();
+                // the studio is busy until this returns, and what comes next needs it
+                cx.defer(move |cx| {
+                    let _ = screen.update(cx, |screen, cx| {
+                        screen.copied = true;
+                        then(screen, joined, cx);
+                        cx.notify();
+                    });
                 });
             });
         });
@@ -107,6 +110,7 @@ impl MergeScreen {
         });
         div()
             .id(("piece", index))
+            .debug_selector(|| format!("piece {}", index + 1))
             .relative()
             .flex_1()
             .min_w_0()
@@ -158,7 +162,7 @@ impl Render for MergeScreen {
         let (c, d) = (&look.color, &look.density);
         let words = self.studio.read(cx).words();
         let title = title_bar(words.merge(), |window, _| window.remove_window(), cx);
-        let title = if self.copied { title.status(Badge::done(words.copied())) } else { title };
+        let title = if self.copied { title.status(Badge::done(words.copied_and_saved())) } else { title };
         let gap = [None, Some(d.row_gap), Some(d.section_gap)][self.gap];
         let pieces: Vec<_> = self.pieces.iter().enumerate().map(|(i, p)| self.piece(i, p, cx)).collect();
         let few = pieces.is_empty();
@@ -199,15 +203,6 @@ impl Render for MergeScreen {
             );
         let bottom = WindowBar::bottom()
             .child(hint(words.drag_to_order(), cx))
-            .end(Button::new("save", words.save()).icon(Icon::Save).tone(Tone::Secondary).disabled(few).on_click(act(
-                cx,
-                |screen: &mut Self, _, cx| {
-                    screen.join(cx, |screen, joined, cx| {
-                        let document = Document::of_picture(joined);
-                        screen.studio.update(cx, |studio, cx| studio.save_document(&document, cx));
-                    });
-                },
-            )))
             .end(
                 Button::new("annotate", words.annotate())
                     .icon(Icon::Arrow)
@@ -217,12 +212,15 @@ impl Render for MergeScreen {
                         screen.join(cx, |_, joined, cx| cx.emit(MergeEvent::Annotate(Document::of_picture(joined))));
                     })),
             )
-            .end(
-                Button::new("copy", words.copy())
-                    .icon(Icon::Copy)
-                    .disabled(few)
-                    .on_click(act(cx, |screen: &mut Self, _, cx| screen.join(cx, |_, _, _| {}))),
-            );
+            .end(Button::new("copy", words.copy_and_save()).icon(Icon::Copy).disabled(few).on_click(act(
+                cx,
+                |screen: &mut Self, _, cx| {
+                    screen.join(cx, |screen, joined, cx| {
+                        let document = Document::of_picture(joined);
+                        screen.studio.update(cx, |studio, cx| studio.save_document(&document, cx));
+                    });
+                },
+            )));
         WindowFrame::new()
             .child(title)
             .child(top)

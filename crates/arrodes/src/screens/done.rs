@@ -51,6 +51,7 @@ pub struct DoneScreen {
     /// Whether what is on the clipboard is what the window shows.
     copied: bool,
     writing: bool,
+    unreadable: bool,
 }
 
 impl EventEmitter<DoneEvent> for DoneScreen {}
@@ -62,16 +63,19 @@ impl DoneScreen {
         let reading = path.clone();
         studio.update(cx, |studio, cx| {
             let (limit, fit, fps) = (studio.settings().limit(), studio.settings().fit_limit, studio.settings().fps);
-            studio.read_film(reading, STRIP, HEIGHT, cx, move |_, film, pictures, cx| {
-                let strip = pictures.iter().map(to_image).collect();
+            studio.read_film(reading, STRIP, HEIGHT, cx, move |_, read, cx| {
                 let _ = screen.update(cx, |screen, cx| {
-                    screen.choice = Some(Choice::new(film.length, limit, fit, fps));
-                    screen.strip = strip;
+                    if let Some((film, pictures)) = read {
+                        screen.choice = Some(Choice::new(film.length, limit, fit, fps));
+                        screen.strip = pictures.iter().map(to_image).collect();
+                    } else {
+                        (screen.unreadable, screen.copied) = (true, false);
+                    }
                     cx.notify();
                 });
             });
         });
-        Self { studio, path, choice: None, strip: Vec::new(), copied: true, writing: false }
+        Self { studio, path, choice: None, strip: Vec::new(), copied: true, writing: false, unreadable: false }
     }
 
     fn choose(&mut self, f: impl FnOnce(&mut Choice), cx: &mut Context<'_, Self>) {
@@ -272,7 +276,7 @@ impl Render for DoneScreen {
         } else if self.copied {
             words.copied()
         } else {
-            words.copy_this()
+            words.copy_and_save()
         };
         let body = self.choice.map(|choice| {
             div()
@@ -320,9 +324,12 @@ impl Render for DoneScreen {
             .child(title)
             .map(|frame| match body {
                 Some(body) => frame.child(body),
-                None => frame.child(
-                    div().flex().flex_1().items_center().justify_center().child(hint(words.reading_video(), cx)),
-                ),
+                None => {
+                    frame.child(div().flex().flex_1().items_center().justify_center().child(hint(
+                        if self.unreadable { words.unreadable_video() } else { words.reading_video() },
+                        cx,
+                    )))
+                }
             })
             .child(bar)
     }

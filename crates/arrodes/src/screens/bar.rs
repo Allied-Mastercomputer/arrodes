@@ -1,23 +1,24 @@
 //! Recording: the frame around the area, and the bar that starts, pauses and stops it. They are two windows, because
 //! clicks must fall through the frame to the application under test while the bar still takes them.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use allied_gpui::{
-    Button, ButtonSize, Countdown, Icon, Look, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarSeparator,
-    ToolbarStatus,
+    Button, ButtonSize, Countdown, Icon, Look, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip,
+    ToolbarSeparator, ToolbarStatus,
 };
 use arrodes_core::area::Area;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::Monitor;
 use arrodes_core::settings::Settings;
 use gpui_kit::{
-    div, prelude::FluentBuilder, Context, CursorStyle, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Window,
+    div, prelude::FluentBuilder, Context, CursorStyle, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Window,
 };
 
 use super::place::{physical, round, View};
-use super::support::{act, fitted, keep_out, number};
+use super::support::{act, grip_cursor, keep_out, number, Floating};
 use crate::studio::Studio;
 
 /// The frame around the area, over the whole monitor.
@@ -26,6 +27,8 @@ pub struct RecordFrame {
     monitor: Monitor,
     view: View,
     pull: Option<(Grip, (i32, i32), Area)>,
+    /// What the pointer is over.
+    near: Option<Grip>,
     /// Whether clicks fall through now.
     through: Option<bool>,
 }
@@ -35,7 +38,7 @@ impl RecordFrame {
         cx.observe(&studio, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
         keep_out(window, studio.read(cx).system());
-        Self { studio, monitor, view: View::of_monitor(&monitor, (0, 0)), pull: None, through: None }
+        Self { studio, monitor, view: View::of_monitor(&monitor, (0, 0)), pull: None, near: None, through: None }
     }
 
     fn follow_clicks(&mut self, through: bool, window: &Window, cx: &Context<'_, Self>) {
@@ -63,7 +66,12 @@ impl Render for RecordFrame {
         } else if count.is_some() {
             words.get_ready().to_owned()
         } else {
-            words.press_start(area.width, area.height)
+            let start = words.press_start(area.width, area.height);
+            if studio.is_mute() {
+                words.record_without_voice().to_owned()
+            } else {
+                start
+            }
         };
         let above = bounds.origin.y - look.density.control_sm - look.density.inset;
         let mut frame = SelectionFrame::new(bounds).live(session.recorded(now).is_some() && !session.is_paused());
@@ -76,9 +84,9 @@ impl Render for RecordFrame {
             .relative()
             .overflow_hidden()
             .when(idle, |screen| {
-                let reach = self.view.reach(look.density.inset);
+                let reach = self.view.reach(look.density.inset_wide);
                 screen
-                    .cursor(CursorStyle::OpenHand)
+                    .cursor(self.near.map_or(CursorStyle::Arrow, grip_cursor))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |screen, event: &MouseDownEvent, _, cx| {
@@ -88,11 +96,17 @@ impl Render for RecordFrame {
                                 area.and_then(|area| Grip::at(area, place, reach).map(|grip| (grip, place, area)));
                         }),
                     )
-                    .on_mouse_move(cx.listener(|screen, event: &MouseMoveEvent, _, cx| {
+                    .on_mouse_move(cx.listener(move |screen, event: &MouseMoveEvent, _, cx| {
+                        let place = round(screen.view.to_picture(event.position));
                         if let Some((grip, from, before)) = screen.pull {
-                            let place = round(screen.view.to_picture(event.position));
                             let area = grip.drag(before, from, place, screen.monitor.area);
                             screen.studio.update(cx, |studio, cx| studio.reframe_recording(area, cx));
+                            return;
+                        }
+                        let area = screen.studio.read(cx).plan().map(|plan| plan.area);
+                        let near = area.and_then(|area| Grip::at(area, place, reach));
+                        if std::mem::replace(&mut screen.near, near) != near {
+                            cx.notify();
                         }
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|screen, _: &MouseUpEvent, _, _| screen.pull = None))
@@ -128,13 +142,17 @@ type Field = fn(&mut Settings) -> &mut bool;
 pub struct RecordBar {
     studio: Entity<Studio>,
     monitor: Monitor,
+    floating: Rc<Floating>,
+    focus: FocusHandle,
 }
 
 impl RecordBar {
-    pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
         keep_out(window, studio.read(cx).system());
-        Self { studio, monitor }
+        let (floating, focus) = (Floating::new(studio.read(cx).system(), monitor), cx.focus_handle());
+        window.focus(&focus, cx);
+        Self { studio, monitor, floating, focus }
     }
 
     /// The monitor the bar belongs on: the one of the area, or another one when nothing of it is left free.
@@ -170,7 +188,6 @@ impl Render for RecordBar {
         let (words, session, now) = (studio.words(), *studio.session(), Instant::now());
         let settings = studio.settings().clone();
         let area = studio.plan().map_or(self.monitor.area, |plan| plan.area);
-        let own_windows = studio.system().own_windows.clone();
         let switches: [(&'static str, Icon, &'static str, bool, Field); 5] = [
             ("microphone", Icon::Microphone, words.microphone(), settings.microphone, |s| &mut s.microphone),
             ("sound", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound),
@@ -193,6 +210,8 @@ impl Render for RecordBar {
             let (paused, seconds) = (session.is_paused(), recorded.as_secs());
             let pause = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::toggle_pause));
             Toolbar::new()
+                // the whole bar can be dragged; the grip says so
+                .child(ToolbarGrip::new(|_, _, _| {}))
                 .child(ToolbarStatus {
                     live: !paused,
                     value: format!("{:02}:{:02}", seconds / 60, seconds % 60).into(),
@@ -223,6 +242,8 @@ impl Render for RecordBar {
                 Button::new("start", words.begin()).tone(Tone::Danger).size(ButtonSize::Large).on_click(start)
             };
             Toolbar::new()
+                // the whole bar can be dragged; the grip says so
+                .child(ToolbarGrip::new(|_, _, _| {}))
                 .children(switches)
                 .child(ToolbarSeparator)
                 .when(!counting, |bar| {
@@ -233,14 +254,18 @@ impl Render for RecordBar {
                 .child(again)
         };
         let (monitor, gap) = (self.monitor, physical(&self.monitor, look.density.section_gap));
-        div().flex().child(
-            // the shadow of the bar needs room inside the window
-            div().relative().p(look.density.inset_wide).child(bar).child(fitted(
-                own_windows,
-                monitor,
-                move |content| beside(area, content, monitor.area, gap),
-            )),
-        )
+        // the shadow of the bar needs room inside the window
+        let content = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|bar, event: &KeyDownEvent, _, cx| {
+                let idle = bar.studio.read(cx).session().is_idle();
+                if idle && event.keystroke.key == "escape" {
+                    bar.studio.update(cx, Studio::stop_recording);
+                }
+            }))
+            .p(look.density.inset_wide)
+            .child(bar);
+        self.floating.hold(content, move |content| beside(area, content, monitor.area, gap))
     }
 }
 

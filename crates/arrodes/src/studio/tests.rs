@@ -106,6 +106,10 @@ impl Recorder for Pretend {
         Ok(Box::new(PretendTake(self.0.clone())))
     }
 
+    fn microphone_problem(&self) -> Option<String> {
+        None
+    }
+
     fn keep(&self, _: RecordPlan, _: Duration) -> PortResult<Box<dyn Replay>> {
         Err(PortError::Unsupported)
     }
@@ -150,7 +154,7 @@ impl Files for Pretend {
         Ok(())
     }
 
-    fn drag_out(&self, _: &[PathBuf]) -> PortResult<()> {
+    fn drag_out(&self, _: &[PathBuf], _: Option<&Bitmap>) -> PortResult<()> {
         Ok(())
     }
 }
@@ -161,6 +165,12 @@ impl OwnWindows for Pretend {
     fn let_clicks_through(&self, _: isize, _: bool) {}
 
     fn place(&self, _: isize, _: Area) {}
+
+    fn resize(&self, _: isize, _: u32, _: u32) {}
+
+    fn start_move(&self, _: isize) {}
+
+    fn stand_still(&self, _: isize) {}
 }
 
 #[derive(Clone, Default)]
@@ -179,6 +189,8 @@ impl Shell for PretendShell {
         Ok(())
     }
 
+    fn hear_escape(&mut self, _: bool) {}
+
     fn set_recording(&mut self, _: bool) {}
 
     fn next_call(&mut self) -> Option<Call> {
@@ -193,7 +205,7 @@ struct Stage {
     events: Rc<RefCell<Vec<StudioEvent>>>,
 }
 
-/// A studio in a folder of its own, without a countdown.
+/// A studio in a folder of its own, without a delay.
 /// A system that only pretends, and notes what it is asked in `asked`.
 pub fn system(asked: &Arc<Asked>) -> System {
     let pretend = Arc::new(Pretend(asked.clone()));
@@ -218,8 +230,14 @@ pub fn system(asked: &Arc<Asked>) -> System {
 
 /// Empty folders of their own for a test.
 pub fn places(name: &str) -> Places {
+    let places = places_left(name);
+    let _ = std::fs::remove_dir_all(places.settings.parent().unwrap());
+    places
+}
+
+/// The folders as an earlier start of the app has left them.
+pub fn places_left(name: &str) -> Places {
     let folder = std::env::temp_dir().join(format!("arrodes-studio-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
     Places {
         settings: folder.join("settings.toml"),
         pictures: folder.join("pictures"),
@@ -238,14 +256,14 @@ fn stage(name: &str, cx: &mut TestAppContext) -> Stage {
     let heard = events.clone();
     cx.update(|cx| {
         cx.subscribe(&studio, move |_, event: &StudioEvent, _| heard.borrow_mut().push(event.clone())).detach();
-        studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.countdown = 0, cx));
+        studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.delay = 0, cx));
     });
     cx.run_until_parked();
     Stage { studio, asked, calls, events }
 }
 
 #[gpui_kit::test]
-fn a_picked_area_is_copied_and_saved(cx: &mut TestAppContext) {
+fn a_picked_area_is_kept_only_when_the_marks_are_done(cx: &mut TestAppContext) {
     let stage = stage("picture", cx);
     stage.studio.update(cx, |studio, cx| {
         studio.begin(Purpose::Picture, cx);
@@ -253,9 +271,91 @@ fn a_picked_area_is_copied_and_saved(cx: &mut TestAppContext) {
         studio.picked(Area { left: -20, top: 10, width: 50, height: 30 }, cx);
     });
     cx.run_until_parked();
+    assert!(!stage.asked.all().iter().any(|a| a == "save" || a.starts_with("copy")), "{:?}", stage.asked.all());
+    let document = stage.events.borrow().iter().find_map(|e| match e {
+        StudioEvent::Captured { document, file: None, edit: true } => Some(document.clone()),
+        _ => None,
+    });
+    let document = document.unwrap();
+    stage.studio.update(cx, |studio, cx| {
+        studio.copy_document(&document, cx);
+        studio.save_document(&document, cx);
+    });
+    cx.run_until_parked();
     let asked = stage.asked.all();
     assert!(asked.contains(&"copy 50x30".to_owned()) && asked.contains(&"save".to_owned()), "{asked:?}");
-    assert!(stage.events.borrow().iter().any(|e| matches!(e, StudioEvent::Captured { edit: true, .. })));
+}
+
+#[gpui_kit::test]
+fn the_delay_runs_after_the_choice_and_before_the_picture(cx: &mut TestAppContext) {
+    let stage = stage("delay", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.change_settings(|settings| settings.delay = 2, cx);
+        studio.begin(Purpose::Picture, cx);
+        assert!(studio.is_picking() && studio.waiting().is_none());
+        studio.picked(MAIN, cx);
+    });
+    let captured = || stage.events.borrow().iter().any(|e| matches!(e, StudioEvent::Captured { edit: true, .. }));
+    for left in [2, 1] {
+        cx.run_until_parked();
+        let waiting = stage.studio.read_with(cx, |studio, _| studio.waiting());
+        assert_eq!(waiting, Some(Waiting { left, area: MAIN }));
+        assert!(!captured());
+        cx.executor().advance_clock(Duration::from_secs(1));
+    }
+    cx.run_until_parked();
+    assert!(captured() && stage.studio.read_with(cx, |studio, _| studio.waiting().is_none()));
+}
+
+#[gpui_kit::test]
+fn beginning_again_ends_the_count(cx: &mut TestAppContext) {
+    let stage = stage("give-up", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.change_settings(|settings| settings.delay = 2, cx);
+        studio.begin(Purpose::Picture, cx);
+        studio.picked(MAIN, cx);
+    });
+    cx.run_until_parked();
+    stage.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(!stage.events.borrow().iter().any(|e| matches!(e, StudioEvent::Captured { .. })));
+}
+
+#[gpui_kit::test]
+fn a_picture_can_be_taken_while_a_video_is_recorded(cx: &mut TestAppContext) {
+    let stage = stage("both", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.begin(Purpose::Video, cx);
+        studio.picked(MAIN, cx);
+        studio.begin(Purpose::Picture, cx);
+        assert!(!studio.is_picking(), "a recording that waits for its start comes first");
+        studio.start_recording(cx);
+    });
+    cx.run_until_parked();
+    stage.studio.update(cx, |studio, cx| {
+        studio.begin(Purpose::Picture, cx);
+        assert!(!studio.is_picking(), "the picking screen would stand in the way of the work that is recorded");
+        assert!(studio.session().recorded(Instant::now()).is_some());
+    });
+    cx.run_until_parked();
+    let events = stage.events.borrow();
+    let taken = events.iter().find_map(|e| match e {
+        StudioEvent::Captured { document, edit: false, .. } => Some(document.frame()),
+        _ => None,
+    });
+    assert_eq!(taken.map(|frame| (frame.width, frame.height)), Some((MAIN.width, MAIN.height)));
+}
+
+#[gpui_kit::test]
+fn a_video_with_a_delay_starts_by_itself(cx: &mut TestAppContext) {
+    let stage = stage("video-delay", cx);
+    stage.studio.update(cx, |studio, cx| {
+        studio.change_settings(|settings| settings.delay = 5, cx);
+        studio.begin(Purpose::Video, cx);
+        studio.picked(MAIN, cx);
+        assert_eq!(studio.session().countdown(Instant::now()), Some(5));
+    });
 }
 
 #[gpui_kit::test]
@@ -340,8 +440,9 @@ fn a_file_can_be_named_after_the_window(cx: &mut TestAppContext) {
     let stage = stage("name", cx);
     stage.studio.update(cx, |studio, cx| {
         studio.change_settings(|settings| settings.naming = Naming::WindowAndTime, cx);
+        studio.set_source(Source::Monitor, cx);
+        studio.set_target(Target::Monitor(2), cx);
         studio.begin(Purpose::Picture, cx);
-        studio.picked(MAIN, cx);
     });
     cx.run_until_parked();
     let asked = stage.asked.all();

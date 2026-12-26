@@ -1,0 +1,282 @@
+//! A person at the app: sees windows, reads what is written on buttons, presses them, drags and types. A button that is not
+//! there, lies outside of its window or cannot be pressed stops the walk.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use arrodes_core::port::Call;
+use arrodes_core::settings::{Settings, Source};
+use gpui_kit::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+use super::*;
+use crate::screens::machine::{Machine, Tray};
+use crate::screens::place::View;
+use crate::screens::tests::MONITOR;
+use crate::studio::tests::places;
+use crate::studio::Places;
+
+pub struct User<'a> {
+    pub cx: &'a mut TestAppContext,
+    pub desk: Entity<Desk>,
+    pub studio: Entity<Studio>,
+    pub machine: Arc<Machine>,
+    pub tray: Tray,
+}
+
+impl<'a> User<'a> {
+    /// Starts the app on a machine that `prepare` may have broken.
+    pub fn starts(name: &str, cx: &'a mut TestAppContext, prepare: impl FnOnce(&Machine, &Tray)) -> Self {
+        let mut user = Self::starts_in(places(name), cx, prepare);
+        user.studio.update(user.cx, |studio, cx| {
+            studio.change_settings(|settings| settings.knows_tray = true, cx);
+            studio.set_source(Source::Region, cx);
+        });
+        user.settle();
+        user.machine.did();
+        user
+    }
+
+    /// Starts the app with what is in these folders already.
+    pub fn starts_in(places: Places, cx: &'a mut TestAppContext, prepare: impl FnOnce(&Machine, &Tray)) -> Self {
+        let (machine, tray) = (Arc::new(Machine::default()), Tray::default());
+        prepare(&machine, &tray);
+        let (system, shell) = (machine.system(), Box::new(tray.clone()));
+        let (desk, studio) = cx.update(|cx| {
+            allied_gpui::init(cx).unwrap();
+            let studio = cx.new(|cx| Studio::new(system, shell, places, cx));
+            (cx.new(|cx| Desk::new(studio.clone(), cx)), studio)
+        });
+        let mut user = Self { cx, desk, studio, machine, tray };
+        user.desk.update(user.cx, Desk::open_home);
+        user.settle();
+        user.machine.did();
+        user
+    }
+
+    pub fn settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        self.studio.update(self.cx, |studio, cx| studio.change_settings(change, cx));
+        self.settle();
+    }
+
+    /// Lets everything that was begun come to rest.
+    pub fn settle(&mut self) {
+        for _ in 0..4 {
+            self.cx.executor().advance_clock(DRAWN / 2);
+            self.cx.run_until_parked();
+            for window in self.cx.windows() {
+                let _ = self.cx.update_window(window, |_, window, cx| {
+                    let drawn = window.draw(cx);
+                    drawn.clear(cx);
+                });
+            }
+        }
+        self.cx.run_until_parked();
+    }
+
+    pub fn waits(&mut self, seconds: u64) {
+        for _ in 0..seconds * 4 {
+            self.cx.executor().advance_clock(Duration::from_secs(1) / 4);
+            self.settle();
+        }
+    }
+
+    /// A hotkey or the tray menu.
+    pub fn calls(&mut self, call: Call) {
+        self.tray.call(call);
+        self.waits(1);
+    }
+
+    pub fn windows(&mut self) -> BTreeSet<String> {
+        self.desk.read_with(self.cx, |desk, _| desk.windows.keys().map(|slot| format!("{slot:?}")).collect())
+    }
+
+    /// Exactly these windows are open, and none that the desk has lost.
+    #[track_caller]
+    pub fn sees(&mut self, wanted: &[&str]) {
+        let (open, there) = (self.windows(), self.cx.windows().len());
+        let wanted: BTreeSet<String> = wanted.iter().map(|&name| name.to_owned()).collect();
+        assert_eq!(open, wanted);
+        assert_eq!(there, wanted.len(), "a window is open that nothing closes any more");
+    }
+
+    #[track_caller]
+    fn window(&mut self, slot: Slot) -> AnyWindowHandle {
+        let window = self.desk.read_with(self.cx, |desk, _| desk.windows.get(&slot).copied());
+        window.unwrap_or_else(|| panic!("{slot:?} is not open; there is {:?}", self.windows()))
+    }
+
+    pub fn finds(&mut self, slot: Slot, label: &str) -> Option<Bounds<Pixels>> {
+        let window = self.window(slot);
+        // the selectors of a test live as long as the test
+        let label: &'static str = Box::leak(label.to_owned().into_boxed_str());
+        VisualTestContext::from_window(window, self.cx).debug_bounds(label)
+    }
+
+    /// Whether the button is there and can be pressed.
+    pub fn can_press(&mut self, slot: Slot, label: &str) -> bool {
+        self.finds(slot, label).is_some()
+    }
+
+    #[track_caller]
+    fn middle_of(&mut self, slot: Slot, label: &str) -> gpui_kit::Point<Pixels> {
+        let off = self.finds(slot, &format!("{label} (disabled)")).is_some();
+        assert!(!off, "“{label}” in {slot:?} cannot be pressed now");
+        let Some(bounds) = self.finds(slot, label) else { panic!("there is no “{label}” in {slot:?}") };
+        let window = self.window(slot);
+        let room = self.cx.update_window(window, |_, window, _| window.viewport_size()).unwrap();
+        let middle = bounds.center();
+        let inside =
+            middle.x <= room.width && middle.y <= room.height && middle.x >= Pixels::ZERO && middle.y >= Pixels::ZERO;
+        assert!(inside, "“{label}” in {slot:?} lies at {middle:?}, outside of the window of {room:?}");
+        middle
+    }
+
+    /// The window gets the size of the monitor of the test.
+    pub fn fits_the_monitor(&mut self, slot: Slot) {
+        let (window, view) = (self.window(slot), View::of_monitor(&MONITOR, (0, 0)));
+        self.cx.simulate_window_resize(window, view.bounds(MONITOR.area).size);
+        self.settle();
+    }
+
+    #[track_caller]
+    pub fn presses(&mut self, slot: Slot, label: &str) {
+        let at = self.middle_of(slot, label);
+        let window = self.window(slot);
+        let shake = self.cx.update(|cx| Look::of(cx).border.focus);
+        // pressing a window brings it to the front
+        let _ = self.cx.update_window(window, |_, window, _| window.activate_window());
+        let mut cx = VisualTestContext::from_window(window, self.cx);
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        // a hand is never quite still
+        let shaken = at + gpui_kit::point(shake, shake);
+        cx.simulate_mouse_move(shaken, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(shaken, MouseButton::Left, Modifiers::default());
+        self.settle();
+    }
+
+    #[track_caller]
+    pub fn double_presses(&mut self, slot: Slot, label: &str) {
+        let position = self.middle_of(slot, label);
+        let window = self.window(slot);
+        let mut cx = VisualTestContext::from_window(window, self.cx);
+        for click_count in [1, 2] {
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            cx.simulate_event(gpui_kit::MouseDownEvent {
+                position,
+                modifiers,
+                button,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui_kit::MouseUpEvent { position, modifiers, button, click_count });
+        }
+        self.settle();
+    }
+
+    /// Drags from one place of the desktop to another one.
+    #[track_caller]
+    pub fn drags(&mut self, slot: Slot, from: (f32, f32), to: (f32, f32)) {
+        let view = View::of_monitor(&MONITOR, (0, 0));
+        self.drags_between(slot, view.to_window(from), view.to_window(to));
+    }
+
+    #[track_caller]
+    pub fn drags_onto(&mut self, slot: Slot, label: &str, onto: &str) {
+        let (from, to) = (self.middle_of(slot, label), self.middle_of(slot, onto));
+        self.drags_between(slot, from, to);
+    }
+
+    #[track_caller]
+    fn drags_between(&mut self, slot: Slot, from: gpui_kit::Point<Pixels>, to: gpui_kit::Point<Pixels>) {
+        let window = self.window(slot);
+        let mut cx = VisualTestContext::from_window(window, self.cx);
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(from, None, none);
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from + (to - from) / 2.0, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        self.settle();
+    }
+
+    /// The pointer goes far away from everything in the window.
+    #[track_caller]
+    pub fn leaves(&mut self, slot: Slot) {
+        let (window, far) = (self.window(slot), View::of_monitor(&MONITOR, (0, 0)).to_window((1270.0, 790.0)));
+        VisualTestContext::from_window(window, self.cx).simulate_mouse_move(far, None, Modifiers::default());
+        self.settle();
+    }
+
+    /// Drags from just outside of one thing to just inside of another one.
+    #[track_caller]
+    pub fn draws_around(&mut self, slot: Slot, first: &str, last: &str) {
+        let (first, last) = (self.finds(slot, first).unwrap(), self.finds(slot, last).unwrap());
+        let edge = cx_edge(self.cx);
+        self.drags_between(slot, first.origin - gpui_kit::point(edge, edge), last.center());
+    }
+
+    /// The button goes up over a window without having gone down there.
+    #[track_caller]
+    pub fn lets_go(&mut self, slot: Slot, place: (f32, f32)) {
+        let (window, at) = (self.window(slot), View::of_monitor(&MONITOR, (0, 0)).to_window(place));
+        let mut cx = VisualTestContext::from_window(window, self.cx);
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        self.settle();
+    }
+
+    #[track_caller]
+    pub fn clicks_right(&mut self, slot: Slot, place: (f32, f32)) {
+        let (window, at) = (self.window(slot), View::of_monitor(&MONITOR, (0, 0)).to_window(place));
+        let mut cx = VisualTestContext::from_window(window, self.cx);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        self.settle();
+    }
+
+    #[track_caller]
+    pub fn clicks(&mut self, slot: Slot, place: (f32, f32)) {
+        self.drags(slot, place, place);
+    }
+
+    #[track_caller]
+    pub fn types(&mut self, slot: Slot, keys: &str) {
+        let window = self.window(slot);
+        self.cx.simulate_keystrokes(window, keys);
+        self.settle();
+    }
+
+    #[track_caller]
+    pub fn writes(&mut self, slot: Slot, text: &str) {
+        let window = self.window(slot);
+        self.cx.simulate_input(window, text);
+        self.settle();
+    }
+
+    /// The machine was asked for all of this since the last look.
+    #[track_caller]
+    pub fn got(&mut self, wanted: &[&str]) {
+        let did = self.machine.did();
+        for wanted in wanted {
+            assert!(did.iter().any(|did| did.contains(wanted)), "“{wanted}” is missing in {did:?}");
+        }
+    }
+
+    #[track_caller]
+    pub fn got_nothing_like(&mut self, unwanted: &str) {
+        let did = self.machine.did();
+        assert!(!did.iter().any(|did| did.contains(unwanted)), "{did:?}");
+    }
+
+    /// Takes a picture of a region with the hotkey and is done with it.
+    #[track_caller]
+    pub fn has_a_picture(&mut self) {
+        self.calls(Call::Deed(Deed::Picture));
+        self.drags(Slot::Pick(1), (240.0, 160.0), (640.0, 460.0));
+        self.presses(Slot::Edit, "Done");
+    }
+}
+
+/// A little less than the room around the tiles.
+fn cx_edge(cx: &mut TestAppContext) -> Pixels {
+    cx.update(|cx| Look::of(cx).density.inset)
+}

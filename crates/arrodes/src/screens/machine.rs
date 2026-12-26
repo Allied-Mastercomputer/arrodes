@@ -1,0 +1,355 @@
+//! A machine that only pretends: a desktop, a clipboard, a disk, sound and cameras. It notes everything it is asked for and
+//! can be made to fail, so whole use cases are walked through without Windows.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use arrodes_core::area::Area;
+use arrodes_core::bitmap::Bitmap;
+use arrodes_core::capability::{Capabilities, Support};
+use arrodes_core::export::ExportPlan;
+use arrodes_core::port::{
+    Call, Clipboard, Extras, Files, Film, Films, Lettering, Letters, Monitor, OwnWindows, PortError, PortResult,
+    RecordPlan, Recorder, Replay, Report, Screen, Shell, Shot, System, Take, TrayWords, Watcher,
+};
+use arrodes_core::settings::{Deed, Hotkeys};
+use arrodes_core::steps::Action;
+
+use super::tests::{Desktop, MONITOR, REGION};
+
+type Tell = Box<dyn Fn(Action) + Send>;
+
+/// What can go wrong with it.
+#[derive(Default)]
+pub struct Faults {
+    pub no_microphone: AtomicBool,
+    pub disk_full: AtomicBool,
+    pub no_recording: AtomicBool,
+    pub no_screenshot: AtomicBool,
+    /// The recording ends by itself, as when its monitor is unplugged.
+    pub recording_dies: AtomicBool,
+    pub unreadable: AtomicBool,
+    pub no_clipboard: AtomicBool,
+    pub no_hooks: AtomicBool,
+}
+
+#[derive(Default)]
+pub struct Machine {
+    did: Mutex<Vec<String>>,
+    tell: Mutex<Option<Tell>>,
+    pub faults: Faults,
+    pub two_monitors: AtomicBool,
+    /// The title of the window in front.
+    pub front: Mutex<Option<String>>,
+    /// Whether the mouse pointer is seen in pictures.
+    pub pointer: AtomicBool,
+    /// How long videos are; the usual length when zero.
+    pub seconds: AtomicU64,
+    /// What a recording has to say about itself in the end.
+    pub problems: Mutex<Vec<String>>,
+}
+
+fn is(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::Relaxed)
+}
+
+impl Machine {
+    fn note(&self, what: impl Into<String>) {
+        self.did.lock().unwrap().push(what.into());
+    }
+
+    /// What it was asked for since the last time.
+    pub fn did(&self) -> Vec<String> {
+        std::mem::take(&mut *self.did.lock().unwrap())
+    }
+
+    /// The person does something in another program.
+    pub fn elsewhere(&self, action: Action) {
+        if let Some(tell) = &*self.tell.lock().unwrap() {
+            tell(action);
+        }
+    }
+
+    fn write(&self, path: &Path) -> PortResult<()> {
+        if is(&self.faults.disk_full) {
+            return Err(PortError::failed("file", "the disk is full"));
+        }
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "made by a test").unwrap();
+        Ok(())
+    }
+
+    pub fn system(self: &Arc<Self>) -> System {
+        let (all, ready) = (Arc::new(Parts(self.clone())), Support::Ready);
+        System {
+            capabilities: Capabilities {
+                window_capture: ready,
+                system_audio: ready,
+                global_hotkeys: ready,
+                input_overlay: ready,
+            },
+            screen: all.clone(),
+            clipboard: all.clone(),
+            letters: all.clone(),
+            recorder: all.clone(),
+            films: all.clone(),
+            watcher: all.clone(),
+            files: all.clone(),
+            own_windows: all,
+        }
+    }
+}
+
+fn names(paths: &[PathBuf]) -> String {
+    let kinds = paths.iter().map(|path| path.extension().unwrap_or_default().to_string_lossy().into_owned());
+    kinds.collect::<Vec<_>>().join(" ")
+}
+
+struct Parts(Arc<Machine>);
+
+impl Screen for Parts {
+    fn monitors(&self) -> Vec<Monitor> {
+        let right = Area { left: MONITOR.area.width.cast_signed(), ..MONITOR.area };
+        let second = Monitor { id: 2, area: right, primary: false, ..MONITOR };
+        if is(&self.0.two_monitors) {
+            vec![MONITOR, second]
+        } else {
+            vec![MONITOR]
+        }
+    }
+
+    fn windows(&self) -> Vec<Area> {
+        vec![REGION]
+    }
+
+    fn capture(&self, area: Area) -> PortResult<Shot> {
+        if is(&self.0.faults.no_screenshot) {
+            return Err(PortError::failed("screenshot", "refused"));
+        }
+        self.0.note("look");
+        let picture = Bitmap::filled(area.width, area.height, [9, 9, 9, 255]);
+        let pointer = is(&self.0.pointer).then(|| (Bitmap::filled(16, 16, [255; 4]), (420, 300)));
+        Ok(Shot { area, picture, pointer })
+    }
+
+    fn pointer(&self) -> (i32, i32) {
+        (420, 300)
+    }
+
+    fn front_title(&self) -> Option<String> {
+        self.0.front.lock().unwrap().clone()
+    }
+}
+
+impl Clipboard for Parts {
+    fn put_picture(&self, picture: &Bitmap) -> PortResult<()> {
+        if is(&self.0.faults.no_clipboard) {
+            return Err(PortError::failed("clipboard", "busy"));
+        }
+        self.0.note(format!("copy picture {}x{}", picture.width(), picture.height()));
+        Ok(())
+    }
+
+    fn put_files(&self, paths: &[PathBuf]) -> PortResult<()> {
+        self.0.note(format!("copy files {}", names(paths)));
+        Ok(())
+    }
+
+    fn put_text(&self, text: &str) -> PortResult<()> {
+        self.0.note(format!("copy text {text}"));
+        Ok(())
+    }
+}
+
+impl Letters for Parts {
+    fn draw(&self, text: &str, _: i32) -> Option<Lettering> {
+        let (width, height) = (text.len() * 8, 16);
+        Some(Lettering { width, height, cover: vec![200; width * height] })
+    }
+}
+
+struct Recording(Arc<Machine>, PathBuf);
+
+impl Take for Recording {
+    fn pause(&mut self, paused: bool) {
+        self.0.note(if paused { "pause" } else { "go on" });
+    }
+
+    fn switch(&mut self, extras: Extras) {
+        self.0.note(format!("switch microphone {} keys {}", extras.microphone, extras.keys));
+    }
+
+    fn has_ended(&self) -> bool {
+        is(&self.0.faults.recording_dies)
+    }
+
+    fn finish(self: Box<Self>) -> PortResult<Report> {
+        self.0.note("finish");
+        self.0.write(&self.1)?;
+        Ok(Report { path: self.1, length: Duration::from_secs(144), problems: self.0.problems.lock().unwrap().clone() })
+    }
+}
+
+struct Keeping(Arc<Machine>);
+
+impl Replay for Keeping {
+    fn save(&mut self, length: Duration, to: &Path) -> PortResult<Report> {
+        self.0.note(format!("save the last {} s", length.as_secs()));
+        self.0.write(to)?;
+        Ok(Report { path: to.to_owned(), length, problems: Vec::new() })
+    }
+}
+
+impl Recorder for Parts {
+    fn start(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
+        if is(&self.0.faults.no_recording) {
+            return Err(PortError::failed("screen capture", "refused"));
+        }
+        self.0.note(format!("record {}x{} microphone {}", plan.area.width, plan.area.height, plan.extras.microphone));
+        Ok(Box::new(Recording(self.0.clone(), plan.path)))
+    }
+
+    fn microphone_problem(&self) -> Option<String> {
+        is(&self.0.faults.no_microphone).then(|| "none".to_owned())
+    }
+
+    fn keep(&self, _: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>> {
+        self.0.note(format!("keep {} s", keep.as_secs()));
+        Ok(Box::new(Keeping(self.0.clone())))
+    }
+}
+
+impl Films for Parts {
+    fn open(&self, _: &Path) -> PortResult<Film> {
+        if is(&self.0.faults.unreadable) {
+            return Err(PortError::failed("video", "damaged"));
+        }
+        let seconds = match self.0.seconds.load(Ordering::Relaxed) {
+            0 => 144,
+            seconds => seconds,
+        };
+        Ok(Film { length: Duration::from_secs(seconds), width: 1280, height: 720 })
+    }
+
+    fn pictures(&self, _: &Path, moments: &[Duration], _: u32) -> PortResult<Vec<Bitmap>> {
+        Ok(moments.iter().map(|_| Bitmap::filled(320, 180, [90, 120, 60, 255])).collect())
+    }
+
+    fn export(&self, _: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()> {
+        let (quality, seconds) = (plan.quality, plan.cut.length().as_secs());
+        self.0.note(format!("export {}p {} fps {seconds} s", quality.max_height, quality.fps));
+        self.0.write(to)
+    }
+}
+
+impl Watcher for Parts {
+    fn watch(&self, tell: Tell) -> PortResult<Box<dyn Send>> {
+        if is(&self.0.faults.no_hooks) {
+            return Err(PortError::failed("mouse and keys", "refused"));
+        }
+        *self.0.tell.lock().unwrap() = Some(tell);
+        self.0.note("watch");
+        Ok(Box::new(Watching(self.0.clone())))
+    }
+}
+
+struct Watching(Arc<Machine>);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        *self.0.tell.lock().unwrap() = None;
+        self.0.note("watch no more");
+    }
+}
+
+impl Files for Parts {
+    fn save_picture(&self, _: &Bitmap, path: &Path) -> PortResult<()> {
+        self.0.write(path)?;
+        self.0.note("save picture");
+        Ok(())
+    }
+
+    fn load_picture(&self, _: &Path) -> PortResult<Bitmap> {
+        if is(&self.0.faults.unreadable) {
+            return Err(PortError::failed("picture file", "damaged"));
+        }
+        Ok(Desktop::whole().picture)
+    }
+
+    fn show(&self, path: &Path) -> PortResult<()> {
+        self.0.note(format!("show {}", path.file_name().unwrap().to_string_lossy()));
+        Ok(())
+    }
+
+    fn discard(&self, path: &Path) -> PortResult<()> {
+        self.0.note("bin");
+        let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        gone.map_err(|e| PortError::failed("bin", e))
+    }
+
+    fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<()> {
+        self.0.note(format!("drag {} with picture {}", names(paths), picture.is_some()));
+        Ok(())
+    }
+}
+
+impl OwnWindows for Parts {
+    fn hide_from_capture(&self, _: isize) {}
+
+    fn let_clicks_through(&self, _: isize, _: bool) {}
+
+    fn place(&self, _: isize, _: Area) {}
+
+    fn resize(&self, _: isize, _: u32, _: u32) {}
+
+    fn start_move(&self, _: isize) {
+        self.0.note("move the window");
+    }
+
+    fn stand_still(&self, _: isize) {}
+}
+
+/// Hotkeys and the tray, pressed by the test.
+#[derive(Clone, Default)]
+pub struct Tray {
+    calls: Rc<RefCell<VecDeque<Call>>>,
+    /// Hotkeys that another program holds.
+    pub refused: Rc<RefCell<Vec<Deed>>>,
+    /// Whether the app asked for Escape from everywhere.
+    pub escape: Rc<Cell<bool>>,
+}
+
+impl Tray {
+    pub fn call(&self, call: Call) {
+        self.calls.borrow_mut().push_back(call);
+    }
+}
+
+impl Shell for Tray {
+    fn set_hotkeys(&mut self, _: &Hotkeys) -> Vec<Deed> {
+        self.refused.borrow().clone()
+    }
+
+    fn set_words(&mut self, _: TrayWords) -> PortResult<()> {
+        Ok(())
+    }
+
+    fn set_open_at_login(&mut self, _: bool) -> PortResult<()> {
+        Ok(())
+    }
+
+    fn hear_escape(&mut self, hear: bool) {
+        self.escape.set(hear);
+    }
+
+    fn set_recording(&mut self, _: bool) {}
+
+    fn next_call(&mut self) -> Option<Call> {
+        self.calls.borrow_mut().pop_front()
+    }
+}

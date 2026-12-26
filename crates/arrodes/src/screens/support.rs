@@ -1,15 +1,18 @@
 //! What every screen needs: calls back into its view, pictures for GPUI, and the numbers of its window.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use allied_gpui::{Look, Styling, TitleBar};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
+use arrodes_core::gesture::Grip;
 use arrodes_core::port::{Monitor, OwnWindows, System};
 use gpui_kit::{
-    canvas, div, img, AnyElement, App, Bounds, Context, DisplayId, IntoElement, ObjectFit, ParentElement, Pixels,
-    RenderImage, SharedString, Styled, StyledImage, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions,
+    canvas, div, img, AnyElement, App, Bounds, Context, CursorStyle, DisplayId, Div, IntoElement, MouseButton,
+    MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, SharedString,
+    Styled, StyledImage, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -72,13 +75,16 @@ pub fn hint(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
 pub fn overlay(monitor: &Monitor, cx: &App) -> Option<WindowOptions> {
     let id = DisplayId::new(monitor.id);
     let bounds = cx.displays().iter().find(|display| display.id() == id)?.bounds();
-    Some(floating(bounds, id))
+    // shown by the desk, once it no longer jumps
+    Some(WindowOptions { show: false, focus: true, ..floating(bounds, id) })
 }
 
 /// A window without a frame over everything. Its ground is clear, so only what is drawn in it is seen.
 pub fn floating(bounds: Bounds<Pixels>, display: DisplayId) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // it says something in passing: the person goes on typing elsewhere
+        focus: false,
         display_id: Some(display),
         titlebar: None,
         kind: WindowKind::PopUp,
@@ -92,37 +98,115 @@ pub fn floating(bounds: Bounds<Pixels>, display: DisplayId) -> WindowOptions {
 
 /// The number the system has for a window.
 pub fn number(window: &Window) -> Option<isize> {
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
-        _ => None,
+    let handle = HasWindowHandle::window_handle(window).ok();
+    match handle.map(|handle| handle.as_raw()) {
+        Some(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
+        // a window of a test has no number, but can be asked for things all the same
+        _ => cfg!(test).then_some(0),
     }
 }
 
-/// Keeps a window of the app out of the pictures and recordings of the person.
+/// Keeps a window of the app out of the pictures and recordings of the person. It goes at once when it is closed, so what is
+/// behind it does not jump.
 pub fn keep_out(window: &Window, system: &System) {
     if let Some(number) = number(window) {
         system.own_windows.hide_from_capture(number);
+        system.own_windows.stand_still(number);
     }
 }
 
-/// Makes a floating window exactly as large as its content and puts it where `place` says, so nothing around the content
-/// catches a click. It stands beside the content, inside the same parent, and draws nothing.
-pub fn fitted(
+/// Hears the mouse wherever it is in the window. An element only hears it while nothing lies over it, so a drag would end at
+/// the first tool it passes. Stands before its brothers: what lies over it comes first and can keep an event to itself.
+pub fn everywhere<E: MouseEvent>(heard: impl Fn(&E, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    let listen = move |_, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &E, phase, window, cx| {
+            if phase.bubble() {
+                heard(event, window, cx);
+            }
+        });
+    };
+    canvas(|_, _, _| {}, listen).absolute().size_0()
+}
+
+/// A window without a frame, exactly as large as its content, so nothing around the content catches a click. It stands where
+/// it is put until the person drags it away.
+pub struct Floating {
     own_windows: Arc<dyn OwnWindows>,
     monitor: Monitor,
-    place: impl Fn(Area) -> Area + 'static,
-) -> impl IntoElement {
-    canvas(
-        move |bounds, window, _| {
-            let content = on_desktop(&monitor, Bounds { origin: gpui_kit::Point::default(), size: bounds.size });
-            if let Some(number) = number(window) {
-                own_windows.place(number, place(content));
-            }
+    placed: Cell<Option<Area>>,
+    pressed: Cell<Option<Point<Pixels>>>,
+    moved: Cell<bool>,
+}
+
+impl Floating {
+    pub fn new(system: &System, monitor: Monitor) -> Rc<Self> {
+        let own_windows = system.own_windows.clone();
+        Rc::new(Self {
+            own_windows,
+            monitor,
+            placed: Cell::default(),
+            pressed: Cell::default(),
+            moved: Cell::default(),
+        })
+    }
+
+    /// The whole of the window. `place` says where it goes when its content has the given size.
+    pub fn hold(self: &Rc<Self>, content: Div, place: impl Fn(Area) -> Area + 'static) -> impl IntoElement {
+        let (press, pull) = (self.clone(), self.clone());
+        div()
+            .flex()
+            .child(everywhere(move |event: &MouseDownEvent, _, _| press.pressed.set(Some(event.position))))
+            .child(everywhere(move |event: &MouseMoveEvent, window, cx| pull.pull(event, window, cx)))
+            .child(content.relative().child(self.fit(place)))
+    }
+
+    /// A press that goes on is a drag; a press that stays is meant for a button.
+    fn pull(&self, event: &MouseMoveEvent, window: &Window, cx: &App) {
+        let held = self.pressed.get().filter(|_| event.pressed_button == Some(MouseButton::Left));
+        let Some(from) = held else { return };
+        let way = event.position - from;
+        if way.x.abs().max(way.y.abs()) < Look::of(cx).density.inset {
+            return;
+        }
+        self.pressed.set(None);
+        self.moved.set(true);
+        if let Some(number) = number(window) {
+            self.own_windows.start_move(number);
+        }
+    }
+
+    fn fit(self: &Rc<Self>, place: impl Fn(Area) -> Area + 'static) -> impl IntoElement {
+        let this = self.clone();
+        let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let wanted = place(on_desktop(&this.monitor, Bounds { origin: Point::default(), size: bounds.size }));
+            let Some(number) = number(window).filter(|_| this.placed.replace(Some(wanted)) != Some(wanted)) else {
+                return;
+            };
+            let (own_windows, moved) = (this.own_windows.clone(), this.moved.get());
+            // after this frame: the system tells the window its new size at once
+            cx.foreground_executor()
+                .spawn(async move {
+                    if moved {
+                        own_windows.resize(number, wanted.width, wanted.height);
+                    } else {
+                        own_windows.place(number, wanted);
+                    }
+                })
+                .detach();
+        };
+        canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full()
+    }
+}
+
+/// The pointer over a part of a frame that can be held.
+pub fn grip_cursor(grip: Grip) -> CursorStyle {
+    match grip {
+        Grip::Inside => CursorStyle::OpenHand,
+        Grip::Edges { left, top, right, bottom } => match (left || right, top || bottom) {
+            (true, true) if left == top => CursorStyle::ResizeUpLeftDownRight,
+            (true, true) => CursorStyle::ResizeUpRightDownLeft,
+            (true, false) => CursorStyle::ResizeLeftRight,
+            _ => CursorStyle::ResizeUpDown,
         },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+    }
 }

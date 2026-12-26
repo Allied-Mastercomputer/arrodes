@@ -47,11 +47,11 @@ impl Screen for Desktop {
     fn capture(&self, area: Area) -> PortResult<Shot> {
         let canvas = Canvas::new(area)?;
         canvas.copy_screen()?;
-        let picture = canvas.read(area.width, area.height);
+        let whole = Area { left: 0, top: 0, ..area };
+        let picture = canvas.read(whole);
         let pointer = canvas.draw_pointer().and_then(|place| {
             let seen = place.within(picture.bounds())?;
-            let patch = canvas.read(area.width, area.height).crop(seen)?;
-            Some((patch, (seen.left, seen.top)))
+            Some((canvas.read(seen), (seen.left, seen.top)))
         });
         Ok(Shot { area, picture, pointer })
     }
@@ -195,16 +195,24 @@ impl Canvas {
             .map_err(|e| PortError::failed("screenshot", e))
     }
 
-    fn read(&self, width: u32, height: u32) -> Bitmap {
+    /// A part of the canvas; it has to lie inside.
+    fn read(&self, part: Area) -> Bitmap {
+        let (width, row) = (self.area.width as usize, part.width as usize * 4);
         // SAFETY: the bitmap holds width × height × 4 bytes, and GdiFlush makes Windows finish drawing into them first.
-        let mut bgra = unsafe {
+        let pixels = unsafe {
             let _ = GdiFlush();
-            std::slice::from_raw_parts(self.bits, width as usize * height as usize * 4).to_vec()
+            std::slice::from_raw_parts(self.bits, width * self.area.height as usize * 4)
         };
+        let mut bgra = Vec::with_capacity(row * part.height as usize);
+        for y in 0..part.height as usize {
+            let from = ((part.top.unsigned_abs() as usize + y) * width + part.left.unsigned_abs() as usize) * 4;
+            bgra.extend_from_slice(&pixels[from..from + row]);
+        }
         for pixel in bgra.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
-        Bitmap::new(width, height, bgra).unwrap_or_else(|| Bitmap::filled(width, height, [0, 0, 0, 255]))
+        let empty = || Bitmap::filled(part.width, part.height, [0, 0, 0, 255]);
+        Bitmap::new(part.width, part.height, bgra).unwrap_or_else(empty)
     }
 
     /// Draws the pointer where it is now and returns the place it covers in the picture.
