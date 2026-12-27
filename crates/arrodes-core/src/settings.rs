@@ -1,13 +1,14 @@
 //! What the person has set, kept in a TOML file. A missing or unknown entry takes its default, so an older or newer file
 //! still opens.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::area::Area;
-use crate::markup::{Ink, Weight};
+use crate::camera::{CameraMode, Control, FaceLook, Flicker};
 use crate::port::Extras;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -52,9 +53,11 @@ pub enum Naming {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
+    #[default]
     Monitor,
     Window,
-    #[default]
+    /// One tab of a browser. Only a video can be made of it.
+    Tab,
     Region,
 }
 
@@ -66,10 +69,25 @@ pub enum Deed {
     Replay,
     LastRegion,
     HideKeys,
+    /// Pauses the recording or goes on with it.
+    Pause,
+    /// Draws on the screen while it is recorded.
+    Draw,
+    /// Marks this moment of the recording.
+    Mark,
 }
 
 impl Deed {
-    pub const ALL: [Self; 5] = [Self::Picture, Self::Video, Self::Replay, Self::LastRegion, Self::HideKeys];
+    pub const ALL: [Self; 8] = [
+        Self::Picture,
+        Self::Video,
+        Self::Replay,
+        Self::LastRegion,
+        Self::HideKeys,
+        Self::Pause,
+        Self::Draw,
+        Self::Mark,
+    ];
 }
 
 /// The hotkeys, written as `ctrl+shift+Digit1`.
@@ -81,12 +99,25 @@ pub struct Hotkeys {
     pub replay: String,
     pub last_region: String,
     pub hide_keys: String,
+    /// Empty at first, as are the next two: they are wanted by few.
+    pub pause: String,
+    pub draw: String,
+    pub mark: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
         let digit = |n: u8| format!("ctrl+shift+Digit{n}");
-        Self { picture: digit(1), video: digit(2), replay: digit(3), last_region: digit(4), hide_keys: digit(5) }
+        Self {
+            picture: digit(1),
+            video: digit(2),
+            replay: digit(3),
+            last_region: digit(4),
+            hide_keys: digit(5),
+            pause: String::new(),
+            draw: String::new(),
+            mark: String::new(),
+        }
     }
 }
 
@@ -99,12 +130,15 @@ impl Hotkeys {
             Deed::Replay => &self.replay,
             Deed::LastRegion => &self.last_region,
             Deed::HideKeys => &self.hide_keys,
+            Deed::Pause => &self.pause,
+            Deed::Draw => &self.draw,
+            Deed::Mark => &self.mark,
         }
     }
 
     /// Sets a hotkey, unless another deed already has it: then that deed is returned and nothing changes.
     pub fn set(&mut self, deed: Deed, keys: String) -> Result<(), Deed> {
-        if let Some(taken) = Deed::ALL.into_iter().find(|d| *d != deed && self.get(*d).eq_ignore_ascii_case(&keys)) {
+        if let Some(taken) = Deed::ALL.into_iter().find(|d| *d != deed && !keys.is_empty() && self.get(*d).eq_ignore_ascii_case(&keys)) {
             return Err(taken);
         }
         *match deed {
@@ -113,6 +147,9 @@ impl Hotkeys {
             Deed::Replay => &mut self.replay,
             Deed::LastRegion => &mut self.last_region,
             Deed::HideKeys => &mut self.hide_keys,
+            Deed::Pause => &mut self.pause,
+            Deed::Draw => &mut self.draw,
+            Deed::Mark => &mut self.mark,
         } = keys;
         Ok(())
     }
@@ -147,7 +184,7 @@ pub struct Held {
     pub system: bool,
 }
 
-/// A hotkey as a person reads it: `Ctrl + Shift + 1`.
+/// A hotkey as a person reads it: `Ctrl + Shift + 1`; empty for one that is not set.
 #[must_use]
 pub fn hotkey_text(keys: &str) -> String {
     let name = |part: &str| match part {
@@ -181,13 +218,95 @@ impl From<Region> for Area {
     }
 }
 
+/// What follows a picture that was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AfterPicture {
+    /// The tools stand at the picture, and nothing is kept before the person says so.
+    #[default]
+    Tools,
+    /// It is only copied.
+    Copy,
+    /// It is saved, and a card shows it.
+    Save,
+}
+
+/// Of what a recorded app is heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppSound {
+    #[default]
+    ThisApp,
+    Everything,
+    Off,
+}
+
+/// What was set for one camera.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraTuning {
+    /// `None` is automatic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<CameraMode>,
+    /// By the name of what is set. One that is left to the camera is not here.
+    pub values: BTreeMap<String, i32>,
+    pub flicker: Flicker,
+}
+
+impl CameraTuning {
+    /// The name of a control in the file.
+    #[must_use]
+    pub fn key(control: Control) -> String {
+        format!("{control:?}").to_lowercase()
+    }
+}
+
+/// The face in a video, wherever it is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FaceSettings {
+    #[serde(flatten)]
+    pub look: FaceLook,
+    /// How wide it is, in thousandths of the width of the video.
+    pub width: u32,
+    /// Its middle, in thousandths of the width and the height of the video.
+    pub across: u32,
+    pub down: u32,
+    /// Whether it stands again where it was dragged to.
+    pub remember: bool,
+}
+
+impl Default for FaceSettings {
+    fn default() -> Self {
+        Self { look: FaceLook::default(), width: 160, across: 110, down: 830, remember: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools, reason = "each is a switch of its own on the main window")]
 pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
+    /// The name of the colours, as the design system calls them.
+    pub theme: String,
     pub source: Source,
+    /// Records the parts apart, to be edited before a video is made of them.
+    pub edit_first: bool,
+    pub after_picture: AfterPicture,
+    pub app_sound: AppSound,
+    /// The camera that is used; empty for the first one.
+    pub camera: String,
+    pub cameras: BTreeMap<String, CameraTuning>,
+    pub face: FaceSettings,
+    /// The microphone that is used; empty for that of the system.
+    pub microphone_id: String,
+    /// Marks that are drawn on the screen while it is recorded go by themselves.
+    pub ink_fades: bool,
+    /// The bar of a recording is shown small.
+    pub small_bar: bool,
+    /// Whether the person has seen the first start.
+    pub welcomed: bool,
     pub microphone: bool,
     pub system_sound: bool,
     pub keys: bool,
@@ -208,8 +327,6 @@ pub struct Settings {
     /// What of the desktop is kept: a monitor or a part of one. The main monitor when nothing was chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_area: Option<Region>,
-    pub ink: Ink,
-    pub weight: Weight,
     /// Seconds the card after a picture stays; zero for until it is closed.
     pub card_seconds: u64,
     pub keys_place: KeysPlace,
@@ -234,7 +351,18 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             appearance: Appearance::default(),
+            theme: "github".to_owned(),
             source: Source::default(),
+            edit_first: false,
+            after_picture: AfterPicture::default(),
+            app_sound: AppSound::default(),
+            camera: String::new(),
+            cameras: BTreeMap::new(),
+            face: FaceSettings::default(),
+            microphone_id: String::new(),
+            ink_fades: false,
+            small_bar: false,
+            welcomed: false,
             microphone: true,
             system_sound: true,
             keys: true,
@@ -249,8 +377,6 @@ impl Default for Settings {
             replay: false,
             replay_area: None,
             replay_seconds: 30,
-            ink: Ink::default(),
-            weight: Weight::default(),
             card_seconds: 8,
             keys_place: KeysPlace::default(),
             picture_folder: PathBuf::new(),

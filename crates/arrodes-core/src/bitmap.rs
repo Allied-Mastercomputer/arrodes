@@ -45,9 +45,23 @@ impl Bitmap {
         &self.bgra
     }
 
+    /// The pixels, to be painted on.
+    pub fn bgra_mut(&mut self) -> &mut [u8] {
+        &mut self.bgra
+    }
+
     #[must_use]
     pub fn into_bgra(self) -> Vec<u8> {
         self.bgra
+    }
+
+    /// From pixels with red first; `None` when there are not as many as the size says.
+    #[must_use]
+    pub fn from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Self> {
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Self::new(width, height, rgba)
     }
 
     #[must_use]
@@ -111,6 +125,42 @@ impl Bitmap {
             for x in 0..width {
                 let (left, right) = span(x, self.width, width);
                 bgra.extend(self.average(left, top, right, bottom));
+            }
+        }
+        Self { width, height, bgra }
+    }
+
+    /// The whole picture at another size, also a larger one; its sides may change their ratio. Between pixels it is smooth.
+    #[must_use]
+    pub fn stretched(&self, width: u32, height: u32) -> Self {
+        if (width, height) == (self.width, self.height) {
+            return self.clone();
+        }
+        if width <= self.width && height <= self.height {
+            return self.scaled(width, height);
+        }
+        let (width, height) = (width.max(1), height.max(1));
+        // places in the source as whole numbers of 1/256 pixels
+        let place = |at: u32, to: u32, from: u32| {
+            let at = (u64::from(at) * 2 + 1) * u64::from(from) * 128 / u64::from(to);
+            let at = at.saturating_sub(128);
+            let first = u32::try_from(at / 256).unwrap_or(u32::MAX).min(from - 1);
+            (first as usize, (first + 1).min(from - 1) as usize, u32::try_from(at % 256).unwrap_or_default())
+        };
+        let columns: Vec<_> = (0..width).map(|x| place(x, width, self.width)).collect();
+        let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            let (upper, lower, down) = place(y, height, self.height);
+            let row = |y: usize| &self.bgra[y * self.width as usize * 4..(y + 1) * self.width as usize * 4];
+            let (upper, lower) = (row(upper), row(lower));
+            for (left, right, along) in &columns {
+                for channel in 0..4 {
+                    let at = |row: &[u8], x: usize| u32::from(row[x * 4 + channel]);
+                    let above = at(upper, *left) * (256 - along) + at(upper, *right) * along;
+                    let below = at(lower, *left) * (256 - along) + at(lower, *right) * along;
+                    let mixed = (above * (256 - down) + below * down + 32_768) >> 16;
+                    bgra.push(u8::try_from(mixed).unwrap_or(u8::MAX));
+                }
             }
         }
         Self { width, height, bgra }

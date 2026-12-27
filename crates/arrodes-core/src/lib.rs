@@ -4,22 +4,22 @@
 
 pub mod area;
 pub mod bitmap;
+pub mod camera;
 pub mod capability;
-pub mod compose;
 pub mod cue;
+pub mod drawing;
 pub mod ease;
-pub mod editor;
 pub mod export;
 pub mod gesture;
 pub mod gifs;
 pub mod health;
 pub mod library;
 pub mod log;
-pub mod markup;
 pub mod pace;
 pub mod paint;
 pub mod part;
 pub mod port;
+pub mod project;
 pub mod queue;
 pub mod repository;
 pub mod reshape;

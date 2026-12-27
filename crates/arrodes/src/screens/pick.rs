@@ -57,7 +57,7 @@ impl PickState {
     /// What a click would take now.
     fn lit(&self) -> Option<Area> {
         match self.source {
-            Source::Monitor => self.chosen_monitor().map(|m| m.area),
+            Source::Monitor | Source::Tab => self.chosen_monitor().map(|m| m.area),
             Source::Window | Source::Region => self.picking.frame_at(self.at),
         }
     }
@@ -128,7 +128,7 @@ impl PickScreen {
         let source = match state.source {
             Source::Region => 0,
             Source::Window => 1,
-            Source::Monitor => 2,
+            Source::Monitor | Source::Tab => 2,
         };
         let has_last = state.studio.read(cx).settings().last_region.is_some();
         let cancel =
@@ -352,7 +352,7 @@ impl Render for PickScreen {
                         .gap(look.density.stack_gap)
                         .child(self.tools(cx))
                         .child(ScreenNote::new(match source {
-                            Source::Monitor => words.monitor_hint(),
+                            Source::Monitor | Source::Tab => words.monitor_hint(),
                             Source::Window => words.window_hint(),
                             Source::Region => words.pick_hint(),
                         })),

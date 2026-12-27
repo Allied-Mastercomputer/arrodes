@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use allied_gpui::{
-    Button, EmptyState, Field, Icon, Look, MediaTile, Segmented, SelectionFrame, Tone, WindowBar, WindowFrame,
+use allied_gpui::{Styling, 
+    Badge, BadgeTone, Button, EmptyState, Field, Icon, Look, MediaTile, Segmented, SelectionFrame, Tone, WindowBar, WindowFrame,
 };
 use arrodes_core::library::{Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -150,6 +150,11 @@ impl LibraryScreen {
             Some(thumb) => tile.tag(thumb.tag),
             None => tile,
         };
+        let tile = if entry.kind == Kind::Project {
+            tile.badge(Badge::new(words.not_exported()).tone(BadgeTone::Info))
+        } else {
+            tile
+        };
         let places = self.places.clone();
         let (here, kind) = (entry.path.clone(), entry.kind);
         let measure = canvas(
@@ -266,7 +271,20 @@ fn between(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::from_corners(a.min(&b), a.max(&b))
 }
 
-/// When a file was made, the way people say it.
+/// The day a file was made, the way people say it.
+fn day(time: SystemTime, words: Words) -> String {
+    let Ok(time) = jiff::Zoned::try_from(time) else { return String::new() };
+    let (day, today) = (time.date(), jiff::Zoned::now().date());
+    if day == today {
+        words.today().to_owned()
+    } else if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
+        words.yesterday().to_owned()
+    } else {
+        time.strftime("%Y-%m-%d").to_string()
+    }
+}
+
+/// When a file was made, with its day.
 fn when(time: SystemTime, words: Words) -> String {
     let Ok(time) = jiff::Zoned::try_from(time) else { return String::new() };
     let (day, today) = (time.date(), jiff::Zoned::now().date());
@@ -289,22 +307,42 @@ impl Render for LibraryScreen {
         let words = studio.words();
         let shown = self.page(cx);
         let more = studio.entries().iter().filter(|entry| self.filter.takes(entry)).count() > shown.len();
-        let kinds = [None, Some(Kind::Picture), Some(Kind::Video), Some(Kind::Steps)];
+        let kinds = [None, Some(Kind::Picture), Some(Kind::Video), Some(Kind::Project), Some(Kind::Steps)];
         let shown_kind = kinds.iter().position(|kind| *kind == self.filter.kind).unwrap_or_default();
         self.places.borrow_mut().clear();
         let room = self.room.clone();
         let measure = canvas(move |bounds, _, _| room.set(bounds), |_, (), _, _| {});
-        let tiles: Vec<_> = shown.iter().map(|entry| self.tile(entry, words, cx)).collect();
-        let none = tiles.is_empty();
+        let none = shown.is_empty();
+        // one group for each day, as people look for things: what was today, what was yesterday
+        let mut days: Vec<(String, Vec<gpui_kit::AnyElement>)> = Vec::new();
+        for entry in &shown {
+            let day = day(entry.changed, words);
+            let tile = self.tile(entry, words, cx).into_any_element();
+            match days.last_mut() {
+                Some((last, tiles)) if *last == day => tiles.push(tile),
+                _ => days.push((day, vec![tile])),
+            }
+        }
+        let groups = days.into_iter().map(|(day, tiles)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(d.row_gap)
+                .pb(d.region_gap)
+                .child(div().text(&look.text.label_13_strong).child(day))
+                .child(div().grid().grid_cols(COLUMNS).gap(d.section_gap).children(tiles))
+        });
+        let groups: Vec<_> = groups.collect();
         let chosen = self.chosen_entries(cx);
         let count = chosen.len();
         let pictures = count > 1 && chosen.iter().all(|entry| entry.kind == Kind::Picture);
         let video = chosen.first().filter(|entry| count == 1 && entry.kind == Kind::Video).map(|e| e.path.clone());
+        let project = chosen.first().filter(|entry| count == 1 && entry.kind == Kind::Project).map(|e| e.path.clone());
         let picture = chosen.first().filter(|entry| count == 1 && entry.kind == Kind::Picture).map(|e| e.path.clone());
         let top = WindowBar::top()
             .child(Segmented::new(
                 "kind",
-                [words.everything(), words.pictures(), words.videos(), words.steps()],
+                [words.everything(), words.pictures(), words.videos(), words.to_edit(), words.steps()],
                 shown_kind,
                 change(cx, move |screen: &mut Self, chosen: &usize, window, cx| {
                     window.focus(&screen.focus, cx);
@@ -340,6 +378,10 @@ impl Render for LibraryScreen {
                     act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Open(Kind::Picture, path.clone())));
                 let button = Button::new("annotate", words.annotate()).icon(Icon::Arrow).tone(Tone::Secondary);
                 bar.end(button.on_click(annotate))
+            })
+            .when_some(project, |bar, path| {
+                let open = act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Open(Kind::Project, path.clone())));
+                bar.end(Button::new("edit", words.edit_it()).icon(Icon::Cut).tone(Tone::Secondary).on_click(open))
             })
             .when_some(video, |bar, path| {
                 let watch = act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Open(Kind::Video, path.clone())));
@@ -394,7 +436,7 @@ impl Render for LibraryScreen {
                             .min_w_0()
                             .overflow_y_scroll()
                             .p(d.panel_padding)
-                            .child(div().grid().grid_cols(COLUMNS).gap(d.section_gap).children(tiles))
+                            .children(groups)
                             .when(more, |tiles| {
                                 let show = act(cx, |screen: &mut Self, _, cx| {
                                     screen.pages += 1;

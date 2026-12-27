@@ -2,25 +2,27 @@
 //! clicks must fall through the frame to the application under test while the bar still takes them.
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use allied_gpui::{
     Button, ButtonSize, Countdown, Icon, Look, ScreenNote, Segmented, SelectionFrame, Tone, ToolButton, Toolbar,
-    ToolbarGrip, ToolbarSeparator, ToolbarStatus,
+    ToolbarGrip, ToolbarSeparator, ToolbarStatus, NoteTone,
 };
 use arrodes_core::area::Area;
+use arrodes_core::camera::CameraState;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::session::Session;
 use arrodes_core::settings::Settings;
 use gpui_kit::{
     div, prelude::FluentBuilder, Context, CursorStyle, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Window,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Task, Window,
 };
 
 use super::place::{physical, round, View};
 use super::support::{act, change, grip_cursor, keep_out, number, Floating};
 use crate::studio::{Studio, Warning};
+use crate::words::Words;
 
 /// The frame around the area, over the whole monitor.
 pub struct RecordFrame {
@@ -144,6 +146,9 @@ impl Render for RecordFrame {
     }
 }
 
+/// How long it is told that a moment was marked.
+const TOLD: Duration = Duration::from_secs(2);
+
 /// Pictures a second that are offered.
 const RATES: [u32; 3] = [15, 30, 60];
 
@@ -155,12 +160,37 @@ pub struct RecordBar {
     studio: Entity<Studio>,
     monitor: Monitor,
     floating: Rc<Floating>,
+    /// The person pressed to throw the recording away, and has to say it once more.
+    asked: bool,
+    /// How many moments were marked when it was looked at last; while a new one is told, the time it is told.
+    marks: u32,
+    marked: Option<Task<()>>,
     focus: FocusHandle,
+}
+
+/// The time of a recording as a person reads it.
+fn clock(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
 }
 
 impl RecordBar {
     pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
-        cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
+        cx.subscribe(&studio, |bar: &mut Self, studio, _, cx| {
+            let marks = studio.read(cx).marks();
+            if marks > bar.marks {
+                bar.marked = Some(cx.spawn(async move |bar, cx| {
+                    cx.background_executor().timer(TOLD).await;
+                    let _ = bar.update(cx, |bar: &mut Self, cx| {
+                        bar.marked = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            bar.marks = marks;
+            cx.notify();
+        })
+        .detach();
         keep_out(window, studio.read(cx).system());
         let (floating, focus) = (Floating::new(studio.read(cx).system(), monitor), cx.focus_handle());
         window.focus(&focus, cx);
@@ -175,7 +205,36 @@ impl RecordBar {
             })
             .detach();
         }
-        Self { studio, monitor, floating, focus }
+        Self { studio, monitor, floating, asked: false, marks: 0, marked: None, focus }
+    }
+
+    /// What the person should know now, right above the bar.
+    fn notes(&self, words: Words, cx: &Context<'_, Self>) -> Vec<ScreenNote> {
+        let studio = self.studio.read(cx);
+        let mut notes = Vec::new();
+        if self.asked {
+            notes.push(ScreenNote::new(words.throw_it_away()).mark(Icon::Trash, NoteTone::Warning).detail(words.press_again()));
+        }
+        if studio.chooses_tab() {
+            notes.push(ScreenNote::new(words.choose_tab_in_browser()).mark(Icon::Globe, NoteTone::Info));
+        }
+        let warning = studio.warning().map(|warning| match warning {
+            Warning::TooSlow => (Icon::Alert, words.too_slow(), words.too_slow_hint()),
+            Warning::DiskScarce => (Icon::Disk, words.disk_is_scarce(), words.disk_is_scarce_hint()),
+            Warning::AppHidden => (Icon::Window, words.app_is_hidden(), words.app_is_hidden_hint()),
+        });
+        notes.extend(warning.map(|(icon, text, detail)| ScreenNote::new(text).mark(icon, NoteTone::Warning).detail(detail)));
+        if studio.is_mute() {
+            notes.push(ScreenNote::new(words.no_microphone()).mark(Icon::Microphone, NoteTone::Danger).detail(words.record_without_voice()));
+        }
+        let lost = studio.settings().webcam.then(|| studio.camera_state()).flatten();
+        if matches!(lost, Some(CameraState::Missing | CameraState::Busy | CameraState::Forbidden | CameraState::Failed)) {
+            notes.push(ScreenNote::new(words.camera_lost()).mark(Icon::Webcam, NoteTone::Danger).detail(words.still_recording()));
+        }
+        if let Some(number) = Some(studio.marks()).filter(|_| self.marked.is_some()) {
+            notes.push(ScreenNote::done(words.marked(number)));
+        }
+        notes
     }
 
     /// The monitor the bar belongs on: the one of the area, or another one when nothing of it is left free.
@@ -213,56 +272,73 @@ impl Render for RecordBar {
         let area = studio.plan().map_or(self.monitor.area, |plan| plan.area);
         let switches: [(&'static str, Icon, &'static str, bool, Field); 5] = [
             ("microphone", Icon::Microphone, words.microphone(), settings.microphone, |s| &mut s.microphone),
-            ("sound", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound),
-            ("keys", Icon::Keys, words.keys_short(), settings.keys, |s| &mut s.keys),
-            ("clicks", Icon::Click, words.clicks_short(), settings.clicks, |s| &mut s.clicks),
             ("webcam", Icon::Webcam, words.webcam(), settings.webcam, |s| &mut s.webcam),
+            ("keys", Icon::Keys, words.keys_short(), settings.keys, |s| &mut s.keys),
+            ("sound", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound),
+            ("clicks", Icon::Click, words.clicks_short(), settings.clicks, |s| &mut s.clicks),
         ];
         let recorded = session.recorded(now);
-        let shown = if recorded.is_some() { 3 } else { switches.len() };
-        let switches = switches.into_iter().take(shown).map(|(id, icon, label, on, field)| {
-            let flip = act(cx, move |bar: &mut Self, _, cx| {
-                bar.studio.update(cx, |studio, cx| {
-                    studio.change_settings(|settings| *field(settings) = !*field(settings), cx);
+        // the browser makes the video of a tab, and nothing can be laid over it
+        let tab = studio.records_tab();
+        let shown = if tab { 0 } else { switches.len() };
+        let small = settings.small_bar && recorded.is_some();
+        let switches: Vec<ToolButton> = switches
+            .into_iter()
+            .take(shown)
+            .map(|(id, icon, label, on, field)| {
+                let flip = act(cx, move |bar: &mut Self, _, cx| {
+                    bar.studio.update(cx, |studio, cx| {
+                        studio.change_settings(|settings| *field(settings) = !*field(settings), cx);
+                    });
                 });
-            });
-            ToolButton::new(id, icon, label, flip).show_label().switch(on)
-        });
+                let button = ToolButton::new(id, icon, label, flip).switch(on);
+                if recorded.is_some() { button } else { button.show_label() }
+            })
+            .collect();
         let stop = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::stop_recording));
         let bar = if let Some(recorded) = recorded {
-            let (paused, seconds) = (session.is_paused(), recorded.as_secs());
+            let paused = session.is_paused();
             let pause = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::toggle_pause));
-            Toolbar::new()
-                .framed()
-                // the whole bar can be dragged; the grip says so
-                .child(ToolbarGrip::new(|_, _, _| {}))
-                .child(ToolbarStatus {
-                    live: !paused,
-                    value: format!("{:02}:{:02}", seconds / 60, seconds % 60).into(),
-                    detail: match studio.warning() {
-                        Some(Warning::TooSlow) => words.too_slow().into(),
-                        Some(Warning::DiskScarce) => words.disk_is_scarce().into(),
-                        Some(Warning::AppHidden) => words.app_is_hidden().into(),
-                        None if paused => words.paused().into(),
-                        None => words.recording_at(settings.fps).into(),
-                    },
-                })
-                .child(ToolbarSeparator)
-                .children(switches)
-                .child(ToolbarSeparator)
-                .child(
-                    Button::new("pause", if paused { words.resume() } else { words.pause() })
-                        .tone(Tone::Secondary)
-                        .size(ButtonSize::Large)
-                        .on_click(pause),
-                )
-                .child(
-                    Button::new("stop", words.stop())
-                        .icon(Icon::Stop)
-                        .tone(Tone::Danger)
-                        .size(ButtonSize::Large)
-                        .on_click(stop),
-                )
+            let (icon, name) = if paused { (Icon::Play, words.resume()) } else { (Icon::Pause, words.pause()) };
+            let mark = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::mark_moment));
+            let throw = act(cx, |bar: &mut Self, _, cx| {
+                // asked once more: a whole recording is gone with it
+                if std::mem::replace(&mut bar.asked, true) {
+                    bar.studio.update(cx, Studio::throw_recording_away);
+                } else {
+                    cx.notify();
+                }
+            });
+            let size = act(cx, |bar: &mut Self, _, cx| {
+                bar.studio.update(cx, |studio, cx| studio.change_settings(|s| s.small_bar = !s.small_bar, cx));
+            });
+            let draws = studio.draws();
+            let draw = act(cx, move |bar: &mut Self, _, cx| {
+                bar.studio.update(cx, |studio, cx| studio.set_drawing(!draws, cx));
+            });
+            let can_draw = !tab
+                && studio.plan().is_some_and(|plan| plan.app.is_none())
+                && studio.system().capabilities.screen_drawing.is_ready();
+            let draw = can_draw.then(|| {
+                ToolButton::new("draw", Icon::Pen, words.draw_on_the_screen(), draw).pressed(draws)
+            });
+            let time = clock(recorded.as_secs());
+            let label = if small { time } else { format!("{} {time}", words.stop()) };
+            let stop = Button::new("stop", label).icon(Icon::Stop).tone(Tone::Danger).size(ButtonSize::Large).on_click(stop);
+            let bar = Toolbar::new().framed().child(stop).child(ToolButton::new("pause", icon, name, pause).pressed(paused));
+            let bar = if small {
+                bar.children(draw).child(ToolButton::new("more", Icon::Gear, words.more(), size))
+            } else {
+                bar.child(ToolbarSeparator)
+                    .children(switches)
+                    .children(draw)
+                    .child(ToolButton::new("mark", Icon::Flag, words.mark_this_moment(), mark))
+                    .child(ToolbarSeparator)
+                    .child(ToolButton::new("throw", Icon::Trash, words.discard(), throw).pressed(self.asked))
+                    .child(ToolButton::new("smaller", Icon::Shrink, words.smaller_bar(), size))
+            };
+            // the whole bar can be dragged; the grip says so
+            bar.child(ToolbarGrip::new(|_, _, _| {}))
         } else if session == Session::Closing {
             // the file is being completed; the choices for the next recording have no place here
             Toolbar::new().framed().child(div().debug_selector(|| words.saving_video().into()).child(ToolbarStatus {
@@ -314,7 +390,12 @@ impl Render for RecordBar {
                     bar.studio.update(cx, Studio::stop_recording);
                 }
             }))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(look.density.row_gap)
             .p(look.border.default)
+            .children(self.notes(words, cx))
             .child(bar);
         self.floating.hold(content, move |content, _| beside(area, content, monitor.area, gap))
     }

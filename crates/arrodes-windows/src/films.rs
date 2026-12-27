@@ -3,12 +3,15 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use arrodes_core::bitmap::{fit_into, Bitmap};
+use arrodes_core::drawing::scene::Writer;
 use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::port::{Film, Films, PortError, PortResult};
+use arrodes_core::project::Project;
 use windows::core::{Result, HSTRING};
 use windows::Foundation::TimeSpan;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat};
@@ -20,14 +23,18 @@ use windows::Storage::{CreationCollisionOption, StorageFile, StorageFolder};
 use windows_collections::IIterable;
 
 use crate::media::hardware_may;
-use crate::webcam::to_bitmap;
+use crate::cameras::to_bitmap;
+use crate::edited;
 
 /// A GIF with more pictures a second or a larger picture gets too large to send.
 const GIF_FPS: u32 = 10;
 const GIF_HEIGHT: u32 = 480;
 
 /// The media functions of Windows.
-pub struct MediaFoundation;
+pub struct MediaFoundation {
+    /// Writes the keys into an edited video.
+    pub writer: Arc<dyn Writer>,
+}
 
 impl Films for MediaFoundation {
     fn open(&self, path: &Path) -> PortResult<Film> {
@@ -53,6 +60,25 @@ impl Films for MediaFoundation {
             Format::Gif => return write_gif(from, plan.cut, plan.quality, to),
         }
         .map_or(Ok(()), |reason| Err(PortError::failed("video", format!("cannot be converted ({})", reason.0))))
+    }
+
+    fn edited_picture(&self, folder: &Path, project: &Project, at: Duration, height: u32) -> PortResult<Bitmap> {
+        edited::picture(folder, project, at, height, &*self.writer)
+    }
+
+    fn export_edited(
+        &self,
+        folder: &Path,
+        project: &Project,
+        plan: &ExportPlan,
+        to: &Path,
+        told: &dyn Fn(f32) -> bool,
+    ) -> PortResult<()> {
+        edited::export(folder, project, plan, to, told, &*self.writer)
+    }
+
+    fn loudness(&self, path: &Path, count: usize) -> PortResult<Vec<f32>> {
+        edited::loudness(path, count)
     }
 }
 

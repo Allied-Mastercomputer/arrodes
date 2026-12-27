@@ -3,7 +3,9 @@
 #![allow(unsafe_code, reason = "the Windows API is unsafe to call; each block says why it is sound")]
 
 mod browsers;
+mod cameras;
 mod clip;
+mod edited;
 mod encoder;
 mod fall;
 mod files;
@@ -11,8 +13,8 @@ mod films;
 mod guard;
 mod hide;
 mod input;
-mod letters;
 mod media;
+mod raw;
 mod record;
 mod replay;
 mod screen;
@@ -21,7 +23,6 @@ mod sound;
 mod speaker;
 mod transcoder;
 mod watch;
-mod webcam;
 
 mod window;
 
@@ -31,6 +32,7 @@ pub use shell::{FirstCopy, WindowsShell};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use arrodes_common::easel::Pen;
 use arrodes_common::{Folders, SettingsFile, TabRecorder};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::port::System;
@@ -94,20 +96,25 @@ pub fn log_memory() {
 /// Everything Windows provides.
 #[must_use]
 pub fn system() -> System {
-    let letters = Arc::new(letters::GdiLetters);
+    let writer = Arc::new(Pen::new("Segoe UI", []));
     let (browsers, films, library) =
-        (Arc::new(browsers::InstalledBrowsers), Arc::new(films::MediaFoundation), Arc::new(Folders));
+        (Arc::new(browsers::InstalledBrowsers), Arc::new(films::MediaFoundation { writer: writer.clone() }), Arc::new(Folders));
     System {
         capabilities: Capabilities {
             window_capture: Support::Ready,
             system_audio: Support::Ready,
             global_hotkeys: Support::Ready,
             input_overlay: Support::Ready,
+            pointer_places: Support::Ready,
+            own_windows: Support::Ready,
+            tab_capture: Support::Ready,
+            screen_drawing: Support::Ready,
         },
         screen: Arc::new(screen::Desktop),
+        cameras: Arc::new(cameras::WindowsCameras),
         clipboard: Arc::new(clip::SystemClipboard),
-        recorder: Arc::new(record::WindowsRecorder::new(letters.clone())),
-        letters,
+        recorder: Arc::new(record::WindowsRecorder::new(writer.clone())),
+        writer,
         microphone: Arc::new(sound::DefaultMicrophone),
         tabs: Arc::new(TabRecorder::new(browsers.clone(), films.clone(), library.clone())),
         browsers,

@@ -2,9 +2,11 @@
 //! interface come from the design tokens and never pass through here.
 
 use arrodes_core::area::Area;
-use arrodes_core::markup::Place;
 use arrodes_core::port::Monitor;
-use gpui_kit::{point, px, size, Bounds, Pixels, Point};
+use gpui_kit::{point, px, size, Bounds, Pixels, Point, Size};
+
+/// A place in a picture, in its pixels.
+pub type Place = (f32, f32);
 
 /// How a picture lies in a window: the pixel in the upper left corner, and how large a pixel is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,6 +35,21 @@ impl View {
         let zoom = (across * 0.75 / width).min(down * 0.75 / height).min(1.0 / scale);
         let origin = ((width - across / zoom) / 2.0, (height - down / zoom) / 2.0);
         Self { origin, zoom }
+    }
+
+    /// A part of a picture in the middle of a room, as large as fits and never larger than it is.
+    pub fn fitted(part: kurbo::Rect, room: Size<Pixels>, scale: f32) -> Self {
+        #[allow(clippy::cast_possible_truncation, reason = "the size of a picture")]
+        let (width, height) = (part.width().max(1.0) as f32, part.height().max(1.0) as f32);
+        let zoom = (f32::from(room.width) / width).min(f32::from(room.height) / height).min(1.0 / scale).max(0.01);
+        Self { origin: Self::middle(part, room, zoom), zoom }
+    }
+
+    /// The pixel in the upper left corner when the part stands in the middle of the room.
+    pub fn middle(part: kurbo::Rect, room: Size<Pixels>, zoom: f32) -> Place {
+        #[allow(clippy::cast_possible_truncation, reason = "a place in a picture")]
+        let (x, y) = (part.center().x as f32, part.center().y as f32);
+        (x - f32::from(room.width) / zoom / 2.0, y - f32::from(room.height) / zoom / 2.0)
     }
 
     /// The same picture, further down in the window.

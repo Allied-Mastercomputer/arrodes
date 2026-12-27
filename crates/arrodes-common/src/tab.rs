@@ -2,13 +2,16 @@
 //! is in front. So a page of ours is opened in it, which asks for the tab and sends the video here. The page is served to this
 //! computer only, under an address that nobody can guess.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use arrodes_core::bitmap::Bitmap;
+use arrodes_core::camera::Face;
 use arrodes_core::health::Health;
 use arrodes_core::library::UNFINISHED;
 use arrodes_core::port::{
@@ -51,7 +54,17 @@ impl TabRecording for TabRecorder {
         let tab = Tab::open(&writing, &format!("{:032x}", u128::from_ne_bytes(key)), plan.fps).map_err(failed)?;
         self.browsers.open(browser, tab.address())?;
         let (films, library) = (self.films.clone(), self.library.clone());
-        Ok(Box::new(TabTake { tab, films, library, writing, path: plan.path }))
+        Ok(Box::new(TabTake {
+            tab,
+            films,
+            library,
+            writing,
+            path: plan.path,
+            since: Cell::default(),
+            held: None,
+            skipped: Duration::ZERO,
+            marks: Vec::new(),
+        }))
     }
 }
 
@@ -62,17 +75,39 @@ struct TabTake {
     library: Arc<dyn LibraryRepository>,
     writing: PathBuf,
     path: PathBuf,
+    /// Since when it records: the person takes a while to choose the tab.
+    since: Cell<Option<Instant>>,
+    held: Option<Instant>,
+    /// How long it stood still before.
+    skipped: Duration,
+    marks: Vec<Duration>,
 }
 
 impl Take for TabTake {
     fn pause(&mut self, paused: bool) {
         self.tab.pause(paused);
+        if paused {
+            self.held.get_or_insert_with(Instant::now);
+        } else if let Some(held) = self.held.take() {
+            self.skipped += held.elapsed();
+        }
     }
 
     fn switch(&mut self, _: Extras) {}
 
     fn has_ended(&self) -> bool {
         self.tab.stage() == Stage::Ended
+    }
+
+    /// Nothing can be laid over the picture: the browser makes it.
+    fn draw_over(&mut self, _: Option<Arc<Bitmap>>) {}
+
+    fn show_face(&mut self, _: Option<Face>) {}
+
+    fn mark(&mut self) {
+        if let Some(since) = self.since.get().filter(|_| self.held.is_none()) {
+            self.marks.push(since.elapsed().saturating_sub(self.skipped));
+        }
     }
 
     /// The browser keeps the tab awake, wherever the person is.
@@ -83,11 +118,14 @@ impl Take for TabTake {
     fn health(&self) -> Health {
         let free = self.writing.parent().and_then(|folder| self.library.free(folder));
         let choosing = self.tab.stage() == Stage::Choosing;
+        if !choosing && self.since.get().is_none() {
+            self.since.set(Some(Instant::now()));
+        }
         Health { bytes: self.library.size(&self.writing), free, choosing, ..Health::default() }
     }
 
     fn finish(self: Box<Self>) -> PortResult<Report> {
-        let Self { tab, films, library, writing, path } = *self;
+        let Self { tab, films, library, writing, path, marks, .. } = *self;
         let begun = tab.stage() != Stage::Choosing;
         let fault = tab.finish(TAB_END);
         drop(tab);
@@ -97,7 +135,7 @@ impl Take for TabTake {
         }
         let length = films.copy(&[&writing], &path)?;
         library.remove(&writing)?;
-        Ok(Report { path, length, problems: fault.into_iter().collect() })
+        Ok(Report { path, length, marks, problems: fault.into_iter().collect() })
     }
 }
 

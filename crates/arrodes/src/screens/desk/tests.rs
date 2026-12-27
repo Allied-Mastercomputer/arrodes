@@ -86,14 +86,14 @@ impl<'a> Walk<'a> {
         assert_eq!(open, wanted);
     }
 
-    fn mark(&mut self, event: &EditEvent) {
-        self.desk(|desk, cx| desk.end_edit(event, cx));
+    fn draws(&mut self, event: &DrawEvent) {
+        self.desk(|desk, cx| desk.follow_drawing(Slot::Edit, event, cx));
     }
 }
 
-fn document() -> Document {
+fn work() -> Work {
     let shot = Desktop::whole();
-    Document::new(std::sync::Arc::new(shot), REGION, true).unwrap()
+    Work::of_shot(std::sync::Arc::new(shot), REGION, true).unwrap()
 }
 
 #[gpui_kit::test]
@@ -104,13 +104,10 @@ fn a_region_is_captured_and_marked(cx: &mut TestAppContext) {
     walk.see(&["Pick(1)"]);
     walk.studio(|studio, cx| studio.picked(REGION, cx));
     walk.see(&["Edit"]);
-    let document = document();
-    walk.mark(&EditEvent::Done { document, file: None });
-    // the pointer lies on the card, so it stays; it goes once the pointer has left
-    walk.wait(20);
-    walk.see(&["Card"]);
-    walk.point_at(Slot::Card, (1200.0, 700.0));
-    walk.wait(20);
+    walk.draws(&DrawEvent::Copy(work()));
+    // one line says it, and goes by itself
+    walk.see(&["Say"]);
+    walk.wait(5);
     walk.see(&[]);
 }
 
@@ -122,7 +119,7 @@ fn giving_up_leads_back_to_the_main_window(cx: &mut TestAppContext) {
     walk.see(&["Home"]);
     walk.press_on_home(Purpose::Picture);
     walk.studio(|studio, cx| studio.picked(REGION, cx));
-    walk.mark(&EditEvent::Cancel);
+    walk.draws(&DrawEvent::Close);
     walk.see(&["Home"]);
     // a hotkey was pressed over another program: no window comes up there
     walk.desk(|desk, cx| desk.close(Slot::Home, cx));

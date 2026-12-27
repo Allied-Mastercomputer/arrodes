@@ -1,31 +1,38 @@
 //! The one place that knows what the app is doing. Screens call its methods and follow its events; it knows no screen.
 
+mod export;
+mod live;
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use arrodes_common::easel;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::compose::{join, Layout};
 use arrodes_core::cue::Cue;
+use arrodes_core::drawing::work::Work;
 use arrodes_core::export::ExportPlan;
 use arrodes_core::health::{self, Disk, Watch};
 use arrodes_core::library::{self, Entry};
-use arrodes_core::markup::Document;
 use arrodes_core::part::Part;
 use arrodes_core::port::{
-    Call, Extras, Film, Host, Monitor, PortError, PortResult, RecordPlan, Replay, Report, Shell, Shot, Speaker, System,
+    Browser, Call, Extras, Film, Host, Monitor, PortError, PortResult, RecordPlan, Replay, Report, Shell, Shot, Speaker, System,
     Take, POLL,
 };
+use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::session::{Effect, Session};
-use arrodes_core::settings::{hotkey_text, Deed, Naming, Settings, Source};
+use arrodes_core::settings::{hotkey_text, AfterPicture, AppSound, Deed, Naming, Settings, Source};
 use arrodes_core::steps::{Action, Steps};
 use arrodes_core::turns::Turns;
 use gpui_kit::{Context, EventEmitter, Task};
 
 use crate::words::Words;
+
+pub use export::Export;
+pub use live::{face_in, Choice};
 
 /// The replay runs all day, so it asks less of the machine.
 const REPLAY_BPS: u32 = 4_000_000;
@@ -132,17 +139,23 @@ pub enum StudioEvent {
     /// The count before a picture has moved on or ended.
     WaitingChanged,
     CountGivenUp,
-    /// There is a picture. `edit`: the person chose the area by hand or opened a file, so the marks are wanted next and
-    /// nothing is kept before they are done; else it is copied and saved already, and a small card is enough.
+    /// There is a picture. `edit`: the tools are wanted next, and nothing is kept before the person says so; else it is kept the
+    /// way the settings say.
     Captured {
-        document: Document,
+        work: Work,
         /// The file that holds it, when there is one.
         file: Option<PathBuf>,
         edit: bool,
     },
+    /// How far the video of an edited recording is.
+    ExportChanged,
+    /// The camera has begun, was lost, or stands elsewhere.
+    CameraChanged,
     /// The recording has moved on: countdown, running, paused, closing, idle.
     RecordingChanged,
     Recorded(PathBuf),
+    /// A recording whose parts are edited first; the folder.
+    RecordedToEdit(PathBuf),
     ReplaySaved(PathBuf),
     StepsChanged,
     LibraryChanged,
@@ -154,6 +167,8 @@ pub enum StudioEvent {
     Notice(Notice),
     /// The main window is wanted at the front.
     OpenRequested,
+    LibraryRequested,
+    SettingsRequested,
     QuitRequested,
 }
 
@@ -183,6 +198,16 @@ struct Recording {
     take: Option<Box<dyn Take>>,
     watch: Watch,
     warning: Option<Warning>,
+    /// The browser whose tab is recorded.
+    browser: Option<Browser>,
+    /// The app goes out of sight at the start, and whether it is.
+    hide: bool,
+    hidden: bool,
+    marks: u32,
+    /// The person does not want it.
+    thrown: bool,
+    /// The tools for drawing on the screen are there.
+    draws: bool,
 }
 
 /// Steps being recorded; the guard keeps the listener alive.
@@ -232,6 +257,8 @@ pub struct Studio {
     mute: bool,
     /// Ends the count when it goes.
     counting: Option<Task<()>>,
+    eye: live::Eye,
+    export: export::Exporting,
     _poll: Task<()>,
 }
 
@@ -283,6 +310,8 @@ impl Studio {
             waiting: None,
             mute: false,
             counting: None,
+            eye: live::Eye::default(),
+            export: export::Exporting::default(),
             _poll: poll,
         };
         studio.refused = studio.shell.set_hotkeys(&studio.settings.hotkeys);
@@ -374,7 +403,7 @@ impl Studio {
         // the picking screen would stand in the way of the work that is recorded
         let recorded = self.recording.plan.as_ref().map(|plan| plan.area);
         if let Some(area) = recorded.filter(|_| purpose == Purpose::Picture && !self.recording.session.is_idle()) {
-            self.shoot_now(area, false, cx);
+            self.shoot_now(area, cx);
             return;
         }
         // the same key again takes it back
@@ -399,7 +428,12 @@ impl Studio {
         };
         arrodes_core::log::note(format_args!("captured {} x {}", desktop.width, desktop.height));
         let moments = purpose == Purpose::Moments;
-        let source = if moments { Source::Region } else { self.settings.source };
+        let source = match self.settings.source {
+            _ if moments => Source::Region,
+            // a tab cannot be pointed at on the screen
+            Source::Tab => Source::Monitor,
+            source => source,
+        };
         let windows = self.system.screen.windows();
         arrodes_core::log::note(format_args!("{} windows", windows.len()));
         let picking = Picking { purpose, source, shot: Arc::new(shot), monitors, windows };
@@ -462,7 +496,7 @@ impl Studio {
     pub fn capture_everything(&mut self, cx: &mut Context<'_, Self>) {
         self.front = self.system.screen.front_title();
         if let Some(desktop) = around(&self.system.screen.monitors()) {
-            self.shoot(desktop, false, cx);
+            self.shoot(desktop, cx);
         }
     }
 
@@ -478,14 +512,14 @@ impl Studio {
             return;
         };
         self.front = self.system.screen.front_title();
-        self.shoot(region.into(), false, cx);
+        self.shoot(region.into(), cx);
     }
 
     /// Takes a picture of `area` as it is after the delay that is set. The person sees the count in the meantime.
-    fn shoot(&mut self, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
+    fn shoot(&mut self, area: Area, cx: &mut Context<'_, Self>) {
         let delay = self.settings.delay;
         if delay == 0 {
-            self.shoot_now(area, edit, cx);
+            self.shoot_now(area, cx);
             return;
         }
         self.counting = Some(cx.spawn(async move |this, cx| {
@@ -503,7 +537,7 @@ impl Studio {
             let _ = this.update(cx, |studio, cx| {
                 studio.waiting = None;
                 cx.emit(StudioEvent::WaitingChanged);
-                studio.shoot_now(area, edit, cx);
+                studio.shoot_now(area, cx);
                 // last: this ends the task that runs here
                 studio.counting = None;
                 studio.follow_escape();
@@ -513,11 +547,11 @@ impl Studio {
     }
 
     /// The whole desktop is taken, so the frame can still be pulled over more of it.
-    fn shoot_now(&mut self, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
+    fn shoot_now(&mut self, area: Area, cx: &mut Context<'_, Self>) {
         let Some(desktop) = around(&self.system.screen.monitors()) else { return };
         let shot = self.system.screen.capture(desktop);
         match Self::report(shot, cx) {
-            Some(shot) => self.keep_picture(&Arc::new(shot), area, edit, cx),
+            Some(shot) => self.keep_picture(&Arc::new(shot), area, cx),
             None => cx.emit(StudioEvent::PickingEnded(PickingEnd::Cancelled)),
         }
     }
@@ -567,20 +601,21 @@ impl Studio {
         }
     }
 
-    fn take(&mut self, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
+    /// `by_hand`: the area was drawn, so it is offered again as the last region.
+    fn take(&mut self, area: Area, by_hand: bool, cx: &mut Context<'_, Self>) {
         let Some(picking) = self.picking.take() else { return };
         let delayed = self.settings.delay > 0;
         let moments = picking.purpose == Purpose::Moments;
         // nothing comes in place of the picking screen when only the choice was wanted
         let counting = delayed && picking.purpose == Purpose::Picture || moments;
         cx.emit(StudioEvent::PickingEnded(if counting { PickingEnd::Counting } else { PickingEnd::Replaced }));
-        if edit && !moments {
+        if by_hand && !moments {
             self.settings.last_region = Some(area.into());
             self.save_settings(cx);
         }
         match picking.purpose {
-            Purpose::Picture if delayed => self.shoot(area, edit, cx),
-            Purpose::Picture => self.keep_picture(&picking.shot, area, edit, cx),
+            Purpose::Picture if delayed => self.shoot(area, cx),
+            Purpose::Picture => self.keep_picture(&picking.shot, area, cx),
             Purpose::Moments => self.change_settings(|settings| settings.replay_area = Some(area.into()), cx),
             Purpose::Video => {
                 self.prepare_recording(area, &picking.monitors, cx);
@@ -632,17 +667,21 @@ impl Studio {
         }
     }
 
-    fn keep_picture(&mut self, shot: &Arc<Shot>, area: Area, edit: bool, cx: &mut Context<'_, Self>) {
-        let Some(document) = Document::new(shot.clone(), area, self.settings.pointer) else {
+    fn keep_picture(&mut self, shot: &Arc<Shot>, area: Area, cx: &mut Context<'_, Self>) {
+        let Some(work) = Work::of_shot(shot.clone(), area, self.settings.pointer) else {
             Self::report::<()>(Err(PortError::EmptyArea), cx);
             return;
         };
         self.cue(Cue::Shutter);
-        let file = (!edit).then(|| {
-            self.copy_document(&document, cx);
-            self.save_document(&document, cx)
-        });
-        cx.emit(StudioEvent::Captured { document, file, edit });
+        let (edit, file) = match self.settings.after_picture {
+            AfterPicture::Tools => (true, None),
+            AfterPicture::Copy => {
+                self.copy_work(&work, cx);
+                (false, None)
+            }
+            AfterPicture::Save => (false, Some(self.save_work(&work, cx))),
+        };
+        cx.emit(StudioEvent::Captured { work, file, edit });
     }
 
     /// Opens a picture file to be marked up.
@@ -654,7 +693,7 @@ impl Studio {
             |_, picture, cx| {
                 if let Some(picture) = Self::report(picture, cx) {
                     cx.emit(StudioEvent::Captured {
-                        document: Document::of_picture(picture),
+                        work: Work::of_picture(picture),
                         file: Some(file),
                         edit: true,
                     });
@@ -663,31 +702,32 @@ impl Studio {
         );
     }
 
-    pub fn copy_document(&mut self, document: &Document, cx: &mut Context<'_, Self>) {
-        let (system, document, turn) = (self.system.clone(), document.clone(), self.copies.take());
-        Self::work(
-            cx,
-            move || {
-                let picture = document.render(&*system.letters);
-                turn.act(|| system.clipboard.put_picture(&picture))
-            },
-            |_, copied, cx| {
-                Self::report(copied, cx);
-            },
-        );
+    pub fn copy_work(&mut self, work: &Work, cx: &mut Context<'_, Self>) {
+        let (system, work, turn) = (self.system.clone(), work.clone(), self.copies.take());
+        let job = move || {
+            let picture = easel::render(&work, &*system.writer);
+            turn.act(|| system.clipboard.put_picture(&picture))
+        };
+        Self::work(cx, job, |studio, copied, cx| {
+            if Self::report(copied, cx).is_some() {
+                studio.answer(studio.words().copied_no_file(), Next::Nothing, cx);
+            }
+        });
     }
 
     /// Writes the picture into the folder as a new file and says which.
-    pub fn save_document(&mut self, document: &Document, cx: &mut Context<'_, Self>) -> PathBuf {
-        let (system, document) = (self.system.clone(), document.clone());
+    pub fn save_work(&mut self, work: &Work, cx: &mut Context<'_, Self>) -> PathBuf {
+        let (system, work) = (self.system.clone(), work.clone());
         let path = self.new_path("png");
         let file = path.clone();
         Self::work(
             cx,
-            move || system.files.save_picture(&document.render(&*system.letters), &path),
+            move || system.files.save_picture(&easel::render(&work, &*system.writer), &path),
             |studio, saved, cx| match saved {
                 Ok(()) => {
                     studio.unsaved = false;
+                    let next = Next::Folder(studio.picture_folder().to_owned());
+                    studio.answer(studio.words().picture_saved(), next, cx);
                     studio.refresh_library(cx);
                 }
                 Err(error) => {
@@ -699,28 +739,6 @@ impl Studio {
             },
         );
         file
-    }
-
-    /// Joins pictures, copies the result and hands it to `then` to be shown.
-    pub fn join_pictures(
-        &mut self,
-        pictures: Vec<Arc<Bitmap>>,
-        layout: Layout,
-        cx: &mut Context<'_, Self>,
-        then: impl FnOnce(&mut Self, Bitmap, &mut Context<'_, Self>) + 'static,
-    ) {
-        let (system, turn) = (self.system.clone(), self.copies.take());
-        let job = move || {
-            let pictures: Vec<&Bitmap> = pictures.iter().map(AsRef::as_ref).collect();
-            let joined = join(&pictures, layout, &*system.letters).ok_or(PortError::EmptyArea)?;
-            turn.act(|| system.clipboard.put_picture(&joined))?;
-            Ok(joined)
-        };
-        Self::work(cx, job, |studio, joined, cx| {
-            if let Some(joined) = Self::report(joined, cx) {
-                then(studio, joined, cx);
-            }
-        });
     }
 
     // ---- recording ----
@@ -807,6 +825,12 @@ impl Studio {
         self.follow(effect, cx);
     }
 
+    /// Ends the recording and moves what was recorded to the bin.
+    pub fn throw_recording_away(&mut self, cx: &mut Context<'_, Self>) {
+        self.recording.thrown = true;
+        self.stop_recording(cx);
+    }
+
     /// Does what the state of the recording asks for. Every change of the state ends here.
     fn follow(&mut self, effect: Effect, cx: &mut Context<'_, Self>) {
         match effect {
@@ -828,6 +852,18 @@ impl Studio {
         // both can be changed in the bar until the start
         (plan.extras, plan.fps) = (self.settings.extras(), self.settings.fps);
         plan.video_bps = health::bits_per_second(plan.area.width, plan.area.height, plan.fps);
+        if plan.app.is_some() && self.settings.app_sound == AppSound::Off {
+            plan.extras.system_sound = false;
+        }
+        let (browser, tabs) = (self.recording.browser.clone(), self.system.tabs.clone());
+        // a tab comes from the browser as one video
+        let edit = self.settings.edit_first && browser.is_none();
+        if edit {
+            plan.path = self.new_path("");
+            if let Some(name) = plan.path.file_name().map(ToOwned::to_owned) {
+                plan.path = self.video_folder().join(name);
+            }
+        }
         let (recorder, library, speaker) = (self.system.recorder.clone(), self.system.library.clone(), self.speaker());
         Self::work(
             cx,
@@ -840,7 +876,11 @@ impl Studio {
                 if let Some(speaker) = speaker {
                     speaker.play(Cue::Start, true);
                 }
-                recorder.start(plan)
+                match browser {
+                    Some(browser) => tabs.start(&browser, plan),
+                    None if edit => recorder.start_to_edit(plan),
+                    None => recorder.start(plan),
+                }
             },
             |studio, take, cx| {
                 let take = match take {
@@ -858,6 +898,10 @@ impl Studio {
                 // the person may have paused or stopped while the encoder was opening
                 take.pause(studio.recording.session.is_paused());
                 studio.recording.take = Some(take);
+                studio.follow_face(cx);
+                if studio.recording.hide {
+                    studio.hide_app(true, cx);
+                }
                 if studio.recording.session == Session::Closing {
                     studio.close_take(cx);
                 }
@@ -868,19 +912,28 @@ impl Studio {
     fn close_take(&mut self, cx: &mut Context<'_, Self>) {
         // still opening: `open_take` closes it as soon as it is there
         let Some(take) = self.recording.take.take() else { return };
-        let speaker = self.speaker();
+        let (speaker, thrown, files) = (self.speaker(), self.recording.thrown, self.system.files.clone());
         let job = move || {
             let report = take.finish()?;
+            if thrown {
+                files.discard(&report.path)?;
+                return Ok(None);
+            }
             if let Some(speaker) = speaker {
                 speaker.play(Cue::Stop, false);
             }
-            Ok(report)
+            Ok(Some(report))
         };
         Self::work(cx, job, |studio, report, cx| {
             studio.recording = Recording::default();
-            if let Some(report) = Self::report(report, cx) {
+            studio.let_camera_go();
+            if let Some(report) = Self::report(report, cx).flatten() {
                 Self::tell_problems(&report, cx);
-                cx.emit(StudioEvent::Recorded(report.path));
+                cx.emit(if report.path.is_dir() {
+                    StudioEvent::RecordedToEdit(report.path)
+                } else {
+                    StudioEvent::Recorded(report.path)
+                });
             }
             studio.refresh_library(cx);
             studio.follow(Effect::Nothing, cx);
@@ -1175,6 +1228,16 @@ impl Studio {
         let job = move || -> PortResult<usize> {
             let mut rescued = 0;
             for cut_off in system.library.cut_off(&folder) {
+                if let Some(folder) = cut_off.parent().filter(|_| cut_off.ends_with(format!("{}{SCREEN}", library::UNFINISHED))) {
+                    match rescue_project(&system, &cut_off, folder) {
+                        Ok(()) => rescued += 1,
+                        Err(error) => {
+                            arrodes_core::log::note(format_args!("a recording could not be rescued: {error}"));
+                            system.files.discard(folder)?;
+                        }
+                    }
+                    continue;
+                }
                 let name = cut_off.file_stem().unwrap_or_default().to_string_lossy();
                 let to = system.library.free_path(&folder, name.trim_start_matches(library::UNFINISHED), "mp4");
                 match system.films.copy(&[&cut_off], &to) {
@@ -1393,6 +1456,9 @@ impl Studio {
                 take.switch(now);
                 cx.emit(StudioEvent::RecordingChanged);
             }
+            if now.webcam != before.webcam {
+                self.follow_face(cx);
+            }
         }
     }
 
@@ -1426,6 +1492,8 @@ impl Studio {
             match call {
                 Call::Deed(deed) => self.perform(deed, cx),
                 Call::Open => cx.emit(StudioEvent::OpenRequested),
+                Call::Library => cx.emit(StudioEvent::LibraryRequested),
+                Call::Settings => cx.emit(StudioEvent::SettingsRequested),
                 Call::Quit => cx.emit(StudioEvent::QuitRequested),
                 Call::Escape => self.escape(cx),
             }
@@ -1444,6 +1512,7 @@ impl Studio {
         }
         self.told = seconds;
         self.follow_escape();
+        self.look_after_camera(cx);
         let kept = self.kept();
         if std::mem::replace(&mut self.told_kept, kept) != kept {
             cx.emit(StudioEvent::RecordingChanged);
@@ -1475,6 +1544,12 @@ impl Studio {
         }
     }
 
+    /// How large the running recording is, in bytes.
+    #[must_use]
+    pub fn recorded_bytes(&self) -> u64 {
+        self.recording.take.as_ref().map_or(0, |take| take.health().bytes)
+    }
+
     /// What is wrong with the running recording now.
     pub fn warning(&self) -> Option<Warning> {
         self.recording.warning
@@ -1493,6 +1568,9 @@ impl Studio {
             Deed::Replay => self.save_replay(cx),
             Deed::LastRegion => self.capture_last_region(cx),
             Deed::HideKeys => self.change_settings(|settings| settings.keys = !settings.keys, cx),
+            Deed::Pause => self.toggle_pause(cx),
+            Deed::Draw => self.set_drawing(!self.recording.draws, cx),
+            Deed::Mark => self.mark_moment(cx),
         }
     }
 
@@ -1523,6 +1601,11 @@ impl Studio {
         result.map_err(|error| cx.emit(StudioEvent::Notice(Notice::Failed(error.to_string())))).ok()
     }
 
+    /// Tells the person that something did not work.
+    pub fn tell(&mut self, text: String, cx: &mut Context<'_, Self>) {
+        cx.emit(StudioEvent::Notice(Notice::Failed(text)));
+    }
+
     /// Says in the window at hand that something went well.
     pub fn answer(&self, text: impl Into<String>, next: Next, cx: &mut Context<'_, Self>) {
         cx.emit(StudioEvent::Notice(Notice::Done(Answer { text: text.into(), next })));
@@ -1541,6 +1624,16 @@ impl Studio {
         })
         .detach();
     }
+}
+
+/// Completes the screen of a recording that was cut off, and says what it is, so that it can be edited.
+fn rescue_project(system: &System, cut_off: &Path, folder: &Path) -> PortResult<()> {
+    let screen = folder.join(SCREEN);
+    let length = system.films.copy(&[cut_off], &screen)?;
+    system.library.remove(cut_off)?;
+    let film = system.films.open(&screen)?;
+    let project = Project::new(film.width, film.height, 30, arrodes_core::project::millis(length));
+    system.library.save_text(&Project::file(folder), &project.to_text())
 }
 
 /// The folder the person has chosen, else the proposed one.

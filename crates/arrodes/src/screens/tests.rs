@@ -8,11 +8,17 @@ use std::sync::Arc;
 use allied_gpui::Look;
 use am_tokens::window::{theme, COMFORTABLE};
 use am_tokens::Shade;
+use arrodes_common::easel::Pen;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::compose::Direction;
-use arrodes_core::markup::{Document, Ink, Mark, Shape, Weight};
-use arrodes_core::port::{Monitor, PortResult, Program, Screen, Shot};
+use arrodes_core::drawing::mark::{
+    block_at, block_between, ArrowLook, Boldness, HideLook, Kind, Mark, ShapeLook, Sign, Style, TextLook,
+};
+use arrodes_core::drawing::scene::{sign_size, text_size};
+use arrodes_core::drawing::work::Work;
+use arrodes_core::project::{Event, Happening, Project, Stretch, Veil, Zoom, CAMERA, EVENTS};
+use arrodes_core::reshape::Block;
+use arrodes_core::port::{Monitor, PortResult, Program, Screen, Seen, Shot};
 use arrodes_core::settings::{Language, Source};
 use arrodes_core::steps::Action;
 use gpui_kit::{
@@ -20,9 +26,11 @@ use gpui_kit::{
     VisualTestContext, Window,
 };
 
-use super::edit::EditEvent;
+use super::draw::DrawEvent;
 use super::place::View;
-use super::{bar, card, done, edit, home, library, merge, pick, preferences, steps, thumbs};
+use super::{
+    bar, camera, card, choose, done, draw, editor, face, home, library, live, pick, preferences, shortcuts, steps, thumbs, welcome,
+};
 use crate::studio::tests::{places, system, Asked, PretendShell};
 use crate::studio::{Picking, Purpose, Studio};
 
@@ -72,6 +80,10 @@ impl Screen for Desktop {
     fn front_title(&self) -> Option<String> {
         None
     }
+
+    fn preview(&self, _: Seen, (width, height): (u32, u32)) -> Option<Bitmap> {
+        Some(page().fitted(width, height))
+    }
 }
 
 struct Album {
@@ -119,15 +131,44 @@ impl Album {
     }
 }
 
-fn document() -> Document {
+fn block(from: (f64, f64), to: (f64, f64)) -> Block {
+    block_between(from.into(), to.into())
+}
+
+fn work() -> Work {
     let shot = Shot { area: DESKTOP, picture: page(), pointer: None };
-    let mut document = Document::new(Arc::new(shot), REGION, true).unwrap();
-    let mark = |shape, from, to| Mark { shape, from, to, ink: Ink::Red, weight: Weight::Medium };
-    document.add(mark(Shape::Frame, (730.0, 410.0), (990.0, 480.0)));
-    document.add(mark(Shape::Arrow, (560.0, 520.0), (720.0, 450.0)));
-    document.add(mark(Shape::Text("Out of its card".into()), (420.0, 500.0), (420.0, 500.0)));
-    document.add(mark(Shape::Blur, (300.0, 240.0), (460.0, 300.0)));
-    document
+    let mut work = Work::of_shot(Arc::new(shot), REGION, true).unwrap();
+    let writer = Pen::new("Geist", []);
+    let sheet = &mut work.hand.sheet;
+    let marks = [
+        Kind::Hide { look: HideLook::Blur, block: block((300.0, 240.0), (460.0, 300.0)) },
+        Kind::Shape { look: ShapeLook::Rounded, block: block((730.0, 410.0), (990.0, 480.0)) },
+        Kind::Arrow {
+            look: ArrowLook::Curved,
+            from: (560.0, 540.0).into(),
+            to: (720.0, 450.0).into(),
+            bend: Some((600.0, 460.0).into()),
+        },
+        Kind::Text {
+            look: TextLook::Rounded,
+            text: "Out of its card".into(),
+            block: block_at((420.0, 540.0).into(), text_size(&writer, "Out of its card", Boldness::Medium)),
+        },
+        Kind::Sign { sign: Sign::Number(1), block: block_at((1000.0, 390.0).into(), sign_size(Boldness::Medium)) },
+    ];
+    for kind in marks {
+        sheet.add(Mark::new(kind, Style::default()));
+    }
+    work
+}
+
+fn recording() -> Project {
+    let mut project = Project::new(1280, 720, 30, 144_000);
+    project.edit.split(95_000);
+    project.edit.zooms.push(Zoom { when: Stretch { from: 20_000, to: 56_000 }, scale: 2.0, middle: None });
+    let when = Stretch { from: 26_000, to: 70_000 };
+    project.edit.veils.push(Veil { name: "Phone number".into(), when, left: 0.2, top: 0.4, width: 0.2, height: 0.1 });
+    project
 }
 
 fn draw_all(album: &mut Album) {
@@ -158,28 +199,55 @@ fn draw_all(album: &mut Album) {
         });
     }
     let s = studio.clone();
-    album.take("03-edit", desktop, |window, cx| {
-        cx.new(|cx| edit::EditScreen::new(s, document(), None, &MONITOR, window, cx))
+    album.take("03-draw-there", desktop, |window, cx| {
+        cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::There(MONITOR), false, window, cx))
+    });
+    let s = studio.clone();
+    album.take("03-draw-window", page_size, |window, cx| {
+        cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx))
     });
     let s = studio.clone();
     album.take("04-card", page_size, |window, cx| {
-        let letters = s.read(cx).system().letters.clone();
-        let pictures = card::CardPictures::of(&document(), &*letters);
-        cx.new(|cx| card::PictureCard::new(s, document(), pictures, "a.png".into(), false, MONITOR, window, cx))
+        let writer = s.read(cx).system().writer.clone();
+        let pictures = card::CardPictures::of(&work(), &*writer);
+        cx.new(|cx| card::PictureCard::new(s, work(), pictures, "a.png".into(), false, MONITOR, window, cx))
     });
     let s = studio.clone();
     album.take("06-done", page_size, |_, cx| {
         cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), cx))
     });
     let s = studio.clone();
-    album.take("07-merge", page_size, |_, cx| {
-        let screen = cx.new(|_| merge::MergeScreen::new(s));
-        screen.update(cx, |screen, cx| {
-            screen.add(page(), cx);
-            screen.add(page(), cx);
-        });
-        screen
+    album.take("07-join", page_size, |window, cx| {
+        let mut work = work();
+        work.add_picture(page());
+        cx.new(|cx| draw::DrawScreen::new(s, work, draw::Place::Window, true, window, cx))
     });
+    let s = studio.clone();
+    album.take("13-choose-apps", page_size, |window, cx| {
+        cx.new(|cx| choose::ChooseScreen::new(s, Source::Window, window, cx))
+    });
+    let s = studio.clone();
+    album.take("13-choose-screens", page_size, |window, cx| {
+        cx.new(|cx| choose::ChooseScreen::new(s, Source::Monitor, window, cx))
+    });
+    let s = studio.clone();
+    album.take("14-camera", page_size, |_, cx| cx.new(|cx| camera::CameraScreen::new(s, cx)));
+    let folder = album.studio.read_with(&album.cx, |studio, _| studio.video_folder().join("Error on ordering"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(Project::file(&folder), recording().to_text()).unwrap();
+    std::fs::write(folder.join(CAMERA), "x").unwrap();
+    let events = [
+        Event { at: 12_000, what: Happening::Keys { shown: "Ctrl + S".into() } },
+        Event { at: 49_000, what: Happening::Press { x: 200, y: 100 } },
+        Event { at: 58_000, what: Happening::Mark },
+    ];
+    std::fs::write(folder.join(EVENTS), Event::write_all(&events)).unwrap();
+    let s = studio.clone();
+    album.take("15-editor", page_size, |window, cx| cx.new(|cx| editor::EditorScreen::new(s, folder, window, cx)));
+    let s = studio.clone();
+    album.take("16-shortcuts", page_size, |window, cx| cx.new(|cx| shortcuts::ShortcutsScreen::new(s, window, cx)));
+    let s = studio.clone();
+    album.take("17-welcome", dialog, |_, cx| cx.new(|cx| welcome::WelcomeScreen::new(s, cx)));
     album.cx.update(|cx| {
         studio.update(cx, |studio, cx| {
             studio.edit_steps(
@@ -206,7 +274,7 @@ fn draw_all(album: &mut Album) {
     let (s, t) = (studio.clone(), small);
     album.take("10-library", page_size, |window, cx| cx.new(|cx| library::LibraryScreen::new(s, t, window, cx)));
     let s = studio.clone();
-    album.take("11-settings", page_size, |window, cx| cx.new(|cx| preferences::PreferencesScreen::new(s, window, cx)));
+    album.take("11-settings", page_size, |window, cx| cx.new(|cx| preferences::PreferencesScreen::new(s, preferences::Page::Recording, window, cx)));
     // a region is chosen, and nothing records yet
     album.cx.update(|cx| {
         studio.update(cx, |studio, cx| {
@@ -217,6 +285,11 @@ fn draw_all(album: &mut Album) {
     album.cx.run_until_parked();
     let s = studio.clone();
     album.take("05-bar", page_size, |window, cx| cx.new(|cx| bar::RecordBar::new(s, MONITOR, window, cx)));
+    let s = studio.clone();
+    album.take("18-live", page_size, |window, cx| cx.new(|cx| live::LiveBar::new(s, MONITOR, REGION, window, cx)));
+    album.cx.update(|cx| studio.update(cx, |studio, cx| studio.change_settings(|s| s.webcam = true, cx)));
+    let s = studio.clone();
+    album.take("19-face", page_size, |window, cx| cx.new(|cx| face::FaceScreen::new(s, MONITOR, window, cx)));
     let s = studio.clone();
     album.take("05-frame", desktop, |window, cx| cx.new(|cx| bar::RecordFrame::new(s, MONITOR, window, cx)));
 }
@@ -231,8 +304,8 @@ fn every_screen_draws_in_light() {
     draw_all(&mut Album::new(Shade::Light, "light"));
 }
 
-/// The marking screen in a window, with what it told in the end.
-fn marking(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<EditEvent>>>, &mut VisualTestContext) {
+/// The tools right where a picture was taken, with what they told in the end.
+fn marking(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<DrawEvent>>>, &mut VisualTestContext) {
     let studio = cx.update(|cx| {
         allied_gpui::init(cx).unwrap();
         let (mut system, places) = (system(&Arc::new(Asked::default())), places("marking"));
@@ -240,13 +313,13 @@ fn marking(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<EditEvent>>>, &mut Visual
         cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx))
     });
     let shot = Shot { area: DESKTOP, picture: page(), pointer: None };
-    let document = Document::new(Arc::new(shot), REGION, true).unwrap();
-    let (screen, cx) =
-        cx.add_window_view(|window, cx| edit::EditScreen::new(studio, document, None, &MONITOR, window, cx));
+    let work = Work::of_shot(Arc::new(shot), REGION, true).unwrap();
+    let place = draw::Place::There(MONITOR);
+    let (screen, cx) = cx.add_window_view(|window, cx| draw::DrawScreen::new(studio, work, place, false, window, cx));
     let told = Rc::new(RefCell::new(Vec::new()));
     let heard = told.clone();
     cx.update(|_, cx| {
-        cx.subscribe(&screen, move |_, event: &EditEvent, _| heard.borrow_mut().push(event.clone())).detach();
+        cx.subscribe(&screen, move |_, event: &DrawEvent, _| heard.borrow_mut().push(event.clone())).detach();
     });
     cx.run_until_parked();
     (told, cx)
@@ -261,24 +334,48 @@ fn drag(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {
     cx.simulate_mouse_up(to, MouseButton::Left, held);
 }
 
+/// What was copied in the end.
+fn copied(told: &Rc<RefCell<Vec<DrawEvent>>>) -> Work {
+    match told.borrow().last() {
+        Some(DrawEvent::Copy(work)) => work.clone(),
+        _ => panic!("nothing was copied"),
+    }
+}
+
 #[gpui_kit::test]
-fn a_chosen_region_is_resized_and_moved_with_the_mouse(cx: &mut TestAppContext) {
+fn a_chosen_region_is_cut_with_the_mouse(cx: &mut TestAppContext) {
     let (told, cx) = marking(cx);
+    cx.simulate_keystrokes("c");
     // the right edge outwards, the upper left corner inwards, then the whole frame
     drag(cx, (1040.0, 370.0), (1140.0, 370.0));
     drag(cx, (240.0, 160.0), (300.0, 200.0));
     drag(cx, (700.0, 400.0), (680.0, 390.0));
-    cx.simulate_keystrokes("enter");
-    let told = told.borrow();
-    let Some(EditEvent::Done { document, .. }) = told.last() else { panic!("Enter did not finish") };
-    assert_eq!(document.frame(), Area { left: 280, top: 190, width: 840, height: 380 });
+    cx.simulate_keystrokes("enter ctrl-c");
+    assert_eq!(copied(&told).kept(), Area { left: 280, top: 190, width: 840, height: 380 });
 }
 
 #[gpui_kit::test]
-fn escape_gives_the_picture_up(cx: &mut TestAppContext) {
+fn a_mark_is_drawn_moved_pulled_and_taken_back(cx: &mut TestAppContext) {
     let (told, cx) = marking(cx);
+    cx.simulate_keystrokes("r");
+    drag(cx, (400.0, 300.0), (600.0, 400.0));
+    // it is chosen now: its line moves it, and its corner makes it larger
+    drag(cx, (500.0, 300.0), (520.0, 320.0));
+    drag(cx, (620.0, 420.0), (720.0, 520.0));
+    cx.simulate_keystrokes("ctrl-c");
+    // a chosen mark is copied as a mark; without one it is the picture
+    assert!(told.borrow().is_empty());
     cx.simulate_keystrokes("escape");
-    assert!(matches!(told.borrow().as_slice(), [EditEvent::Cancel]));
+    cx.simulate_keystrokes("a");
+    drag(cx, (300.0, 500.0), (420.0, 420.0));
+    cx.simulate_keystrokes("ctrl-z ctrl-s");
+    let told = told.borrow();
+    let Some(DrawEvent::Save(work)) = told.last() else { panic!("nothing was saved") };
+    let rooms: Vec<_> = work.hand.sheet.items().iter().map(|item| item.mark.bounds()).collect();
+    assert_eq!(rooms.len(), 1, "the arrow was taken back");
+    let room = rooms[0];
+    let near = |a: f64, b: f64| (a - b).abs() < 12.0;
+    assert!(near(room.x0, 420.0) && near(room.y0, 320.0) && near(room.x1, 720.0) && near(room.y1, 520.0), "{room:?}");
 }
 
 #[gpui_kit::test]
@@ -287,7 +384,7 @@ fn escape_puts_the_tool_down_before_it_gives_up(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("a escape");
     assert!(told.borrow().is_empty());
     cx.simulate_keystrokes("escape");
-    assert_eq!(told.borrow().len(), 1);
+    assert!(matches!(told.borrow().as_slice(), [DrawEvent::Close]));
 }
 
 #[gpui_kit::test]
@@ -299,37 +396,4 @@ fn marks_are_not_dropped_by_one_press(cx: &mut TestAppContext) {
     assert!(told.borrow().is_empty());
     cx.simulate_keystrokes("escape");
     assert_eq!(told.borrow().len(), 1);
-}
-
-/// Pictures that are joined stand beside or below each other, whatever their shape: none reaches into the next.
-#[gpui_kit::test]
-fn joined_pictures_never_cover_each_other(cx: &mut TestAppContext) {
-    let studio = cx.update(|cx| {
-        allied_gpui::init(cx).unwrap();
-        let (system, places) = (system(&Arc::new(Asked::default())), places("joining"));
-        cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx))
-    });
-    let (screen, cx) = cx.add_window_view(|_, _| merge::MergeScreen::new(studio));
-    let page_size = cx.update(|_, cx| {
-        let part = &Look::of(cx).part;
-        size(part.window_page_width, part.window_page_height)
-    });
-    cx.simulate_resize(page_size);
-    screen.update(cx, |screen, cx| {
-        for (width, height) in [(1920, 1080), (400, 1200), (1600, 300), (1920, 1080)] {
-            screen.add(Bitmap::filled(width, height, [90, 90, 90, 255]), cx);
-        }
-    });
-    for direction in [Direction::Row, Direction::Column] {
-        screen.update(cx, |screen, cx| {
-            screen.stand(direction);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let pictures = ["picture 1", "picture 2", "picture 3", "picture 4"].map(|name| cx.debug_bounds(name).unwrap());
-        for pair in pictures.windows(2) {
-            assert!(!pair[0].is_empty());
-            assert!(!pair[0].intersects(&pair[1]), "{direction:?}: {:?} covers {:?}", pair[0], pair[1]);
-        }
-    }
 }

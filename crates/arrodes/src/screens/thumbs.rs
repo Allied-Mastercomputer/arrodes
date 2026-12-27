@@ -8,6 +8,7 @@ use std::time::Duration;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::library::{Entry, Kind};
 use arrodes_core::port::{PortResult, System};
+use arrodes_core::project::SCREEN;
 use arrodes_core::steps::Steps;
 use gpui_kit::{Context, RenderImage, SharedString};
 
@@ -84,6 +85,11 @@ fn read(system: &System, entry: &Entry) -> Thumb {
         Kind::Video => {
             let first = system.films.pictures(&entry.path, &[Duration::ZERO], HEIGHT).map(|mut all| all.swap_remove(0));
             (first, system.films.open(&entry.path).map_or(extension, |film| super::done::clock(film.length)))
+        }
+        Kind::Project => {
+            let screen = entry.path.join(SCREEN);
+            let first = system.films.pictures(&screen, &[Duration::ZERO], HEIGHT).map(|mut all| all.swap_remove(0));
+            (first, system.films.open(&screen).map_or(String::new(), |film| super::done::clock(film.length)))
         }
         Kind::Steps => {
             let first = system.files.load_picture(&entry.path.join(Steps::picture_name(0)));

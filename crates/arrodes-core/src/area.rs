@@ -1,7 +1,7 @@
 //! Rectangles in physical pixels of the whole desktop. A monitor left of or above the main one has negative coordinates.
 
 /// A rectangle on the desktop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Area {
     pub left: i32,
     pub top: i32,

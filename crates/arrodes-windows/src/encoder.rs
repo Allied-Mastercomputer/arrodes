@@ -149,6 +149,11 @@ impl Encoder {
         Ok(Self { frames, sounds, work: Some(work), fault: None, first: None, step, heard: 0 })
     }
 
+    /// Whether sound would be taken now, for one that must not lose any.
+    pub fn has_sound_room(&self) -> bool {
+        self.sounds.has_room() || self.sounds.is_closed()
+    }
+
     fn close(&self) {
         self.frames.close();
         self.sounds.close();
@@ -202,6 +207,40 @@ impl VideoWriter for Encoder {
 impl Drop for Encoder {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// A file with sound and nothing else.
+pub struct SoundFile {
+    writer: Writer,
+    stream: u32,
+    /// Moments that were written.
+    heard: u64,
+}
+
+impl SoundFile {
+    pub fn new(path: &Path) -> Result<Self> {
+        let writer = Writer(writer(path, Layout::Fragments, false)?);
+        // SAFETY: the types live for the calls.
+        let stream = unsafe {
+            let stream = writer.0.AddStream(&sound_type(true)?)?;
+            writer.0.SetInputMediaType(stream, &sound_type(false)?, None)?;
+            writer.0.BeginWriting()?;
+            stream
+        };
+        Ok(Self { writer, stream, heard: 0 })
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let moments = u64::try_from(bytes.len()).unwrap_or_default() / u64::from(BLOCK);
+        let ticks = |moments: u64| i64::try_from(moments * TICKS_PER_SECOND / u64::from(RATE)).unwrap_or(i64::MAX);
+        self.writer.write(self.stream, bytes, ticks(self.heard), ticks(moments))?;
+        self.heard += moments;
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<()> {
+        self.writer.complete()
     }
 }
 

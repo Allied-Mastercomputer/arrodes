@@ -8,48 +8,61 @@ use std::time::Duration;
 use allied_gpui::{Look, Toast};
 use am_tokens::window::{theme, COMFORTABLE};
 use am_tokens::Shade;
+use arrodes_common::easel::render;
 use arrodes_core::area::Area;
+use arrodes_core::drawing::work::Work;
 use arrodes_core::library::Kind;
-use arrodes_core::markup::Document;
 use arrodes_core::port::{Monitor, POLL};
-use arrodes_core::settings::{hotkey_text, Appearance, Deed};
+use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
 use gpui_kit::{
     size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, PathPromptOptions, Pixels, Render,
     RenderImage, Size, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
 
+use super::applive::AppScreen;
 use super::bar::{RecordBar, RecordFrame};
+use super::camera::{CameraClosed, CameraScreen};
 use super::card::{CardEvent, CardPictures, NoticeCard, PictureCard, ReplayCard, Told};
+use super::choose::{ChooseEvent, ChooseScreen};
 use super::done::{DoneEvent, DoneScreen};
-use super::edit::{EditEvent, EditScreen};
+use super::draw::{DrawEvent, DrawScreen, Place};
+use super::face::FaceScreen;
+use super::editor::{EditorEvent, EditorScreen};
 use super::fly::{FlyScreen, Landed};
 use super::home::{HomeEvent, HomeScreen};
 use super::library::{LibraryEvent, LibraryScreen};
-use super::merge::{MergeEvent, MergeScreen};
+use super::live::{LiveBar, LiveScreen};
 use super::pick::{self, PickScreen};
-use super::preferences::PreferencesScreen;
+use super::pin::{PinScreen, Unpinned};
+use super::preferences::{Page, PreferencesEvent, PreferencesScreen};
+use super::say::{Said, SayScreen};
+use super::shortcuts::{ShortcutsEvent, ShortcutsScreen};
 use super::steps::StepsScreen;
 use super::support::{cover_monitor, floating, overlay};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
+use super::welcome::{Welcomed, WelcomeScreen};
 use crate::studio::{Answer, Next, Notice, Picking, PickingEnd, Purpose, Studio, StudioEvent};
-
-/// The theme of the design; the app does not offer others.
-const THEME: &str = "github";
 
 /// After this long a new window has been drawn, also on a slow monitor.
 const DRAWN: Duration = POLL.saturating_mul(2);
 
-/// The windows. There is at most one of each.
+/// The windows. There is at most one of each; those with a number can stand beside each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Slot {
     Home,
+    Welcome,
     Preferences,
+    Shortcuts,
     Library,
     Steps,
-    Merge,
     Done,
+    /// The tools over the desktop, where a picture was just taken.
     Edit,
+    /// A drawing in a window of its own.
+    Drawing(u64),
+    Pinned(u64),
+    Say,
     Card,
     Fly,
     Replay,
@@ -57,6 +70,14 @@ enum Slot {
     Wait,
     Frame,
     Bar,
+    Choose,
+    Camera,
+    Editor,
+    /// The face, the app that is recorded, and what is drawn on the screen with its tools.
+    Face,
+    App,
+    Live,
+    LiveBar,
     Pick(u64),
 }
 
@@ -66,13 +87,26 @@ fn most_of(area: Area, monitors: &[Monitor]) -> Option<Monitor> {
     monitors.iter().filter(|m| seen(m) > 0).max_by_key(|m| seen(m)).copied()
 }
 
+/// Where on the desktop a picture was taken; `None` for one from a file.
+fn taken_from(work: &Work) -> Option<Area> {
+    let (shot, frame) = (work.shot().filter(|_| work.is_taken())?.area, work.kept());
+    Some(Area { left: shot.left + frame.left, top: shot.top + frame.top, ..frame })
+}
+
 pub struct Desk {
     studio: Entity<Studio>,
     thumbs: Entity<Thumbs>,
     windows: HashMap<Slot, AnyWindowHandle>,
     /// Windows on their way: a second call meanwhile opens no second one.
     opening: HashSet<Slot>,
-    merge: Option<Entity<MergeScreen>>,
+    /// The drawings in windows, the last one at the end.
+    drawings: Vec<(u64, WeakEntity<DrawScreen>)>,
+    /// The next picture belongs to this drawing.
+    adding: Option<u64>,
+    /// Counts the windows that can stand beside each other.
+    count: u64,
+    say: Option<WeakEntity<SayScreen>>,
+    preferences: Option<WeakEntity<PreferencesScreen>>,
     /// Windows that go as soon as the next one stands in their place, so that the desktop does not flash up between.
     leaving: Vec<AnyWindowHandle>,
     /// Whether the main window began what is going on.
@@ -97,9 +131,7 @@ impl Desk {
                 let there = cx.windows();
                 let _ = desk.update(cx, |desk: &mut Self, _| {
                     desk.windows.retain(|_, window| there.contains(window));
-                    // the pictures that were joined go with their window
-                    let merges = desk.windows.contains_key(&Slot::Merge) || desk.opening.contains(&Slot::Merge);
-                    desk.merge.take_if(|_| !merges);
+                    desk.drawings.retain(|(_, drawing)| drawing.upgrade().is_some());
                 });
             });
         })
@@ -111,7 +143,11 @@ impl Desk {
             thumbs,
             windows: HashMap::new(),
             opening: HashSet::new(),
-            merge: None,
+            drawings: Vec::new(),
+            adding: None,
+            count: 0,
+            say: None,
+            preferences: None,
             leaving: Vec::new(),
             from_home: false,
             quitting: false,
@@ -119,6 +155,17 @@ impl Desk {
             card: None,
             told: cx.new(|_| Told::default()),
         };
+        // the sheet with all keys, from every window
+        let sheet = cx.weak_entity();
+        cx.observe_keystrokes(move |_, event, _, cx| {
+            if event.keystroke.key == "f1" {
+                let sheet = sheet.clone();
+                cx.defer(move |cx| {
+                    let _ = sheet.update(cx, |desk: &mut Self, cx| desk.open_shortcuts(cx));
+                });
+            }
+        })
+        .detach();
         desk.follow_appearance(cx);
         let moves = desk.studio.read(cx).system().own_windows.wants_motion();
         cx.set_reduce_motion(!moves);
@@ -135,19 +182,15 @@ impl Desk {
             StudioEvent::PickingStarted(picking) => self.open_picking(picking, cx),
             StudioEvent::PickingEnded(end) => self.end_picking(*end, cx),
             StudioEvent::WaitingChanged => self.follow_waiting(cx),
-            StudioEvent::Captured { document, file, edit: true } => {
-                self.open_edit(document.clone(), file.clone(), cx);
-            }
-            StudioEvent::Captured { document, file, .. } => {
-                self.from_home = false;
-                if let Some(file) = file {
-                    self.open_card(document.clone(), file.clone(), cx);
-                }
-            }
+            StudioEvent::Captured { work, file, edit } => self.follow_picture(work, file.clone(), *edit, cx),
             StudioEvent::RecordingChanged => self.follow_recording(cx),
             StudioEvent::Recorded(path) => {
                 self.from_home = false;
                 self.open_done(path.clone(), cx);
+            }
+            StudioEvent::RecordedToEdit(folder) => {
+                self.from_home = false;
+                self.open_editor(folder.clone(), cx);
             }
             StudioEvent::ReplaySaved(path) => self.open_replay(Some(path.clone()), cx),
             StudioEvent::SettingsChanged => self.follow_appearance(cx),
@@ -157,6 +200,8 @@ impl Desk {
                 self.follow_waiting(cx);
                 self.go_home(cx);
             }
+            StudioEvent::LibraryRequested => self.open_library(cx),
+            StudioEvent::SettingsRequested => self.open_preferences(Page::General, cx),
             StudioEvent::QuitRequested => self.quit(cx),
             StudioEvent::Notice(Notice::Failed(text)) => {
                 let title = self.studio.read(cx).words().failed();
@@ -168,13 +213,20 @@ impl Desk {
                 self.told.update(cx, |told, _| told.folder = true);
             }
             StudioEvent::Notice(Notice::Done(answer)) => self.show_answer(answer, cx),
-            StudioEvent::StepsChanged | StudioEvent::LibraryChanged | StudioEvent::Dropped(_) => {}
+            StudioEvent::StepsChanged
+            | StudioEvent::LibraryChanged
+            | StudioEvent::CameraChanged
+            | StudioEvent::ExportChanged
+            | StudioEvent::Dropped(_) => {}
         }
     }
 
     /// What went well is said in the window in which it was asked for.
-    fn show_answer(&self, answer: &Answer, cx: &mut Context<'_, Self>) {
-        let Some(window) = cx.active_window() else { return };
+    fn show_answer(&mut self, answer: &Answer, cx: &mut Context<'_, Self>) {
+        let Some(window) = cx.active_window().filter(|window| self.can_toast(*window)) else {
+            self.say(answer.text.clone(), cx);
+            return;
+        };
         let (words, studio, answer) = (self.studio.read(cx).words(), self.studio.clone(), answer.clone());
         // the window is busy with the press that led here
         cx.defer(move |cx| {
@@ -201,7 +253,7 @@ impl Desk {
                 WindowAppearance::Light | WindowAppearance::VibrantLight => Shade::Light,
             },
         };
-        if let Some(theme) = theme(THEME) {
+        if let Some(theme) = theme(&self.studio.read(cx).settings().theme).or_else(|| theme("github")) {
             Look::set(Look::new(theme, shade, &COMFORTABLE), cx);
         }
     }
@@ -260,7 +312,9 @@ impl Desk {
         let studio = self.studio.read(cx);
         match slot {
             Slot::Pick(_) => studio.is_picking(),
-            Slot::Frame | Slot::Bar => studio.plan().is_some(),
+            Slot::Frame | Slot::Bar | Slot::App => studio.plan().is_some(),
+            Slot::Face => studio.face_place().is_some(),
+            Slot::Live | Slot::LiveBar => studio.draws(),
             Slot::Wait => studio.waiting().is_some(),
             _ => true,
         }
@@ -342,10 +396,12 @@ impl Desk {
             cx.subscribe(&screen, move |_, event: &HomeEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
                     HomeEvent::Begin(purpose) => desk.begin_from_home(*purpose, cx),
-                    HomeEvent::Settings => desk.open_preferences(cx),
+                    HomeEvent::Choose(source) => desk.open_chooser(*source, cx),
+                    HomeEvent::Camera => desk.open_camera(cx),
+                    HomeEvent::Settings => desk.open_preferences(Page::General, cx),
                     HomeEvent::Library => desk.open_library(cx),
                     HomeEvent::Steps => desk.open_steps(cx),
-                    HomeEvent::Join => drop(desk.merge_screen(cx)),
+                    HomeEvent::Join => desk.open_sheet(cx),
                     HomeEvent::Replay => desk.open_replay(None, cx),
                     HomeEvent::Closed => desk.tell_of_tray(cx),
                 });
@@ -355,10 +411,61 @@ impl Desk {
         });
     }
 
-    fn open_preferences(&mut self, cx: &mut Context<'_, Self>) {
-        let studio = self.studio.clone();
+    fn open_preferences(&mut self, page: Page, cx: &mut Context<'_, Self>) {
+        if let Some(screen) = self.preferences.as_ref().and_then(WeakEntity::upgrade) {
+            screen.update(cx, |screen, cx| screen.show(page, cx));
+        }
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Preferences, Self::page(cx), cx, move |window, cx| {
-            cx.new(|cx| PreferencesScreen::new(studio, window, cx))
+            let screen = cx.new(|cx| PreferencesScreen::new(studio, page, window, cx));
+            let _ = desk.update(cx, |desk, _| desk.preferences = Some(screen.downgrade()));
+            cx.subscribe(&screen, move |_, event: &PreferencesEvent, cx| {
+                let _ = desk.update(cx, |desk, cx| match event {
+                    PreferencesEvent::Camera => desk.open_camera(cx),
+                });
+            })
+            .detach();
+            screen
+        });
+    }
+
+    fn open_shortcuts(&mut self, cx: &mut Context<'_, Self>) {
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Shortcuts, Self::page(cx), cx, move |window, cx| {
+            let screen = cx.new(|cx| ShortcutsScreen::new(studio, window, cx));
+            cx.subscribe(&screen, move |_, event: &ShortcutsEvent, cx| {
+                let _ = desk.update(cx, |desk, cx| {
+                    desk.close(Slot::Shortcuts, cx);
+                    if matches!(event, ShortcutsEvent::Change) {
+                        desk.open_preferences(Page::Hotkeys, cx);
+                    }
+                });
+            })
+            .detach();
+            screen
+        });
+    }
+
+    /// The window a person sees when they open the app: at the very first time, what has to be looked at once.
+    pub fn open_first(&mut self, cx: &mut Context<'_, Self>) {
+        if self.studio.read(cx).settings().welcomed {
+            self.open_home(cx);
+            return;
+        }
+        let look = Look::of(cx);
+        let options = Self::windowed(size(look.part.window_dialog_width, look.part.window_dialog_height), cx);
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Welcome, options, cx, move |_, cx| {
+            let screen = cx.new(|cx| WelcomeScreen::new(studio, cx));
+            cx.subscribe(&screen, move |_, _: &Welcomed, cx| {
+                let _ = desk.update(cx, |desk, cx| {
+                    desk.studio.update(cx, |studio, cx| studio.change_settings(|s| s.welcomed = true, cx));
+                    desk.close(Slot::Welcome, cx);
+                    desk.open_home(cx);
+                });
+            })
+            .detach();
+            screen
         });
     }
 
@@ -382,6 +489,7 @@ impl Desk {
         match kind {
             Kind::Picture => self.studio.update(cx, |studio, cx| studio.open_picture(path, cx)),
             Kind::Video => self.open_done(path, cx),
+            Kind::Project => self.open_editor(path, cx),
             Kind::Steps => self.studio.update(cx, |studio, cx| studio.show(&path, cx)),
         }
     }
@@ -391,42 +499,196 @@ impl Desk {
         self.open(Slot::Steps, Self::page(cx), cx, move |window, cx| cx.new(|cx| StepsScreen::new(studio, window, cx)));
     }
 
-    /// The window for joining, with what is in it already when it is open.
-    fn merge_screen(&mut self, cx: &mut Context<'_, Self>) -> Entity<MergeScreen> {
-        let open = self.raise(Slot::Merge, cx);
-        if let Some(screen) = self.merge.clone().filter(|_| open) {
-            return screen;
+    fn follow_picture(&mut self, work: &Work, file: Option<PathBuf>, edit: bool, cx: &mut Context<'_, Self>) {
+        self.from_home = false;
+        let wanted = self.adding.take().and_then(|number| self.drawing(number));
+        if let Some((number, drawing)) = wanted {
+            let picture = render(work, &*self.studio.read(cx).system().writer);
+            drawing.update(cx, |drawing, cx| drawing.add_picture(picture, cx));
+            self.raise(Slot::Drawing(number), cx);
+            self.let_go(cx);
+        } else if edit && work.is_taken() {
+            self.open_edit(work.clone(), cx);
+        } else if edit {
+            self.open_drawing(work.clone(), false, cx);
+        } else if let Some(file) = file {
+            self.open_card(work.clone(), file, cx);
+        } else {
+            self.let_go(cx);
         }
-        let studio = self.studio.clone();
-        let screen = cx.new(|_| MergeScreen::new(studio));
-        cx.subscribe(&screen, |desk: &mut Self, _, MergeEvent::Annotate(document), cx| {
-            desk.close(Slot::Merge, cx);
-            desk.open_edit(document.clone(), None, cx);
-        })
-        .detach();
-        self.merge = Some(screen.clone());
-        let shown = screen.clone();
-        self.open(Slot::Merge, Self::page(cx), cx, move |_, _| shown);
-        screen
     }
 
-    fn merge_document(&mut self, document: &Document, cx: &mut Context<'_, Self>) {
-        let picture = document.render(&*self.studio.read(cx).system().letters);
-        self.merge_screen(cx).update(cx, |screen, cx| screen.add(picture, cx));
+    fn drawing(&self, number: u64) -> Option<(u64, Entity<DrawScreen>)> {
+        let found = self.drawings.iter().find(|(other, _)| *other == number)?;
+        Some((number, found.1.upgrade()?))
+    }
+
+    /// The tools right over the place where the picture was taken.
+    fn open_edit(&mut self, work: Work, cx: &mut Context<'_, Self>) {
+        self.close(Slot::Edit, cx);
+        let monitor = self.monitor_of(&work, cx).or_else(|| self.monitor_here(cx));
+        let Some((monitor, options)) = self.on_monitor(monitor, overlay, cx) else { return };
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Edit, options, cx, move |window, cx| {
+            let screen = cx.new(|cx| DrawScreen::new(studio, work, Place::There(monitor), false, window, cx));
+            cx.subscribe(&screen, move |_, event: &DrawEvent, cx| {
+                let _ = desk.update(cx, |desk, cx| desk.follow_drawing(Slot::Edit, event, cx));
+            })
+            .detach();
+            screen
+        });
+    }
+
+    /// A drawing in a window of its own. `join`: the panel for several pictures is open.
+    fn open_drawing(&mut self, work: Work, join: bool, cx: &mut Context<'_, Self>) {
+        self.count += 1;
+        let (number, slot) = (self.count, Slot::Drawing(self.count));
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(slot, Self::page(cx), cx, move |window, cx| {
+            let screen = cx.new(|cx| DrawScreen::new(studio, work, Place::Window, join, window, cx));
+            let _ = desk.update(cx, |desk, _| desk.drawings.push((number, screen.downgrade())));
+            cx.subscribe(&screen, move |_, event: &DrawEvent, cx| {
+                let _ = desk.update(cx, |desk, cx| desk.follow_drawing(slot, event, cx));
+            })
+            .detach();
+            screen
+        });
+    }
+
+    /// The last sheet with several pictures, or an empty one.
+    fn open_sheet(&mut self, cx: &mut Context<'_, Self>) {
+        match self.last_sheet(cx) {
+            Some((number, _)) => {
+                self.raise(Slot::Drawing(number), cx);
+            }
+            None => self.open_drawing(Work::sheet(), true, cx),
+        }
+    }
+
+    fn last_sheet(&self, cx: &App) -> Option<(u64, Entity<DrawScreen>)> {
+        let open = self.drawings.iter().rev().filter_map(|(number, drawing)| Some((*number, drawing.upgrade()?)));
+        open.into_iter().find(|(_, drawing)| drawing.read(cx).work().is_sheet())
+    }
+
+    /// Puts a picture beside the ones that are being joined, or begins with it.
+    fn join(&mut self, work: Work, cx: &mut Context<'_, Self>) {
+        let Some((number, drawing)) = self.last_sheet(cx) else {
+            let mut work = work;
+            work.to_sheet();
+            self.open_drawing(work, true, cx);
+            return;
+        };
+        let picture = render(&work, &*self.studio.read(cx).system().writer);
+        drawing.update(cx, |drawing, cx| drawing.add_picture(picture, cx));
+        self.raise(Slot::Drawing(number), cx);
     }
 
     fn merge_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
-        let screen = self.merge_screen(cx);
         let files = self.studio.read(cx).system().files.clone();
         let reading = cx
             .background_executor()
             .spawn(async move { paths.iter().filter_map(|path| files.load_picture(path).ok()).collect::<Vec<_>>() });
-        cx.spawn(async move |_, cx| {
-            for picture in reading.await {
-                screen.update(cx, |screen, cx| screen.add(picture, cx));
-            }
+        cx.spawn(async move |desk, cx| {
+            let pictures = reading.await;
+            let _ = desk.update(cx, |desk, cx| {
+                let mut work = Work::sheet();
+                for picture in pictures {
+                    work.add_picture(picture);
+                }
+                desk.open_drawing(work, true, cx);
+            });
         })
         .detach();
+    }
+
+    fn follow_drawing(&mut self, slot: Slot, event: &DrawEvent, cx: &mut Context<'_, Self>) {
+        match event {
+            DrawEvent::Copy(work) => {
+                self.close(slot, cx);
+                self.studio.update(cx, |studio, cx| studio.copy_work(work, cx));
+            }
+            DrawEvent::Save(work) => {
+                self.close(slot, cx);
+                self.studio.update(cx, |studio, cx| {
+                    studio.save_work(work, cx);
+                });
+            }
+            DrawEvent::OpenWindow(work) => {
+                self.close(slot, cx);
+                self.open_drawing(work.clone(), false, cx);
+            }
+            DrawEvent::Join(work) => {
+                self.close(slot, cx);
+                self.join(work.clone(), cx);
+            }
+            DrawEvent::Pin(work) => {
+                if slot == Slot::Edit {
+                    self.close(slot, cx);
+                }
+                self.pin(work, cx);
+            }
+            DrawEvent::TakeOne => {
+                if let Slot::Drawing(number) = slot {
+                    self.adding = Some(number);
+                }
+                self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
+            }
+            DrawEvent::Close => {
+                self.close(slot, cx);
+                self.go_home(cx);
+            }
+        }
+    }
+
+    fn pin(&mut self, work: &Work, cx: &mut Context<'_, Self>) {
+        self.count += 1;
+        let (slot, from) = (Slot::Pinned(self.count), taken_from(work));
+        let picture = render(work, &*self.studio.read(cx).system().writer);
+        let monitor = self.monitor_of(work, cx).or_else(|| self.monitor_here(cx));
+        let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else { return };
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(slot, options, cx, move |_, cx| {
+            let screen = cx.new(|cx| PinScreen::new(studio, &picture, from, monitor, cx));
+            cx.subscribe(&screen, move |_, _: &Unpinned, cx| {
+                let _ = desk.update(cx, |desk, cx| desk.close(slot, cx));
+            })
+            .detach();
+            screen
+        });
+    }
+
+    /// Whether a window is one with a title, in which something can be said for a moment.
+    fn can_toast(&self, window: AnyWindowHandle) -> bool {
+        self.windows.iter().any(|(slot, other)| {
+            *other == window
+                && matches!(
+                    slot,
+                    Slot::Home | Slot::Preferences | Slot::Library | Slot::Steps | Slot::Done | Slot::Drawing(_) | Slot::Editor | Slot::Camera
+                )
+        })
+    }
+
+    /// Says one line in the corner of the screen.
+    fn say(&mut self, text: String, cx: &mut Context<'_, Self>) {
+        if let Some(screen) = self.say.as_ref().and_then(WeakEntity::upgrade) {
+            screen.update(cx, |screen, cx| screen.say(text, cx));
+            return;
+        }
+        let monitor = self.monitor_here(cx);
+        let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else { return };
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Say, options, cx, move |window, cx| {
+            let screen = cx.new(|cx| SayScreen::new(&studio, text, monitor, window, cx));
+            let _ = desk.update(cx, |desk, _| desk.say = Some(screen.downgrade()));
+            cx.subscribe(&screen, move |_, _: &Said, cx| {
+                let _ = desk.update(cx, |desk, cx| {
+                    desk.say = None;
+                    desk.close(Slot::Say, cx);
+                });
+            })
+            .detach();
+            screen
+        });
     }
 
     fn open_done(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
@@ -543,90 +805,43 @@ impl Desk {
         });
     }
 
-    fn open_edit(&mut self, document: Document, file: Option<PathBuf>, cx: &mut Context<'_, Self>) {
-        self.close(Slot::Edit, cx);
-        let monitor = self.monitor_of(&document, cx).or_else(|| self.monitor_here(cx));
-        let Some((monitor, options)) = self.on_monitor(monitor, overlay, cx) else { return };
-        // only what was just taken lies over the desktop; an old picture is looked at in a window like any other
-        let options = if document.is_taken() { options } else { Self::page(cx) };
-        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Edit, options, cx, move |window, cx| {
-            let screen = cx.new(|cx| EditScreen::new(studio, document, file, &monitor, window, cx));
-            cx.subscribe(&screen, move |_, event: &EditEvent, cx| {
-                let _ = desk.update(cx, |desk, cx| desk.end_edit(event, cx));
-            })
-            .detach();
-            screen
-        });
-    }
-
-    fn end_edit(&mut self, event: &EditEvent, cx: &mut Context<'_, Self>) {
-        match event {
-            EditEvent::Done { document, file } => {
-                self.from_home = false;
-                // the marks go when the picture stands in their place, ready to fly
-                self.leaving.extend(self.windows.remove(&Slot::Edit));
-                self.finish_edit(document, file.clone(), cx);
-            }
-            EditEvent::Cancel => {
-                self.close(Slot::Edit, cx);
-                self.go_home(cx);
-            }
-            EditEvent::Again => {
-                self.close(Slot::Edit, cx);
-                self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
-            }
-        }
-    }
-
-    /// A picture that no file holds yet becomes a new one; the card stands for it.
-    fn finish_edit(&mut self, document: &Document, file: Option<PathBuf>, cx: &mut Context<'_, Self>) {
-        let file = self.studio.update(cx, |studio, cx| {
-            studio.copy_document(document, cx);
-            file.unwrap_or_else(|| studio.save_document(document, cx))
-        });
-        self.open_card(document.clone(), file, cx);
-    }
-
     /// The monitor on which most of a shot was taken.
-    fn monitor_of(&self, document: &Document, cx: &App) -> Option<Monitor> {
-        let (shot, frame) = (document.shot().area, document.frame());
-        let place = Area { left: shot.left + frame.left, top: shot.top + frame.top, ..frame };
-        most_of(place, &self.studio.read(cx).system().screen.monitors())
+    fn monitor_of(&self, work: &Work, cx: &App) -> Option<Monitor> {
+        most_of(taken_from(work)?, &self.studio.read(cx).system().screen.monitors())
     }
 
     /// Everything heavy is done before anything moves, and away from the interface: else the first pictures of the movement are
     /// missing, and it jumps.
-    fn open_card(&mut self, document: Document, file: PathBuf, cx: &mut Context<'_, Self>) {
+    fn open_card(&mut self, work: Work, file: PathBuf, cx: &mut Context<'_, Self>) {
         self.close(Slot::Card, cx);
-        let letters = self.studio.read(cx).system().letters.clone();
+        let writer = self.studio.read(cx).system().writer.clone();
         let making = cx.background_executor().spawn(async move {
-            let pictures = CardPictures::of(&document, &*letters);
-            (document, pictures)
+            let pictures = CardPictures::of(&work, &*writer);
+            (work, pictures)
         });
         cx.spawn(async move |desk, cx| {
-            let (document, pictures) = making.await;
-            let _ = desk.update(cx, |desk, cx| desk.show_card(document, pictures, file, cx));
+            let (work, pictures) = making.await;
+            let _ = desk.update(cx, |desk, cx| desk.show_card(work, pictures, file, cx));
         })
         .detach();
     }
 
-    fn show_card(&mut self, document: Document, pictures: CardPictures, file: PathBuf, cx: &mut Context<'_, Self>) {
+    fn show_card(&mut self, work: Work, pictures: CardPictures, file: PathBuf, cx: &mut Context<'_, Self>) {
         // the person may have gone on already
         if self.studio.read(cx).is_picking() {
             self.let_go(cx);
             return;
         }
         self.close(Slot::Card, cx);
-        let flies = self.open_fly(&document, pictures.whole.clone(), cx);
-        let monitor = self.monitor_of(&document, cx).or_else(|| self.monitor_here(cx));
+        let flies = self.open_fly(&work, pictures.whole.clone(), cx);
+        let monitor = self.monitor_of(&work, cx).or_else(|| self.monitor_here(cx));
         let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else {
             self.let_go(cx);
             return;
         };
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Card, options, cx, move |window, cx| {
-            let screen = cx.new(|cx| PictureCard::new(studio, document, pictures, file, flies, monitor, window, cx));
+            let screen = cx.new(|cx| PictureCard::new(studio, work, pictures, file, flies, monitor, window, cx));
             let _ = desk.update(cx, |desk, _| desk.card = Some(screen.downgrade()));
             cx.subscribe(&screen, move |_, event: &CardEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.follow_card(Slot::Card, event, cx));
@@ -638,13 +853,12 @@ impl Desk {
 
     /// Puts the picture where it was taken, to fly from there to its card. Whether it does: a picture from a file was taken
     /// nowhere, and some people want nothing to move.
-    fn open_fly(&mut self, document: &Document, picture: Arc<RenderImage>, cx: &mut Context<'_, Self>) -> bool {
+    fn open_fly(&mut self, work: &Work, picture: Arc<RenderImage>, cx: &mut Context<'_, Self>) -> bool {
         self.close(Slot::Fly, cx);
         self.fly = None;
-        let (shot, frame) = (document.shot().area, document.frame());
-        let from = Area { left: shot.left + frame.left, top: shot.top + frame.top, ..frame };
-        let taken = document.is_taken() && !cx.reduce_motion();
-        let Some(monitor) = self.monitor_of(document, cx).filter(|_| taken) else { return false };
+        let Some(from) = taken_from(work) else { return false };
+        let taken = work.is_taken() && !cx.reduce_motion();
+        let Some(monitor) = self.monitor_of(work, cx).filter(|_| taken) else { return false };
         let Some(options) = overlay(&monitor, cx) else { return false };
         let system = self.studio.read(cx).system().clone();
         let fly = cx.new(|cx| FlyScreen::new(picture, from, &monitor, cx));
@@ -738,21 +952,22 @@ impl Desk {
         }
         self.close(slot, cx);
         match event {
-            CardEvent::Annotate(document, file) => self.open_edit(document.clone(), Some(file.clone()), cx),
-            CardEvent::Merge(document) => self.merge_document(document, cx),
+            CardEvent::Annotate(work) => self.open_drawing(work.clone(), false, cx),
+            CardEvent::Merge(work) => self.join(work.clone(), cx),
             CardEvent::Watch(path) => self.open_done(path.clone(), cx),
             CardEvent::ChooseFolder => self.choose_folder(cx),
             CardEvent::Closed | CardEvent::Stands(_) => {}
         }
     }
 
-    /// The frame and the bar stand as long as there is something to record.
+    /// What stands on the screen as long as there is something to record.
     fn follow_recording(&mut self, cx: &mut Context<'_, Self>) {
         let studio = self.studio.read(cx);
         let studio_picks = studio.is_picking() || studio.waiting().is_some();
-        let Some(recorded) = studio.plan().map(|plan| plan.monitor) else {
-            self.close(Slot::Frame, cx);
-            self.close(Slot::Bar, cx);
+        let Some(plan) = studio.plan().cloned() else {
+            for slot in [Slot::Frame, Slot::Bar, Slot::Face, Slot::App, Slot::Live, Slot::LiveBar] {
+                self.close(slot, cx);
+            }
             if self.quitting {
                 cx.quit();
             } else if !studio_picks {
@@ -760,6 +975,34 @@ impl Desk {
             }
             return;
         };
+        let recorded = plan.monitor;
+        let (face, draws, tab) = (studio.face_place().is_some(), studio.draws(), studio.records_tab());
+        let runs = !studio.session().is_idle();
+        if tab {
+            // it has no place on the screen
+            if !self.windows.contains_key(&Slot::Bar) {
+                self.open_bar(cx);
+            }
+            return;
+        }
+        if face {
+            self.open_beside(Slot::Face, recorded, cx, |studio, monitor, window, cx| {
+                cx.new(|cx| FaceScreen::new(studio, monitor, window, cx))
+            });
+        } else {
+            self.close(Slot::Face, cx);
+        }
+        if plan.app.is_some() && runs {
+            self.open_beside(Slot::App, recorded, cx, |studio, monitor, window, cx| {
+                cx.new(|cx| AppScreen::new(studio, monitor, window, cx))
+            });
+        }
+        if draws {
+            self.open_live(plan.area, recorded, cx);
+        } else {
+            self.close(Slot::Live, cx);
+            self.close(Slot::LiveBar, cx);
+        }
         if self.windows.contains_key(&Slot::Frame) {
             return;
         }
@@ -771,6 +1014,101 @@ impl Desk {
         } else if !self.windows.contains_key(&Slot::Bar) {
             // no frame, but never a recording that nobody can stop
             self.open_bar(cx);
+        }
+    }
+
+    /// A floating window of the recording, unless it is there.
+    fn open_beside<V: Render>(
+        &mut self,
+        slot: Slot,
+        monitor: Monitor,
+        cx: &mut Context<'_, Self>,
+        build: impl FnOnce(Entity<Studio>, Monitor, &mut Window, &mut App) -> Entity<V> + 'static,
+    ) {
+        if self.windows.contains_key(&slot) || self.opening.contains(&slot) {
+            return;
+        }
+        let Some((monitor, options)) = self.on_monitor(Some(monitor), Self::small, cx) else { return };
+        let studio = self.studio.clone();
+        self.open(slot, options, cx, move |window, cx| build(studio, monitor, window, cx));
+    }
+
+    /// The drawing comes first, and then its bar over it.
+    fn open_live(&mut self, area: Area, monitor: Monitor, cx: &mut Context<'_, Self>) {
+        if self.windows.contains_key(&Slot::LiveBar) || self.opening.contains(&Slot::LiveBar) {
+            return;
+        }
+        let desk = cx.weak_entity();
+        self.open_beside(Slot::LiveBar, monitor, cx, move |studio, monitor, window, cx| {
+            let bar = cx.new(|cx| LiveBar::new(studio, monitor, area, window, cx));
+            let drawn = bar.clone();
+            // the desk is busy with this window until it is open
+            cx.defer(move |cx| {
+                let _ = desk.update(cx, |desk: &mut Self, cx| {
+                    let Some(options) = overlay(&monitor, cx) else { return };
+                    desk.open(Slot::Live, options, cx, move |window, cx| {
+                        cx.new(|cx| LiveScreen::new(drawn, &monitor, window, cx))
+                    });
+                });
+            });
+            bar
+        });
+    }
+
+    /// The recording in this folder, to be cut and changed.
+    fn open_editor(&mut self, folder: PathBuf, cx: &mut Context<'_, Self>) {
+        self.close(Slot::Editor, cx);
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Editor, Self::page(cx), cx, move |window, cx| {
+            let screen = cx.new(|cx| EditorScreen::new(studio, folder, window, cx));
+            cx.subscribe(&screen, move |_, event: &EditorEvent, cx| {
+                let _ = desk.update(cx, |desk, cx| match event {
+                    EditorEvent::Closed => desk.close(Slot::Editor, cx),
+                    EditorEvent::Watch(path) => desk.open_done(path.clone(), cx),
+                });
+            })
+            .detach();
+            screen
+        });
+    }
+
+    fn open_camera(&mut self, cx: &mut Context<'_, Self>) {
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Camera, Self::page(cx), cx, move |_, cx| {
+            let screen = cx.new(|cx| CameraScreen::new(studio, cx));
+            cx.subscribe(&screen, move |_, _: &CameraClosed, cx| {
+                let _ = desk.update(cx, |desk, cx| desk.close(Slot::Camera, cx));
+            })
+            .detach();
+            screen
+        });
+    }
+
+    // ---- choosing what to record ----
+
+    fn open_chooser(&mut self, source: Source, cx: &mut Context<'_, Self>) {
+        self.close(Slot::Home, cx);
+        self.from_home = true;
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Choose, Self::page(cx), cx, move |window, cx| {
+            let screen = cx.new(|cx| ChooseScreen::new(studio, source, window, cx));
+            cx.subscribe(&screen, move |_, event: &ChooseEvent, cx| {
+                let _ = desk.update(cx, |desk, cx| desk.follow_choice(event, cx));
+            })
+            .detach();
+            screen
+        });
+    }
+
+    fn follow_choice(&mut self, event: &ChooseEvent, cx: &mut Context<'_, Self>) {
+        self.close(Slot::Choose, cx);
+        match event {
+            ChooseEvent::Record(choice) => self.studio.update(cx, |studio, cx| studio.record(choice.clone(), cx)),
+            ChooseEvent::OnTheScreen(source) => self.studio.update(cx, |studio, cx| {
+                studio.set_source(*source, cx);
+                studio.begin(Purpose::Video, cx);
+            }),
+            ChooseEvent::Closed => self.go_home(cx),
         }
     }
 

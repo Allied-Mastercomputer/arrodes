@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use crate::area::Area;
 use crate::bitmap::Bitmap;
+use crate::camera::{Cameras, Face};
 use crate::capability::Capabilities;
 use crate::cue::Cue;
+use crate::drawing::scene::Writer;
 use crate::export::ExportPlan;
 use crate::health::Health;
 use crate::part::Part;
+use crate::project::Project;
 use crate::repository::{LibraryRepository, SettingsRepository};
 use crate::settings::{Deed, Hotkeys, KeysPlace};
 use crate::steps::Action;
@@ -89,6 +92,13 @@ pub struct Host {
     pub own_sound: bool,
 }
 
+/// Something that is seen on the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Seen {
+    Monitor(u64),
+    Window(u64),
+}
+
 /// Looks at the desktop.
 pub trait Screen: Send + Sync {
     /// The monitors from left to right.
@@ -102,6 +112,9 @@ pub trait Screen: Send + Sync {
     fn pointer(&self) -> (i32, i32);
     /// The title of the window in front, unless it is one of the app.
     fn front_title(&self) -> Option<String>;
+    /// A small picture of it, at most as large as asked, also of a window that is covered. `None` when it shows nothing now, as one
+    /// that is minimised, or when the system does not allow it. It takes a moment: never from the thread of the interface.
+    fn preview(&self, what: Seen, size: (u32, u32)) -> Option<Bitmap>;
 }
 
 /// Puts things where the person can paste them.
@@ -109,19 +122,8 @@ pub trait Clipboard: Send + Sync {
     fn put_picture(&self, picture: &Bitmap) -> PortResult<()>;
     fn put_files(&self, paths: &[PathBuf]) -> PortResult<()>;
     fn put_text(&self, text: &str) -> PortResult<()>;
-}
-
-/// How much each pixel of a line of text is covered, from 0 to 255.
-#[derive(Debug, Clone)]
-pub struct Lettering {
-    pub width: usize,
-    pub height: usize,
-    pub cover: Vec<u8>,
-}
-
-/// Turns text into a shape, so a saved picture shows the letters the screen showed.
-pub trait Letters: Send + Sync {
-    fn draw(&self, text: &str, size: i32) -> Option<Lettering>;
+    /// The picture that is there; `None` when there is something else.
+    fn picture(&self) -> PortResult<Option<Bitmap>>;
 }
 
 /// What can be switched while a recording runs.
@@ -155,6 +157,8 @@ pub struct RecordPlan {
 pub struct Report {
     pub path: PathBuf,
     pub length: Duration,
+    /// The moments the person marked.
+    pub marks: Vec<Duration>,
     /// Sources that failed on the way; the recording went on without them.
     pub problems: Vec<String>,
 }
@@ -167,6 +171,13 @@ pub trait Take: Send {
     fn has_ended(&self) -> bool;
     /// Puts the recorded app out of sight, where it goes on, or brings it back as it was. The end of the recording does so too.
     fn hide_app(&mut self, hide: bool) -> PortResult<()>;
+    /// What was drawn on the screen, laid over every picture of the video from now on. As large as the video; its colours are
+    /// multiplied by how much they cover. `None` when there is nothing.
+    fn draw_over(&mut self, drawing: Option<Arc<Bitmap>>);
+    /// The person marks this moment. In a video that is made at once, the moments are told in the report.
+    fn mark(&mut self);
+    /// The face from now on; `None` for a video without one.
+    fn show_face(&mut self, face: Option<Face>);
     /// How it is doing. It is asked often and answers at once.
     fn health(&self) -> Health;
     fn finish(self: Box<Self>) -> PortResult<Report>;
@@ -181,6 +192,9 @@ pub trait Replay: Send {
 /// Records the screen.
 pub trait Recorder: Send + Sync {
     fn start(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>>;
+    /// Records to be edited: the path of the plan is a new folder, and its parts are named in [`crate::project`]. Nothing is drawn
+    /// into the picture, neither keys nor clicks nor the face; they are parts of their own. The report tells the folder.
+    fn start_to_edit(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>>;
     /// Keeps the last `keep` of `plan`; its path is not used.
     fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>>;
 }
@@ -218,6 +232,19 @@ pub trait Films: Send + Sync {
     /// The pictures at the given moments, each at most `height` pixels high.
     fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>>;
     fn export(&self, from: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()>;
+    /// One picture of an edited recording as it will be, at most `height` pixels high. `at` is a time of the video.
+    fn edited_picture(&self, folder: &Path, project: &Project, at: Duration, height: u32) -> PortResult<Bitmap>;
+    /// Makes the video of an edited recording. `told` hears how far it is, from 0 to 1, and stops it by answering `false`.
+    fn export_edited(
+        &self,
+        folder: &Path,
+        project: &Project,
+        plan: &ExportPlan,
+        to: &Path,
+        told: &dyn Fn(f32) -> bool,
+    ) -> PortResult<()>;
+    /// How loud a part of a recording is, in `count` pieces from 0 to 1.
+    fn loudness(&self, path: &Path, count: usize) -> PortResult<Vec<f32>>;
     /// Copies videos of the same format one after the other into one that every program can read, without encoding them again.
     /// One that was cut off is copied up to where it ends. Tells how long the copy is.
     fn copy(&self, parts: &[&Path], to: &Path) -> PortResult<Duration>;
@@ -250,6 +277,8 @@ pub enum Call {
     Deed(Deed),
     /// The tray icon was clicked, or the app was started a second time.
     Open,
+    Library,
+    Settings,
     Quit,
     /// Escape was pressed while it was asked for with [`Shell::hear_escape`].
     Escape,
@@ -260,7 +289,12 @@ pub enum Call {
 pub struct TrayWords {
     pub open: &'static str,
     pub picture: &'static str,
+    /// Records, or stops the recording that runs.
     pub video: &'static str,
+    pub moments: &'static str,
+    pub pause: &'static str,
+    pub library: &'static str,
+    pub settings: &'static str,
     pub quit: &'static str,
 }
 
@@ -317,8 +351,10 @@ pub trait OwnWindows: Send + Sync {
 pub struct System {
     pub capabilities: Capabilities,
     pub screen: Arc<dyn Screen>,
+    pub cameras: Arc<dyn Cameras>,
     pub clipboard: Arc<dyn Clipboard>,
-    pub letters: Arc<dyn Letters>,
+    /// Writes the words of a drawing and the keys in a video, on the screen and in the file alike.
+    pub writer: Arc<dyn Writer>,
     pub recorder: Arc<dyn Recorder>,
     pub microphone: Arc<dyn Microphone>,
     pub browsers: Arc<dyn Browsers>,

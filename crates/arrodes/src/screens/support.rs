@@ -47,6 +47,21 @@ pub fn to_image(picture: &Bitmap) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels.unwrap_or_default())]))
 }
 
+/// The same for a picture one can see through. A drawing keeps its colours multiplied by how much they cover; the window wants them
+/// as they are.
+pub fn to_clear_image(picture: &Bitmap) -> Arc<RenderImage> {
+    let mut picture = picture.clone();
+    for pixel in picture.bgra_mut().chunks_exact_mut(4) {
+        let cover = u16::from(pixel[3]);
+        if (1..255).contains(&cover) {
+            for part in &mut pixel[..3] {
+                *part = u8::try_from(u16::from(*part) * 255 / cover).unwrap_or(u8::MAX);
+            }
+        }
+    }
+    to_image(&picture)
+}
+
 /// The title bar every window of the app has, with the mark of the app.
 pub fn title_bar(
     title: impl Into<SharedString>,
@@ -204,6 +219,16 @@ impl Floating {
             let bottom = monitor.top.saturating_add_unsigned(monitor.height) - height - lift;
             Area { left: right, top: bottom.max(monitor.top), ..content }
         })
+    }
+
+    /// Whether the person dragged it away from where it was put.
+    pub fn was_moved(&self) -> bool {
+        self.moved.get()
+    }
+
+    /// Its place is known again, so it is put where it is wanted from now on.
+    pub fn settle(&self) {
+        self.moved.set(false);
     }
 
     /// Where the window stands, once its content was measured; in pixels of the desktop.

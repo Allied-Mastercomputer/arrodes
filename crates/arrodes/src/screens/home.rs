@@ -10,7 +10,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window,
 };
 
-use super::support::{act, change, keep_out, title_bar};
+use super::support::{act, change, hint, keep_out, title_bar};
 use crate::studio::{Purpose, Studio};
 use crate::words::Words;
 
@@ -25,6 +25,10 @@ type Field = fn(&mut Settings) -> &mut bool;
 type Go = fn() -> HomeEvent;
 
 pub enum HomeEvent {
+    /// Choose a screen, an app or a tab to record.
+    Choose(Source),
+    /// Set the camera up.
+    Camera,
     /// The window goes first: it would stand in the way of what is captured.
     Begin(Purpose),
     /// The window is closed, and the app goes on in the tray. A window that closed itself could not tell it any more.
@@ -41,6 +45,8 @@ pub struct HomeScreen {
     purpose: Purpose,
     /// How many windows of other programs are open. Counted when the person comes to this window, not at every drawing.
     apps: usize,
+    /// The name of the camera that is used; `None` when there is none.
+    camera: Option<String>,
 }
 
 impl EventEmitter<HomeEvent> for HomeScreen {}
@@ -57,14 +63,27 @@ impl HomeScreen {
             }
         })
         .detach();
-        let mut screen = Self { studio, purpose: Purpose::Video, apps: 0 };
+        let mut screen = Self { studio, purpose: Purpose::Video, apps: 0, camera: None };
         screen.look_around(cx);
         screen.studio.update(cx, Studio::check_microphone);
         screen
     }
 
     fn look_around(&mut self, cx: &mut Context<'_, Self>) {
-        self.apps = self.studio.read(cx).system().screen.programs().len();
+        let studio = self.studio.read(cx);
+        self.apps = studio.system().screen.programs().len();
+        let (cameras, chosen) = (studio.system().cameras.clone(), studio.settings().camera.clone());
+        // asking for the cameras may take a moment
+        let job = cx.background_executor().spawn(async move { cameras.all() });
+        cx.spawn(async move |screen, cx| {
+            let cameras = job.await;
+            let _ = screen.update(cx, |screen: &mut Self, cx| {
+                let used = cameras.iter().find(|camera| camera.id == chosen).or(cameras.first());
+                screen.camera = used.map(|camera| camera.name.clone());
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -80,14 +99,24 @@ impl HomeScreen {
             many => words.connected(many.len()),
         };
         let chosen = studio.settings().source;
-        let tiles = [
-            (Source::Monitor, Icon::Screen, words.monitor(), screens),
-            (Source::Window, Icon::Window, words.app(), words.open_apps(self.apps)),
-            (Source::Region, Icon::Region, words.region(), words.drag_a_box().to_owned()),
-        ];
-        div().flex().gap(Look::of(cx).density.row_gap).children(tiles.map(|(source, icon, label, detail)| {
+        let can = studio.system().capabilities;
+        let mut tiles = vec![(Source::Monitor, Icon::Screen, words.monitor(), screens)];
+        // what the system cannot do is not offered
+        if can.window_capture.is_ready() {
+            tiles.push((Source::Window, Icon::Window, words.app(), words.open_apps(self.apps)));
+        }
+        if self.purpose == Purpose::Video && can.tab_capture.is_ready() {
+            tiles.push((Source::Tab, Icon::Globe, words.browser_tab(), words.a_browser_tab().to_owned()));
+        }
+        tiles.push((Source::Region, Icon::Region, words.region(), words.drag_a_box().to_owned()));
+        let (video, screens) = (self.purpose == Purpose::Video, monitors.len());
+        div().flex().gap(Look::of(cx).density.row_gap).children(tiles.into_iter().map(|(source, icon, label, detail)| {
             let choose = act(cx, move |screen: &mut Self, _, cx| {
                 screen.studio.update(cx, |studio, cx| studio.set_source(source, cx));
+                // there is something to choose from, so it is shown at once
+                if video && (source != Source::Region && (source != Source::Monitor || screens > 1)) {
+                    cx.emit(HomeEvent::Choose(source));
+                }
             });
             ChoiceTile::new(label, icon, label, detail, choose).selected(source == chosen)
         }))
@@ -122,8 +151,19 @@ impl HomeScreen {
         } else {
             microphone.detail(words.default_microphone())
         };
+        let gear = Button::new("camera", words.set_up_camera())
+            .icon_only(Icon::Gear)
+            .tone(Tone::Ghost)
+            .size(ButtonSize::Small)
+            .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Camera)));
+        let camera = div()
+            .flex()
+            .items_center()
+            .gap(look.density.inline_gap)
+            .child(gear)
+            .child(Self::switch("webcam", s.webcam, |s| &mut s.webcam, cx));
         let rows = [
-            OptionRow::new(words.webcam(), Self::switch("webcam", s.webcam, |s| &mut s.webcam, cx)).icon(Icon::Video),
+            OptionRow::new(words.webcam(), camera).icon(Icon::Webcam).detail(self.camera_name(words)),
             microphone,
             OptionRow::new(words.system_sound(), Self::switch("sound", s.system_sound, |s| &mut s.system_sound, cx))
                 .icon(Icon::Sound)
@@ -143,9 +183,31 @@ impl HomeScreen {
             .flex()
             .flex_col()
             .gap(look.density.row_gap)
+            .child(self.manner(words, cx))
             .child(div().text(&look.text.label_13_strong).child(words.record_with()))
             .child(OptionList::new(rows))
             .child(div().flex().flex_wrap().gap(look.density.inline_gap).children(chips))
+    }
+
+    /// A video at once, or its parts to be edited first.
+    fn manner(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
+        let edit = self.studio.read(cx).settings().edit_first;
+        let choose = change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
+            let edit = *chosen == 1;
+            screen.set(|settings| settings.edit_first = edit, cx);
+        });
+        let look = Look::of(cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(look.density.row_gap)
+            .child(ChipGroup::new("manner", [words.quick_video(), words.edit_first()], usize::from(edit), choose))
+            .child(hint(if edit { words.edit_first_hint() } else { words.quick_video_hint() }, cx))
+    }
+
+    /// The camera that is used.
+    fn camera_name(&self, words: Words) -> String {
+        self.camera.clone().unwrap_or_else(|| words.no_camera().to_owned())
     }
 
     fn with_a_picture(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -227,7 +289,17 @@ impl Render for HomeScreen {
             }),
         )
         .fill();
-        let begin = act(cx, |screen: &mut Self, _, cx| cx.emit(HomeEvent::Begin(screen.purpose)));
+        let begin = act(cx, |screen: &mut Self, _, cx| {
+            let studio = screen.studio.read(cx);
+            let source = studio.settings().source;
+            let several = studio.system().screen.monitors().len() > 1;
+            let listed = matches!(source, Source::Window | Source::Tab) || source == Source::Monitor && several;
+            cx.emit(if screen.purpose == Purpose::Video && listed {
+                HomeEvent::Choose(source)
+            } else {
+                HomeEvent::Begin(screen.purpose)
+            });
+        });
         let begin = if picture {
             Button::new("begin", words.take_the_picture()).icon(Icon::Camera).tone(Tone::Accent)
         } else {

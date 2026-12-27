@@ -40,7 +40,7 @@ fn main() {
                 let desk = cx.new(|cx| {
                     let mut desk = screens::Desk::new(studio, cx);
                     if !in_tray {
-                        desk.open_home(cx);
+                        desk.open_first(cx);
                     }
                     desk
                 });

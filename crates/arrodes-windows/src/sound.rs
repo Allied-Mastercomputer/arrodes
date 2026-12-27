@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use arrodes_core::port::Microphone;
-use arrodes_core::sound::{mix, Flow};
+use arrodes_core::sound::Flow;
 use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
 use windows::core::w;
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
@@ -68,13 +68,14 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// With `app`, only what that process plays is taken of the system sound. Passes 16-bit sound to `out` all the time: silence when nothing is heard or everything is switched off. A source
-    /// that fails is reported to `problem` and stays silent.
+    /// With `app`, only what that process plays is taken of the system sound. Passes the microphone, the system sound and how many
+    /// samples are due to `out` all the time; a source that is silent or switched off passes none. One that fails is reported to
+    /// `problem` and stays silent.
     pub fn start(
         microphone: bool,
         system: bool,
         app: Option<u32>,
-        mut out: impl FnMut(&[u8]) + Send + 'static,
+        mut out: impl FnMut(&[f32], &[f32], usize) + Send + 'static,
         problem: impl Fn(String) + Clone + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -105,7 +106,7 @@ impl Sound {
                     continue;
                 }
                 let samples = usize::try_from(due).unwrap_or_default() * CHANNELS as usize;
-                out(&mix(&voice.take(samples), &machine.take(samples), samples));
+                out(&voice.take(samples), &machine.take(samples), samples);
                 sent += due;
             }
         }));

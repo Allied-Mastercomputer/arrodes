@@ -1,0 +1,237 @@
+//! The person's own face on the screen while it is recorded. No recording sees this window: the video gets the face laid over its
+//! pictures, at the same place and made by the same hand, so it looks the same.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use allied_gpui::{Button, ButtonSize, CameraBubble, CameraShape, CameraSize, Icon, Look, Tone, ToolButton, Toolbar, ToolbarSeparator};
+use arrodes_common::mixer::face_picture;
+use arrodes_core::area::Area;
+use arrodes_core::camera::{Camera, CameraState, FaceShape};
+use arrodes_core::port::Monitor;
+use gpui_kit::{
+    div, img, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, RenderImage,
+    StatefulInteractiveElement, Styled, Task, Window,
+};
+
+use super::place::physical;
+use super::support::{act, keep_out, to_clear_image, Floating};
+use crate::studio::{Studio, StudioEvent};
+use crate::words::Words;
+
+/// How often the window looks for a new picture of the camera.
+const TURN: Duration = Duration::from_millis(33);
+/// The window stands still that long before its place is taken over.
+const SETTLED: Duration = Duration::from_millis(250);
+/// The widths the button goes through, in thousandths of the video.
+const WIDTHS: [u32; 3] = [110, 160, 240];
+
+pub struct FaceScreen {
+    studio: Entity<Studio>,
+    monitor: Monitor,
+    camera: Arc<dyn Camera>,
+    /// The number of the picture that is shown, and the picture.
+    shown: Option<(u64, Arc<RenderImage>)>,
+    gone: Vec<Arc<RenderImage>>,
+    over: bool,
+    floating: Rc<Floating>,
+    /// Where the window was put; a place it has by itself was given to it by the person.
+    settle: Rc<Cell<Option<Task<()>>>>,
+    _turn: Task<()>,
+}
+
+impl FaceScreen {
+    pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let system = studio.read(cx).system().clone();
+        keep_out(window, &system);
+        cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
+            if matches!(event, StudioEvent::CameraChanged | StudioEvent::RecordingChanged | StudioEvent::SettingsChanged) {
+                screen.camera = screen.studio.update(cx, |studio, _| studio.camera());
+                screen.shown = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        let camera = studio.update(cx, |studio, _| {
+            studio.watch_camera(true);
+            studio.camera()
+        });
+        cx.on_release(|screen, cx| screen.studio.update(cx, |studio, _| studio.watch_camera(false))).detach();
+        cx.observe_window_bounds(window, |screen, window, cx| screen.moved(window, cx)).detach();
+        let turn = cx.spawn(async move |screen, cx| loop {
+            cx.background_executor().timer(TURN).await;
+            if screen.update(cx, Self::look).is_err() {
+                break;
+            }
+        });
+        Self {
+            floating: Floating::new(&system, monitor),
+            studio,
+            monitor,
+            camera,
+            shown: None,
+            gone: Vec::new(),
+            over: false,
+            settle: Rc::default(),
+            _turn: turn,
+        }
+    }
+
+    /// Takes the newest picture of the camera.
+    fn look(&mut self, cx: &mut Context<'_, Self>) {
+        let studio = self.studio.read(cx);
+        let Some(place) = studio.face_place() else { return };
+        let look = studio.settings().face.look;
+        let Some((number, picture)) = self.camera.newest() else {
+            if let Some((_, old)) = self.shown.take() {
+                self.gone.push(old);
+                cx.notify();
+            }
+            return;
+        };
+        if self.shown.as_ref().is_some_and(|(shown, _)| *shown == number) {
+            return;
+        }
+        let size = Area { left: 0, top: 0, ..place };
+        if let Some(face) = face_picture(&picture, size, look, f64::from(self.monitor.scale)) {
+            if let Some((_, old)) = self.shown.replace((number, to_clear_image(&face))) {
+                self.gone.push(old);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The person dragged the window: the face in the video goes with it, and stays there when it is let go.
+    fn moved(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        if !self.floating.was_moved() {
+            return;
+        }
+        let bounds = window.bounds();
+        let studio = self.studio.read(cx);
+        let Some((video, place)) = studio.plan().map(|plan| plan.area).zip(studio.face_place()) else { return };
+        let (left, top) = (physical(&self.monitor, bounds.origin.x), physical(&self.monitor, bounds.origin.y));
+        let along = |at: i32, start: i32, length: u32, whole: u32| {
+            let middle = i64::from(at - start) + i64::from(length / 2);
+            u32::try_from((middle * 1000 / i64::from(whole.max(1))).clamp(0, 1000)).unwrap_or_default()
+        };
+        let across = along(left, video.left, place.width, video.width);
+        let down = along(top, video.top, place.height, video.height);
+        self.settle.set(Some(cx.spawn(async move |screen, cx| {
+            cx.background_executor().timer(SETTLED).await;
+            let _ = screen.update(cx, |screen: &mut Self, cx| {
+                screen.floating.settle();
+                screen.studio.update(cx, |studio, cx| studio.move_face((across, down), cx));
+                cx.notify();
+            });
+        })));
+    }
+
+    /// What stands in for the picture while there is none.
+    fn stand_in(&self, state: CameraState, words: Words, cx: &Context<'_, Self>) -> CameraBubble {
+        let shape = match self.studio.read(cx).settings().face.look.shape {
+            FaceShape::Round => CameraShape::Round,
+            FaceShape::Square => CameraShape::Square,
+            FaceShape::Wide => CameraShape::Wide,
+        };
+        let bubble = CameraBubble::new(shape, CameraSize::Default);
+        match state {
+            CameraState::Starting | CameraState::Running { .. } => bubble.state(Icon::Clock, words.starting_camera()),
+            CameraState::Missing => bubble.trouble(Icon::Webcam, words.no_camera(), None),
+            CameraState::Busy => bubble.trouble(Icon::Webcam, words.camera_is_busy(), None),
+            CameraState::Forbidden => bubble.trouble(Icon::Webcam, words.camera_is_forbidden(), None),
+            CameraState::Failed => bubble.trouble(Icon::Webcam, words.camera_failed(), None),
+        }
+    }
+
+    fn tools(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
+        let face = self.studio.read(cx).settings().face;
+        let shape = |id: &'static str, icon, name: &'static str, shape: FaceShape| {
+            let choose = act(cx, move |screen: &mut Self, _, cx| {
+                screen.studio.update(cx, |studio, cx| studio.change_face(|face| face.look.shape = shape, cx));
+            });
+            ToolButton::new(id, icon, name, choose).pressed(face.look.shape == shape)
+        };
+        let size = act(cx, |screen: &mut Self, _, cx| {
+            screen.studio.update(cx, |studio, cx| {
+                studio.change_face(
+                    |face| {
+                        let next = WIDTHS.iter().find(|width| **width > face.width);
+                        face.width = *next.unwrap_or(&WIDTHS[0]);
+                    },
+                    cx,
+                );
+            });
+        });
+        let mirror = act(cx, |screen: &mut Self, _, cx| {
+            screen.studio.update(cx, |studio, cx| {
+                studio.change_face(|face| face.look.mirrored = !face.look.mirrored, cx);
+            });
+        });
+        let off = act(cx, |screen: &mut Self, _, cx| {
+            screen.studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.webcam = false, cx));
+        });
+        Toolbar::new()
+            .framed()
+            .child(shape("round", Icon::Round, words.round(), FaceShape::Round))
+            .child(shape("square", Icon::Square, words.square(), FaceShape::Square))
+            .child(shape("wide", Icon::Wide, words.wide(), FaceShape::Wide))
+            .child(ToolbarSeparator)
+            .child(ToolButton::new("size", Icon::Resize, words.small_or_large(), size))
+            .child(ToolButton::new("mirror", Icon::Mirror, words.mirrored(), mirror).pressed(face.look.mirrored))
+            .child(ToolButton::new("off", Icon::Close, words.turn_camera_off(), off))
+    }
+}
+
+impl Render for FaceScreen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        for old in self.gone.drain(..) {
+            let _ = window.drop_image(old);
+        }
+        let look = Look::of(cx).clone();
+        let studio = self.studio.read(cx);
+        let words = studio.words();
+        let paused = studio.session().is_paused();
+        let video = studio.plan().map_or(self.monitor.area, |plan| plan.area);
+        let place = studio.face_place().unwrap_or_default();
+        #[allow(clippy::cast_precision_loss, reason = "the size of a face on the screen")]
+        let side = |pixels: u32| gpui_kit::px(pixels as f32 / self.monitor.scale);
+        let face: AnyElement = match &self.shown {
+            Some((_, picture)) if !paused => {
+                let picture = img(picture.clone()).w(side(place.width)).h(side(place.height));
+                div().cursor_grab().child(picture).into_any_element()
+            }
+            Some(_) => self.stand_in(CameraState::Starting, words, cx).state(Icon::Pause, words.paused()).into_any_element(),
+            None => {
+                let state = self.camera.state();
+                let bubble = self.stand_in(state, words, cx).into_any_element();
+                let again = matches!(state, CameraState::Busy | CameraState::Failed).then(|| {
+                    let again = act(cx, |screen: &mut Self, _, cx| {
+                        let id = screen.studio.read(cx).settings().camera.clone();
+                        screen.studio.update(cx, |studio, cx| studio.choose_camera(id, cx));
+                    });
+                    Button::new("again", words.try_again()).size(ButtonSize::Small).tone(Tone::Secondary).on_click(again)
+                });
+                div().flex().flex_col().items_center().child(bubble).children(again).into_any_element()
+            }
+        };
+        let content = div()
+            .id("face")
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(look.density.row_gap)
+            .on_hover(cx.listener(|screen, over: &bool, _, cx| {
+                screen.over = *over;
+                cx.notify();
+            }))
+            .child(face)
+            .children(self.over.then(|| self.tools(words, cx)));
+        self.floating.hold(div().child(content), move |content, _| Area {
+            left: video.left + place.left,
+            top: video.top + place.top,
+            ..content
+        })
+    }
+}

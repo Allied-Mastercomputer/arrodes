@@ -2,7 +2,7 @@
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::port::{Monitor, PortError, PortResult, Program, Screen, Shot};
+use arrodes_core::port::{Monitor, PortError, PortResult, Program, Screen, Seen, Shot};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
@@ -13,12 +13,13 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC,
     HGDIOBJ, HMONITOR, MONITORINFO, SRCCOPY,
 };
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo, GetWindowTextW,
+    DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO,
-    MONITORINFOF_PRIMARY,
+    MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT,
 };
 
 /// A window smaller than this is a helper of some program, not something a person picks.
@@ -67,6 +68,17 @@ impl Screen for Desktop {
         Ok(Shot { area, picture, pointer })
     }
 
+    fn preview(&self, what: Seen, size: (u32, u32)) -> Option<Bitmap> {
+        let picture = match what {
+            Seen::Monitor(id) => {
+                let monitor = self.monitors().into_iter().find(|monitor| monitor.id == id)?;
+                self.capture(monitor.area).ok()?.picture
+            }
+            Seen::Window(id) => picture_of(HWND(id as *mut _))?,
+        };
+        Some(picture.fitted(size.0, size.1))
+    }
+
     fn front_title(&self) -> Option<String> {
         // SAFETY: the calls only read.
         let (window, own) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
@@ -83,6 +95,32 @@ impl Screen for Desktop {
 }
 
 /// The number of the process a window belongs to; zero for a window that is gone.
+/// What a window shows, also while others cover it. `None` for one that is minimised or that draws nothing.
+fn picture_of(window: HWND) -> Option<Bitmap> {
+    // SAFETY: the calls only read; a window that is gone makes them fail.
+    if unsafe { IsIconic(window) }.as_bool() {
+        return None;
+    }
+    let (whole, seen) = unsafe {
+        let mut rect = RECT::default();
+        GetWindowRect(window, &raw mut rect).ok()?;
+        (area_of(rect), frame_of(window).unwrap_or(area_of(rect)))
+    };
+    let canvas = Canvas::new(Area { left: 0, top: 0, ..whole }).ok()?;
+    // also what the graphics card draws, as in a browser
+    let full = PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT);
+    // SAFETY: both live for the call.
+    if !unsafe { PrintWindow(window, canvas.memory, full) }.as_bool() {
+        return None;
+    }
+    // without the border that cannot be seen
+    let part = Area { left: seen.left - whole.left, top: seen.top - whole.top, ..seen };
+    let part = part.within(Area { left: 0, top: 0, ..whole })?;
+    let picture = canvas.read(part);
+    // a window that has not drawn yet, or that forbids it, is black
+    picture.bgra().as_chunks::<4>().0.iter().any(|[b, g, r, _]| *b | *g | *r != 0).then_some(picture)
+}
+
 pub fn process_of(window: HWND) -> u32 {
     let mut process = 0;
     // SAFETY: the pointer lives for the call.

@@ -1,0 +1,480 @@
+//! Reads the parts of an edited recording and writes the finished video.
+
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use arrodes_common::cutter::{compose, finished_size, Events};
+use arrodes_core::bitmap::Bitmap;
+use arrodes_core::drawing::scene::Writer;
+use arrodes_core::export::{ExportPlan, Format as Kind};
+use arrodes_core::gifs::GifFile;
+use arrodes_core::paint::flip_rows;
+use arrodes_core::port::{PortError, PortResult};
+use arrodes_core::project::{Project, CAMERA, MICROPHONE, SCREEN, SYSTEM};
+use windows::core::{Error, Interface, Result, GUID, HSTRING};
+use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Media::MediaFoundation::{
+    IMF2DBuffer, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFCreateSourceReaderFromURL, MFGetAttributeSize,
+    MFMediaType_Audio, MFMediaType_Video, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+
+use crate::encoder::{Encoder, VideoWriter};
+use crate::media::{attributes, media_type, Layout};
+use crate::record::{Format, TICKS_PER_SECOND};
+use crate::sound::{CHANNELS, RATE};
+
+/// A GIF with more pictures a second or a larger picture gets too large to send.
+const GIF_FPS: u32 = 10;
+const GIF_HEIGHT: u32 = 480;
+const TICKS_PER_MILLI: i64 = 10_000;
+/// Bytes of one moment of sound: 16 bits for each channel.
+const MOMENT: usize = CHANNELS as usize * 2;
+/// Further ahead than this it is quicker to jump than to read all that lies between.
+const JUMP: i64 = 3 * TICKS_PER_SECOND as i64;
+
+fn failed(error: Error) -> PortError {
+    PortError::failed("video", error)
+}
+
+fn reader(path: &Path, picture: bool) -> Result<IMFSourceReader> {
+    let wishes = attributes()?;
+    let first = if picture { MF_SOURCE_READER_FIRST_VIDEO_STREAM } else { MF_SOURCE_READER_FIRST_AUDIO_STREAM };
+    let first = first.0.cast_unsigned();
+    // SAFETY: the constants live for the program, everything else for the calls.
+    unsafe {
+        wishes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &wishes)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0.cast_unsigned(), false)?;
+        reader.SetStreamSelection(first, true)?;
+        let kind = media_type(if picture { &MFMediaType_Video } else { &MFMediaType_Audio })?;
+        if picture {
+            kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        } else {
+            kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+            kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+            kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS)?;
+        }
+        reader.SetCurrentMediaType(first, None, &kind)?;
+        Ok(reader)
+    }
+}
+
+/// The next piece of the one stream that is read, and when it begins; `None` at the end.
+fn next(reader: &IMFSourceReader) -> Result<Option<(i64, IMFSample)>> {
+    loop {
+        let (mut flags, mut at, mut sample) = (0, 0, None);
+        let any = MF_SOURCE_READER_ALL_STREAMS.0.cast_unsigned();
+        // SAFETY: the pointers live for the call.
+        unsafe { reader.ReadSample(any, 0, None, Some(&raw mut flags), Some(&raw mut at), Some(&raw mut sample)) }?;
+        if let Some(sample) = sample {
+            return Ok(Some((at, sample)));
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0.cast_unsigned() != 0 {
+            return Ok(None);
+        }
+    }
+}
+
+fn jump(reader: &IMFSourceReader, at: i64) -> Result<()> {
+    let place = PROPVARIANT::from(at);
+    // SAFETY: both live for the call.
+    unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &raw const place) }
+}
+
+/// Reads the pictures of a video one after the other.
+struct Pictures {
+    reader: IMFSourceReader,
+    size: (u32, u32),
+    now: Option<(i64, Bitmap)>,
+    /// The one after it: until its time has come, the one before is seen.
+    next: Option<(i64, Bitmap)>,
+    ended: bool,
+}
+
+/// SAFETY: the reader belongs to no apartment and is used by one thread at a time.
+unsafe impl Send for Pictures {}
+
+impl Pictures {
+    fn open(path: &Path) -> Result<Self> {
+        let reader = reader(path, true)?;
+        let (mut width, mut height) = (0, 0);
+        // SAFETY: the pointers live for the call.
+        unsafe {
+            let kind = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0.cast_unsigned())?;
+            MFGetAttributeSize(&kind, &MF_MT_FRAME_SIZE, &raw mut width, &raw mut height)?;
+        }
+        Ok(Self { reader, size: (width, height), now: None, next: None, ended: false })
+    }
+
+    fn read(&mut self) -> Result<Option<(i64, Bitmap)>> {
+        let Some((at, sample)) = next(&self.reader)? else {
+            self.ended = true;
+            return Ok(None);
+        };
+        Ok(picture_of(&sample, self.size)?.map(|picture| (at, picture)))
+    }
+
+    /// The picture that is seen at a time, in ticks. After the last one it stays that one.
+    fn at(&mut self, wanted: i64) -> Result<Option<&Bitmap>> {
+        let known = self.now.as_ref().map(|(at, _)| *at);
+        if known.is_some_and(|known| wanted < known || wanted > known + JUMP) {
+            jump(&self.reader, wanted)?;
+            (self.now, self.next, self.ended) = (None, None, false);
+        }
+        loop {
+            if self.next.is_none() && !self.ended {
+                self.next = self.read()?;
+            }
+            let due = self.next.as_ref().is_some_and(|(at, _)| *at <= wanted || self.now.is_none());
+            if due {
+                self.now = self.next.take();
+            } else if self.next.is_some() || self.ended {
+                return Ok(self.now.as_ref().map(|(_, picture)| picture));
+            }
+        }
+    }
+}
+
+fn picture_of(sample: &IMFSample, (width, height): (u32, u32)) -> Result<Option<Bitmap>> {
+    let row = width as usize * 4;
+    let mut pixels = Vec::with_capacity(row * height as usize);
+    // SAFETY: the buffer is locked while its rows are read, and Windows tells where each of them begins.
+    unsafe {
+        let buffer = sample.GetBufferByIndex(0)?;
+        if let Ok(rows) = buffer.cast::<IMF2DBuffer>() {
+            let (mut first, mut pitch) = (std::ptr::null_mut(), 0);
+            rows.Lock2D(&raw mut first, &raw mut pitch)?;
+            for y in 0..height as usize {
+                let start = first.offset(pitch as isize * y.cast_signed());
+                pixels.extend_from_slice(std::slice::from_raw_parts(start, row));
+            }
+            rows.Unlock2D()?;
+        } else {
+            let whole = sample.ConvertToContiguousBuffer()?;
+            let (mut start, mut length) = (std::ptr::null_mut(), 0);
+            whole.Lock(&raw mut start, None, Some(&raw mut length))?;
+            let bytes = std::slice::from_raw_parts(start, length as usize);
+            pixels.extend_from_slice(&bytes[..bytes.len().min(row * height as usize)]);
+            whole.Unlock()?;
+        }
+    }
+    // the fourth byte means nothing in this format
+    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
+    Ok(Bitmap::new(width, height, pixels))
+}
+
+/// Reads sound as samples of 16 bits, left and right.
+struct Sounds {
+    reader: IMFSourceReader,
+    /// Bytes that were read and not taken yet, and the time of the first of them in moments.
+    waiting: Vec<u8>,
+    at: i64,
+    ended: bool,
+}
+
+/// SAFETY: as for [`Pictures`].
+unsafe impl Send for Sounds {}
+
+fn bytes_of(sample: &IMFSample) -> Result<Vec<u8>> {
+    // SAFETY: the buffer is locked while it is copied.
+    unsafe {
+        let buffer = sample.ConvertToContiguousBuffer()?;
+        let (mut start, mut length) = (std::ptr::null_mut(), 0);
+        buffer.Lock(&raw mut start, None, Some(&raw mut length))?;
+        let bytes = std::slice::from_raw_parts(start, length as usize).to_vec();
+        buffer.Unlock()?;
+        Ok(bytes)
+    }
+}
+
+fn moments(ticks: i64) -> i64 {
+    // whole seconds first, so nothing runs over
+    ticks * i64::from(RATE / 100) / (TICKS_PER_SECOND as i64 / 100)
+}
+
+impl Sounds {
+    fn open(path: &Path) -> Result<Self> {
+        Ok(Self { reader: reader(path, false)?, waiting: Vec::new(), at: 0, ended: false })
+    }
+
+    /// Goes to a time of the recording, in milliseconds.
+    fn go_to(&mut self, millis: u64) -> Result<()> {
+        let wanted = i64::try_from(millis).unwrap_or(i64::MAX / TICKS_PER_MILLI) * TICKS_PER_MILLI;
+        jump(&self.reader, wanted)?;
+        (self.waiting, self.ended, self.at) = (Vec::new(), false, moments(wanted));
+        // the reader begins at a piece before it
+        if let Some((at, sample)) = next(&self.reader)? {
+            let (begins, bytes) = (moments(at), bytes_of(&sample)?);
+            let skip = usize::try_from(self.at - begins).unwrap_or_default() * MOMENT;
+            self.waiting = bytes.get(skip..).unwrap_or_default().to_vec();
+        } else {
+            self.ended = true;
+        }
+        Ok(())
+    }
+
+    /// So many moments of sound; silence behind the end.
+    fn take(&mut self, count: usize) -> Result<Vec<i16>> {
+        let wanted = count * MOMENT;
+        while self.waiting.len() < wanted && !self.ended {
+            match next(&self.reader)? {
+                Some((_, sample)) => self.waiting.extend(bytes_of(&sample)?),
+                None => self.ended = true,
+            }
+        }
+        let rest = self.waiting.split_off(wanted.min(self.waiting.len()));
+        let mut bytes = std::mem::replace(&mut self.waiting, rest);
+        bytes.resize(wanted, 0);
+        Ok(bytes.as_chunks::<2>().0.iter().map(|sample| i16::from_le_bytes(*sample)).collect())
+    }
+}
+
+/// All parts of one recording, open.
+struct Parts {
+    folder: PathBuf,
+    screen: Pictures,
+    camera: Option<Pictures>,
+    events: Events,
+}
+
+impl Parts {
+    fn open(folder: &Path) -> Result<Self> {
+        let camera = folder.join(CAMERA);
+        Ok(Self {
+            folder: folder.to_owned(),
+            screen: Pictures::open(&folder.join(SCREEN))?,
+            camera: camera.is_file().then(|| Pictures::open(&camera)).transpose()?,
+            events: Events::read(folder),
+        })
+    }
+
+    fn picture(
+        &mut self,
+        project: &Project,
+        source: u64,
+        size: (u32, u32),
+        writer: &dyn Writer,
+    ) -> Result<Option<Bitmap>> {
+        let at = i64::try_from(source).unwrap_or(i64::MAX / TICKS_PER_MILLI) * TICKS_PER_MILLI;
+        let camera = match &mut self.camera {
+            Some(camera) => camera.at(at)?,
+            None => None,
+        };
+        let Some(screen) = self.screen.at(at)? else { return Ok(None) };
+        Ok(Some(compose(screen, camera, &self.events, &project.edit, source, size, writer)))
+    }
+}
+
+/// The recording that is edited now stays open: opening it for every picture would make the preview crawl.
+static OPEN: Mutex<Option<Parts>> = Mutex::new(None);
+
+pub fn picture(
+    folder: &Path,
+    project: &Project,
+    at: Duration,
+    height: u32,
+    writer: &dyn Writer,
+) -> PortResult<Bitmap> {
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if open.as_ref().is_none_or(|parts| parts.folder != folder) {
+        *open = Some(Parts::open(folder).map_err(failed)?);
+    }
+    let Some(parts) = open.as_mut() else { return Err(PortError::EmptyArea) };
+    let millis = arrodes_core::project::millis(at).min(project.edit.length().saturating_sub(1));
+    let source = project.edit.source_at(millis).map_or(0, |(_, source)| source);
+    let size = finished_size(parts.screen.size, &project.edit, height);
+    parts.picture(project, source, size, writer).map_err(failed)?.ok_or(PortError::EmptyArea)
+}
+
+/// Lets go of the files, before they are moved or thrown away.
+pub fn close(folder: &Path) {
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    open.take_if(|parts| parts.folder == folder);
+}
+
+/// The sound of the finished video, second by second.
+struct Mix<'a> {
+    project: &'a Project,
+    /// Each with how loud it is, in hundredths.
+    parts: Vec<(Sounds, i32)>,
+    clip: usize,
+    /// Moments of the clip that are still to come; `None` before it was begun.
+    left: Option<usize>,
+}
+
+impl<'a> Mix<'a> {
+    fn open(folder: &Path, project: &'a Project) -> Self {
+        let edit = &project.edit;
+        let part = |name: &str, loud: u32| {
+            let sounds = Some(folder.join(name)).filter(|path| loud > 0 && path.is_file())?;
+            Some((Sounds::open(&sounds).ok()?, i32::try_from(loud).ok()?))
+        };
+        let parts = [part(MICROPHONE, edit.microphone), part(SYSTEM, edit.system)].into_iter().flatten().collect();
+        Self { project, parts, clip: 0, left: None }
+    }
+
+    /// The next `count` moments.
+    fn take(&mut self, count: usize) -> Result<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(count * MOMENT);
+        while bytes.len() < count * MOMENT {
+            let wanted = count - bytes.len() / MOMENT;
+            let Some(clip) = self.project.edit.clips.get(self.clip) else {
+                bytes.resize(count * MOMENT, 0);
+                break;
+            };
+            #[allow(clippy::float_cmp, reason = "it was set to exactly this")]
+            let heard = clip.speed == 1.0;
+            let left = if let Some(left) = self.left {
+                left
+            } else {
+                if heard {
+                    for (sounds, _) in &mut self.parts {
+                        sounds.go_to(clip.source.from)?;
+                    }
+                }
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "moments")]
+                let length = (clip.source.length() as f64 / clip.speed.max(0.01) * f64::from(RATE) / 1000.0) as usize;
+                length
+            };
+            let now = wanted.min(left);
+            if heard && !self.parts.is_empty() {
+                let mut mixed = vec![0_i32; now * CHANNELS as usize];
+                for (sounds, loud) in &mut self.parts {
+                    for (sum, sample) in mixed.iter_mut().zip(sounds.take(now)?) {
+                        *sum += i32::from(sample) * *loud / 100;
+                    }
+                }
+                let limits = (i32::from(i16::MIN), i32::from(i16::MAX));
+                for sum in mixed {
+                    let sample = i16::try_from(sum.clamp(limits.0, limits.1)).unwrap_or_default();
+                    bytes.extend(sample.to_le_bytes());
+                }
+            } else {
+                bytes.resize(bytes.len() + now * MOMENT, 0);
+            }
+            self.left = Some(left - now);
+            if left == now {
+                (self.clip, self.left) = (self.clip + 1, None);
+            }
+        }
+        Ok(bytes)
+    }
+}
+
+/// The times of the pictures of the finished video, in milliseconds, between the two ends that are kept.
+fn times(project: &Project, plan: &ExportPlan, fps: u32) -> Vec<u64> {
+    let millis = arrodes_core::project::millis;
+    let end = millis(plan.cut.to).min(project.edit.length());
+    let start = millis(plan.cut.from).min(end);
+    let count = (end - start) * u64::from(fps) / 1000;
+    (0..count.max(1)).map(|i| start + i * 1000 / u64::from(fps)).collect()
+}
+
+/// `told` hears how far it is and stops it with `false`.
+pub fn export(
+    folder: &Path,
+    project: &Project,
+    plan: &ExportPlan,
+    to: &Path,
+    told: &dyn Fn(f32) -> bool,
+    writer: &dyn Writer,
+) -> PortResult<()> {
+    let mut parts = Parts::open(folder).map_err(failed)?;
+    if plan.format == Kind::Gif {
+        return export_gif(&mut parts, project, plan, to, told, writer);
+    }
+    let fps = plan.quality.fps.clamp(1, 60);
+    let size = finished_size(parts.screen.size, &project.edit, plan.quality.max_height);
+    let video_bps = u32::try_from(plan.quality.video_bps).unwrap_or(u32::MAX);
+    let format = Format { width: size.0, height: size.1, fps, video_bps };
+    let open = |hardware| Encoder::new(format, to, Layout::Whole, hardware);
+    let mut encoder = Box::new(open(true).or_else(|_| open(false)).map_err(failed)?);
+    let mut mix = Mix::open(folder, project);
+    let times = times(project, plan, fps);
+    let second = RATE as usize / 10;
+    let mut heard = 0;
+    for (i, at) in times.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss, reason = "only shown")]
+        if !told(i as f32 / times.len() as f32) {
+            let _ = encoder.finish();
+            let _ = std::fs::remove_file(to);
+            return Err(PortError::failed("video", "stopped"));
+        }
+        let Some((_, source)) = project.edit.source_at(*at) else { break };
+        let Some(picture) = parts.picture(project, source, size, writer).map_err(failed)? else { continue };
+        let mut pixels = picture.into_bgra();
+        flip_rows(&mut pixels, size.0);
+        // unlike a recording nothing may be left out: it waits
+        while !encoder.has_room() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let ticks = i64::try_from(i as u64 * TICKS_PER_SECOND / u64::from(fps)).unwrap_or(i64::MAX);
+        encoder.frame(std::sync::Arc::new(pixels), ticks).map_err(failed)?;
+        // the sound stays a little ahead of the picture
+        while heard * second * fps as usize <= i * RATE as usize {
+            let bytes = mix.take(second).map_err(failed)?;
+            while !encoder.has_sound_room() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            encoder.sound(&bytes).map_err(failed)?;
+            heard += 1;
+        }
+    }
+    encoder.finish().map_err(failed)
+}
+
+fn export_gif(
+    parts: &mut Parts,
+    project: &Project,
+    plan: &ExportPlan,
+    to: &Path,
+    told: &dyn Fn(f32) -> bool,
+    writer: &dyn Writer,
+) -> PortResult<()> {
+    let bad = |e: gif::EncodingError| PortError::failed("gif", e);
+    let fps = plan.quality.fps.clamp(1, GIF_FPS);
+    let size = finished_size(parts.screen.size, &project.edit, plan.quality.max_height.min(GIF_HEIGHT));
+    let file = File::create(to).map_err(|e| PortError::failed("gif", e))?;
+    let mut gif = GifFile::new(BufWriter::new(file), size).map_err(bad)?;
+    let times = times(project, plan, fps);
+    for (i, at) in times.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss, reason = "only shown")]
+        if !told(i as f32 / times.len() as f32) {
+            drop(gif);
+            let _ = std::fs::remove_file(to);
+            return Err(PortError::failed("video", "stopped"));
+        }
+        let Some((_, source)) = project.edit.source_at(*at) else { break };
+        if let Some(picture) = parts.picture(project, source, size, writer).map_err(failed)? {
+            gif.add(&picture, Duration::from_secs(1) / fps).map_err(bad)?;
+        }
+    }
+    gif.finish().map_err(bad)
+}
+
+/// How loud a file of sound is, in `count` pieces from 0 to 1.
+pub fn loudness(path: &Path, count: usize) -> PortResult<Vec<f32>> {
+    let work = || -> Result<Vec<f32>> {
+        let mut sounds = Sounds::open(path)?;
+        // a peak for every hundredth of a second
+        let (piece, mut peaks) = (RATE as usize / 100, Vec::new());
+        while !sounds.ended || !sounds.waiting.is_empty() {
+            let peak = sounds.take(piece)?.into_iter().map(i16::unsigned_abs).max().unwrap_or_default();
+            peaks.push(f32::from(peak) / f32::from(i16::MAX));
+        }
+        if peaks.is_empty() || count == 0 {
+            return Err(Error::new(E_FAIL, "there is no sound"));
+        }
+        let part = |i: usize| (i * peaks.len() / count).min(peaks.len() - 1);
+        Ok((0..count).map(|i| peaks[part(i)..part(i + 1).max(part(i) + 1)].iter().copied().fold(0.0, f32::max)).collect())
+    };
+    work().map_err(failed)
+}

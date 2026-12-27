@@ -5,26 +5,29 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use arrodes_common::mixer::{Heard, Mixer, Stamp};
 use arrodes_common::Folders;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
+use arrodes_core::camera::Face;
+use arrodes_core::drawing::scene::Writer;
 use arrodes_core::health::Health;
 use arrodes_core::library::UNFINISHED;
 use arrodes_core::pace::Pace;
 use arrodes_core::paint::flip_rows;
+use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::port::{
-    Extras, Host, Lettering, Letters, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take,
+    Extras, Host, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take,
 };
 use arrodes_core::repository::LibraryRepository;
-use arrodes_core::settings::KeysPlace;
-use arrodes_core::typed::Typed;
+use arrodes_core::sound::mix;
 use windows::core::Error;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, IsIconic, IsWindow, WindowFromPoint, GA_ROOTOWNER,
+    GetAncestor, GetCursorPos, GetForegroundWindow, IsIconic, IsWindow, WindowFromPoint, GA_ROOTOWNER,
 };
 use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
@@ -36,23 +39,14 @@ use windows_capture::settings::{
 
 use crate::encoder::{Encoder, Pixels, VideoWriter};
 use crate::hide::Hidden;
-use crate::input::{Heard, Input};
+use crate::input::{self, Input};
 use crate::media::{self, Layout};
+use crate::raw::Tracks;
 use crate::replay::Rolling;
 use crate::screen::{frame_of, process_of};
 use crate::sound::{Sound, ASLEEP};
 use crate::transcoder::Transcoder;
-use crate::webcam::Webcam;
 
-/// Marks that end up inside the video, the same in every theme: blue, green, red, alpha.
-const CLICK_FILL: [u8; 4] = [40, 190, 245, 100];
-const CLICK_LINE: [u8; 4] = [0, 163, 245, 230];
-const KEYS_GROUND: [u8; 4] = [28, 25, 21, 230];
-const KEYS_TEXT: [u8; 4] = [255; 4];
-/// How long keys stay on the picture after the press.
-const KEYS_STAY: Duration = Duration::from_millis(1500);
-/// How long the mark of a click stays after the button is up.
-const CLICK_STAYS: Duration = Duration::from_millis(350);
 /// A still screen sends no pictures. After so many beats without one, the last is written again at every beat: the video keeps
 /// its rate and goes on with the sound. A picture that is only a little late still finds its place free.
 const STILL: u32 = 3;
@@ -74,7 +68,7 @@ const SIGHT: Duration = Duration::from_millis(250);
 /// How long the last frame waits for room at the end.
 const LAST_FRAME: Duration = Duration::from_secs(1);
 /// Windows counts time in steps of 100 nanoseconds.
-const TICKS_PER_SECOND: u64 = 10_000_000;
+pub const TICKS_PER_SECOND: u64 = 10_000_000;
 
 fn ticks(time: Duration) -> i64 {
     i64::try_from(time.as_nanos() / 100).unwrap_or(i64::MAX)
@@ -192,47 +186,6 @@ impl Sink for SingleFile {
     }
 }
 
-/// Draws something into every frame.
-trait Layer: Send {
-    fn draw(&mut self, frame: &mut Bitmap, extras: Extras);
-}
-
-/// What the person did last, told by the hooks and read by the layers.
-#[derive(Default)]
-struct Hands {
-    /// Counts what was heard.
-    count: u64,
-    keys: Option<(String, Instant)>,
-    typed: Typed,
-    click: Option<((i32, i32), Instant)>,
-    held: bool,
-}
-
-impl Hands {
-    /// What of it is on the picture now. When this changes, the picture is drawn again, also while the screen stands still.
-    fn seen(&self) -> (u64, bool, bool) {
-        let keys = self.keys.as_ref().is_some_and(|(_, at)| at.elapsed() < KEYS_STAY);
-        let click = self.click.is_some_and(|(_, at)| self.held || at.elapsed() < CLICK_STAYS);
-        (self.count, keys, click)
-    }
-
-    fn hear(&mut self, heard: Heard) {
-        let now = Instant::now();
-        self.count += 1;
-        match heard {
-            Heard::Keys { press, .. } => {
-                self.typed.press(&press, now);
-                self.keys = Some((self.typed.shown().to_owned(), now));
-            }
-            Heard::Down(place) => (self.click, self.held) = (Some((place, now)), true),
-            Heard::Up => {
-                self.held = false;
-                self.click = self.click.map(|(place, _)| (place, now));
-            }
-        }
-    }
-}
-
 /// Where on the desktop the recorded thing is, and where in the picture it is drawn. The two move apart when an app is moved.
 #[derive(Debug, Clone, Copy)]
 struct Ground {
@@ -257,87 +210,6 @@ impl Ground {
 }
 
 type SharedGround = Arc<Mutex<Ground>>;
-
-struct Clicks {
-    hands: Arc<Mutex<Hands>>,
-    ground: SharedGround,
-    scale: f32,
-}
-
-impl Layer for Clicks {
-    fn draw(&mut self, frame: &mut Bitmap, extras: Extras) {
-        let hands = lock(&self.hands);
-        let shown = hands.click.filter(|(_, at)| extras.clicks && (hands.held || at.elapsed() < CLICK_STAYS));
-        if let Some(place) = shown.and_then(|(place, _)| lock(&self.ground).to_picture(place)) {
-            frame.picture().ring(place, scaled(26, self.scale), CLICK_FILL, CLICK_LINE, scaled(3, self.scale));
-        }
-    }
-}
-
-struct Keys {
-    hands: Arc<Mutex<Hands>>,
-    letters: Arc<dyn Letters>,
-    scale: f32,
-    place: KeysPlace,
-    /// The last text and its shape: the same keys are on many frames.
-    drawn: Option<(String, Option<Lettering>)>,
-}
-
-impl Layer for Keys {
-    fn draw(&mut self, frame: &mut Bitmap, extras: Extras) {
-        let text = lock(&self.hands)
-            .keys
-            .as_ref()
-            .filter(|(_, at)| extras.keys && at.elapsed() < KEYS_STAY)
-            .map(|(text, _)| text.clone());
-        if self.drawn.as_ref().map(|(text, _)| text) != text.as_ref() {
-            self.drawn = text.map(|text| {
-                let shape = self.letters.draw(&text, scaled(22, self.scale));
-                (text, shape)
-            });
-        }
-        let Some((_, Some(shape))) = &self.drawn else { return };
-        let (Ok(width), Ok(height)) = (i32::try_from(shape.width), i32::try_from(shape.height)) else { return };
-        let (pad_x, pad_y) = (scaled(18, self.scale), scaled(10, self.scale));
-        let (space, margin) = (frame.width().cast_signed(), pad_x + scaled(24, self.scale));
-        let left = match self.place {
-            KeysPlace::Center => (space - width) / 2,
-            KeysPlace::Left => margin,
-            KeysPlace::Right => space - width - margin,
-        };
-        let top = frame.height().cast_signed() - height - pad_y - scaled(36, self.scale);
-        let mut picture = frame.picture();
-        picture.fill(left - pad_x, top - pad_y, width + 2 * pad_x, height + 2 * pad_y, KEYS_GROUND);
-        picture.stamp(left, top, shape.width, &shape.cover, KEYS_TEXT);
-    }
-}
-
-/// The webcam in the lower left corner.
-struct Face {
-    camera: Option<Webcam>,
-    problems: Problems,
-}
-
-impl Layer for Face {
-    fn draw(&mut self, frame: &mut Bitmap, extras: Extras) {
-        if !extras.webcam {
-            self.camera = None;
-            return;
-        }
-        let problems = self.problems.clone();
-        let camera = self.camera.get_or_insert_with(|| Webcam::open(move |problem| problems.note(problem)));
-        if let Some(small) = camera.fitted(frame.width() / 5, frame.height() / 4) {
-            let margin = frame.height().cast_signed() / 40;
-            frame.put(&small, margin, frame.height().cast_signed() - small.height().cast_signed() - margin);
-        }
-    }
-}
-
-fn scaled(size: i32, scale: f32) -> i32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "a few hundred pixels at most")]
-    let pixels = (size as f32 * scale).round() as i32;
-    pixels
-}
 
 /// The memory this program holds, in bytes.
 pub fn memory() -> u64 {
@@ -374,13 +246,19 @@ impl Counts {
 /// Everything a frame passes through.
 struct Pipeline {
     plan: RecordPlan,
-    layers: Vec<Box<dyn Layer>>,
+    /// Lays the face, the drawing, the keys and the clicks over the picture. In a recording that is edited afterwards nothing is laid
+    /// over it.
+    mixer: Mixer,
+    ground: SharedGround,
+    /// The other parts of a recording that is edited afterwards.
+    tracks: Option<Tracks>,
+    /// The moments the person marked, in ticks.
+    marks: Vec<i64>,
     sink: Box<dyn Sink>,
     extras: Extras,
-    hands: Arc<Mutex<Hands>>,
     /// The last frame as it came from the screen, and what was drawn into it.
     screen: Option<Vec<u8>>,
-    drawn: (u64, bool, bool),
+    drawn: Stamp,
     /// Whether `screen` is newer than what was written.
     fresh: bool,
     pace: Pace,
@@ -417,7 +295,12 @@ impl Pipeline {
 
     /// Writes the newest frame when its time has come and there is something new on it.
     fn draw_when_due(&mut self) -> Result<(), Error> {
-        let (now, seen) = (self.born.elapsed(), lock(&self.hands).seen());
+        if self.tracks.is_some() {
+            self.note_pointer();
+        }
+        // nothing is laid over the parts that are edited afterwards
+        let seen = if self.tracks.is_some() { Stamp::default() } else { self.mixer.stamp(self.extras) };
+        let now = self.born.elapsed();
         if self.paused.is_some() || !(self.fresh || seen != self.drawn) || !self.pace.is_due(now) {
             return Ok(());
         }
@@ -433,14 +316,71 @@ impl Pipeline {
         else {
             return Ok(());
         };
-        for layer in &mut self.layers {
-            layer.draw(&mut frame, self.extras);
+        if self.tracks.is_none() {
+            let ground = *lock(&self.ground);
+            self.mixer.mix(&mut frame, self.extras, |place| ground.to_picture(place));
         }
         let mut pixels = frame.into_bgra();
         flip_rows(&mut pixels, area.width);
         (self.fresh, self.drawn, self.still) = (false, seen, false);
         self.pace.written(now);
         self.write(Arc::new(pixels))
+    }
+
+    /// The time of the video now; `None` before it has begun and in a pause.
+    fn running(&self) -> Option<i64> {
+        let begun = self.begun.filter(|_| self.paused.is_none() && self.last.is_some())?;
+        Some(ticks(begun.elapsed().saturating_sub(self.skipped)))
+    }
+
+    fn note_pointer(&mut self) {
+        let now = self.running();
+        let Some(tracks) = self.tracks.as_mut() else { return };
+        tracks.tick(now);
+        let mut place = POINT::default();
+        // SAFETY: the pointer lives for the call.
+        let known = unsafe { GetCursorPos(&raw mut place) }.is_ok();
+        let there = lock(&self.ground).to_picture((place.x, place.y)).filter(|_| known);
+        if let Some((now, place)) = now.zip(there) {
+            tracks.pointer(now, place);
+        }
+    }
+
+    fn hear(&mut self, heard: input::Heard) {
+        let now = self.running();
+        if let (Some(tracks), Some(now)) = (self.tracks.as_mut(), now) {
+            match &heard {
+                input::Heard::Keys { press, .. } if self.extras.keys => tracks.keys(now, press),
+                input::Heard::Keys { .. } => {}
+                input::Heard::Down(place) => {
+                    if let Some(place) = lock(&self.ground).to_picture(*place) {
+                        tracks.press(now, place);
+                    }
+                }
+                input::Heard::Up => tracks.release(now),
+            }
+        }
+        self.mixer.hear(match heard {
+            input::Heard::Keys { press, .. } => Heard::Keys(press),
+            input::Heard::Down(place) => Heard::Down(place),
+            input::Heard::Up => Heard::Up,
+        });
+    }
+
+    fn mark(&mut self) {
+        let Some(now) = self.running() else { return };
+        self.marks.push(now);
+        if let Some(tracks) = self.tracks.as_mut() {
+            tracks.mark(now);
+        }
+    }
+
+    fn show_face(&mut self, face: Option<Face>) {
+        if let Some(tracks) = self.tracks.as_mut() {
+            tracks.show_face(face);
+        } else {
+            self.mixer.show_face(face);
+        }
     }
 
     fn tell_health(&self) {
@@ -458,7 +398,7 @@ impl Pipeline {
         Ok(())
     }
 
-    fn sound(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    fn sound(&mut self, microphone: &[f32], system: &[f32], samples: usize) -> Result<(), Error> {
         let gap = std::mem::replace(&mut self.beat, Instant::now()).elapsed();
         if gap > ASLEEP && self.paused.is_none() {
             arrodes_core::log::note(format_args!(
@@ -471,7 +411,13 @@ impl Pipeline {
         if self.paused.is_some() || self.last.is_none() {
             return Ok(());
         }
-        self.sink.sound(bytes)?;
+        if let Some(tracks) = self.tracks.as_mut() {
+            tracks.sound(&mix(microphone, &[], samples), &mix(&[], system, samples))?;
+            // the picture's file has a track of sound too, which stays silent
+            self.sink.sound(&mix(&[], &[], samples))?;
+        } else {
+            self.sink.sound(&mix(microphone, system, samples))?;
+        }
         self.counts.tell(self.born.elapsed());
         self.draw_when_due()?;
         self.repeat_when_still()
@@ -625,15 +571,15 @@ fn is_minimised(app: Host) -> bool {
 }
 
 /// Whether what was heard belongs to the recorded app. What is typed or clicked in another one stays out of the video.
-fn concerns(app: Option<Host>, heard: &Heard) -> bool {
+fn concerns(app: Option<Host>, heard: &input::Heard) -> bool {
     let Some(app) = app else { return true };
     // SAFETY: the calls only read.
     unsafe {
         match *heard {
-            Heard::Keys { .. } => GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == handle(app),
+            input::Heard::Keys { .. } => GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == handle(app),
             // a menu is a window of its own, so the process is asked for
-            Heard::Down((x, y)) => process_of(WindowFromPoint(POINT { x, y })) == app.process,
-            Heard::Up => true,
+            input::Heard::Down((x, y)) => process_of(WindowFromPoint(POINT { x, y })) == app.process,
+            input::Heard::Up => true,
         }
     }
 }
@@ -716,6 +662,7 @@ pub struct Capture {
 struct Ended {
     length: Duration,
     problems: Vec<String>,
+    marks: Vec<Duration>,
     /// Nothing was written.
     empty: bool,
     /// How many pictures Windows sent.
@@ -727,7 +674,7 @@ struct Ended {
 impl Capture {
     fn start(
         mut plan: RecordPlan,
-        letters: Arc<dyn Letters>,
+        writer: Arc<dyn Writer>,
         sink: impl FnOnce(&RecordPlan, Format) -> Result<Box<dyn Sink>, Error>,
     ) -> PortResult<Self> {
         let app = plan.app;
@@ -739,32 +686,23 @@ impl Capture {
             return Err(PortError::EmptyArea);
         }
         let (problems, health) = (Problems::default(), Arc::<Mutex<Health>>::default());
-        let hands = Arc::new(Mutex::new(Hands::default()));
-        let (heard, heard_hands) = (hands.clone(), hands.clone());
-        let input = Input::listen(move |event| {
-            if concerns(app, &event) {
-                lock(&heard).hear(event);
-            }
-        })?;
         let (area, scale) = (plan.area, plan.monitor.scale);
         let picture = Area { left: 0, top: 0, ..area };
         let ground = Arc::new(Mutex::new(Ground { desktop: area, picture }));
-        let layers: Vec<Box<dyn Layer>> = vec![
-            Box::new(Face { camera: None, problems: problems.clone() }),
-            Box::new(Clicks { hands: hands.clone(), ground: ground.clone(), scale }),
-            Box::new(Keys { hands, letters, scale, place: plan.keys_place, drawn: None }),
-        ];
+        let mixer = Mixer::new(writer, scale, plan.keys_place);
         let format = Format { width: area.width, height: area.height, fps: plan.fps, video_bps: plan.video_bps };
         let sink = sink(&plan, format).map_err(|e| PortError::failed("video file", e))?;
         let (extras, monitor, fps) = (plan.extras, plan.monitor, plan.fps);
         let pipeline: Shared = Arc::new(Mutex::new(Pipeline {
             plan,
-            layers,
+            mixer,
+            ground: ground.clone(),
+            tracks: None,
+            marks: Vec::new(),
             sink,
             extras,
-            hands: heard_hands,
             screen: None,
-            drawn: (0, false, false),
+            drawn: Stamp::default(),
             fresh: false,
             pace: Pace::new(fps),
             still: false,
@@ -779,6 +717,12 @@ impl Capture {
             beat: Instant::now(),
         }));
         arrodes_core::log::note(format_args!("begin {} x {}, {fps} fps, {extras:?}", area.width, area.height));
+        let heard = Arc::downgrade(&pipeline);
+        let input = Input::listen(move |event| {
+            if let Some(pipeline) = heard.upgrade().filter(|_| concerns(app, &event)) {
+                lock(&pipeline).hear(event);
+            }
+        })?;
         // weak: the thread that begins again must not hold the file open
         let held = Arc::downgrade(&pipeline);
         let connect = move || {
@@ -802,8 +746,8 @@ impl Capture {
             extras.microphone,
             extras.system_sound,
             app.filter(|app| app.own_sound).map(|app| app.process),
-            move |bytes| {
-                if let Err(error) = lock(&mixed).sound(bytes) {
+            move |microphone, system, samples| {
+                if let Err(error) = lock(&mixed).sound(microphone, system, samples) {
                     lost.note(format!("sound was lost: {error}"));
                 }
             },
@@ -854,9 +798,15 @@ impl Capture {
         pipeline.counts.tell(age);
         let empty = pipeline.last.is_none();
         let fault = pipeline.close().err();
+        if let Some(tracks) = pipeline.tracks.take() {
+            for problem in tracks.close() {
+                self.problems.note(problem);
+            }
+        }
+        let marks = pipeline.marks.iter().map(|at| Duration::from_nanos(at.unsigned_abs() * 100)).collect();
         let ticks = pipeline.last.as_ref().map_or(0, |(_, _, at)| at.unsigned_abs());
         let length = Duration::from_nanos(ticks * (1_000_000_000 / TICKS_PER_SECOND));
-        Ended { length, problems: self.problems.take(), empty, came: pipeline.counts.came, fault }
+        Ended { length, problems: self.problems.take(), marks, empty, came: pipeline.counts.came, fault }
     }
 }
 
@@ -917,21 +867,27 @@ fn pace(fps: u32) -> MinimumUpdateIntervalSettings {
 
 /// Records with the capture and the encoder of Windows.
 pub struct WindowsRecorder {
-    letters: Arc<dyn Letters>,
+    writer: Arc<dyn Writer>,
 }
 
 impl WindowsRecorder {
-    pub fn new(letters: Arc<dyn Letters>) -> Self {
+    pub fn new(writer: Arc<dyn Writer>) -> Self {
         crate::replay::forget_old();
         crate::hide::bring_back_lost();
-        Self { letters }
+        Self { writer }
     }
 
     /// Begins, and comes back when there are pictures.
-    fn begin(&self, plan: &RecordPlan, writing: &Path) -> PortResult<Capture> {
+    fn begin(&self, plan: &RecordPlan, writing: &Path, raw: bool) -> PortResult<Capture> {
         let at = writing.to_owned();
         let sink = move |_: &RecordPlan, format| Ok(Box::new(SingleFile::new(format, at)?) as Box<dyn Sink>);
-        let capture = Capture::start(plan.clone(), self.letters.clone(), sink)?;
+        let capture = Capture::start(plan.clone(), self.writer.clone(), sink)?;
+        if raw {
+            let folder = writing.parent().unwrap_or(Path::new("."));
+            let tracks = Tracks::new(folder, plan.extras.microphone, plan.extras.system_sound);
+            let tracks = tracks.map_err(|e| PortError::failed("sound file", e))?;
+            lock(&capture.pipeline).tracks = Some(tracks);
+        }
         if capture.begins(plan.app) {
             return Ok(capture);
         }
@@ -939,22 +895,14 @@ impl WindowsRecorder {
         arrodes_core::log::note(format_args!("Windows sent no first picture: {why}"));
         Err(PortError::failed("screen capture", format!("Windows sent no picture. {why}")))
     }
-}
 
-impl Recorder for WindowsRecorder {
-    fn start(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
+    fn take(&self, plan: &RecordPlan, writing: PathBuf, path: PathBuf, raw: bool) -> PortResult<Box<dyn Take>> {
         let app = plan.app;
-        if let Some(folder) = plan.path.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| PortError::failed("folder", e))?;
-        }
-        let path = plan.path.clone();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let writing = path.with_file_name(format!("{UNFINISHED}{name}"));
-        match self.begin(&plan, &writing) {
+        match self.begin(plan, &writing, raw) {
             Ok(capture) => {
                 let sight = Arc::<Mutex<Sight>>::default();
                 look_after(Arc::downgrade(&capture.health), writing.clone(), app, sight.clone());
-                Ok(Box::new(WindowsTake { capture, app, sight, writing, path }))
+                Ok(Box::new(WindowsTake { capture, app, sight, writing, path, raw }))
             }
             Err(error) => {
                 let _ = std::fs::remove_file(&writing);
@@ -962,12 +910,34 @@ impl Recorder for WindowsRecorder {
             }
         }
     }
+}
+
+impl Recorder for WindowsRecorder {
+    fn start(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
+        if let Some(folder) = plan.path.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| PortError::failed("folder", e))?;
+        }
+        let path = plan.path.clone();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let writing = path.with_file_name(format!("{UNFINISHED}{name}"));
+        self.take(&plan, writing, path, false)
+    }
+
+    fn start_to_edit(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
+        let folder = plan.path.clone();
+        std::fs::create_dir_all(&folder).map_err(|e| PortError::failed("folder", e))?;
+        let taken = self.take(&plan, folder.join(format!("{UNFINISHED}{SCREEN}")), folder.join(SCREEN), true);
+        if taken.is_err() {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        taken
+    }
 
     fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>> {
         let rolling = Rolling::new(keep).map_err(|e| PortError::failed("folder", e))?;
         let parts = rolling.parts();
         let capture =
-            Capture::start(plan, self.letters.clone(), move |_, format| Ok(Box::new(rolling.with_format(format))))?;
+            Capture::start(plan, self.writer.clone(), move |_, format| Ok(Box::new(rolling.with_format(format))))?;
         Ok(Box::new(WindowsReplay { capture: Some(capture), parts }))
     }
 }
@@ -1049,6 +1019,20 @@ struct WindowsTake {
     /// The file until it is whole, and its name from then on.
     writing: PathBuf,
     path: PathBuf,
+    /// The parts are edited afterwards.
+    raw: bool,
+}
+
+/// The folder of a recording that is edited afterwards, with its project written; else the video itself.
+fn made(path: PathBuf, raw: bool, (width, height, fps): (u32, u32, u32), length: Duration) -> PortResult<PathBuf> {
+    if !raw {
+        return Ok(path);
+    }
+    let folder = path.parent().map(Path::to_owned).unwrap_or_default();
+    let project = Project::new(width, height, fps, arrodes_core::project::millis(length));
+    let text = serde_json::to_string_pretty(&project).map_err(|e| PortError::failed("project", e))?;
+    std::fs::write(Project::file(&folder), text).map_err(|e| PortError::failed("project", e))?;
+    Ok(folder)
 }
 
 impl Take for WindowsTake {
@@ -1075,13 +1059,29 @@ impl Take for WindowsTake {
         Ok(())
     }
 
+    fn draw_over(&mut self, drawing: Option<Arc<Bitmap>>) {
+        lock(&self.capture.pipeline).mixer.draw_over(drawing);
+    }
+
+    fn mark(&mut self) {
+        lock(&self.capture.pipeline).mark();
+    }
+
+    fn show_face(&mut self, face: Option<Face>) {
+        lock(&self.capture.pipeline).show_face(face);
+    }
+
     fn health(&self) -> Health {
         *lock(&self.capture.health)
     }
 
     fn finish(self: Box<Self>) -> PortResult<Report> {
-        let Self { capture, sight, writing, path, .. } = *self;
-        let Ended { length, mut problems, empty, came, fault } = capture.stop();
+        let Self { capture, sight, writing, path, raw, .. } = *self;
+        let about = {
+            let plan = &lock(&capture.pipeline).plan;
+            (plan.area.width, plan.area.height, plan.fps)
+        };
+        let Ended { length, mut problems, marks, empty, came, fault } = capture.stop();
         {
             let mut sight = lock(&sight);
             sight.ended = true;
@@ -1111,7 +1111,7 @@ impl Take for WindowsTake {
             for part in parts {
                 let _ = std::fs::remove_file(part);
             }
-            return Ok(Report { path: path, length, problems });
+            return Ok(Report { path: made(path, raw, about, length)?, length, marks, problems });
         }
         match (media::copy(&[&writing], &path), &fault) {
             (Ok(_), _) => {
@@ -1127,7 +1127,7 @@ impl Take for WindowsTake {
             (Err(_), Some(fault)) => return Err(PortError::failed("video file", fault)),
         }
         problems.extend(fault.map(|fault| format!("the video ends early: {fault}")));
-        Ok(Report { path: path, length, problems })
+        Ok(Report { path: made(path, raw, about, length)?, length, marks, problems })
     }
 }
 
@@ -1145,7 +1145,7 @@ impl Replay for WindowsReplay {
         }
         let length = self.parts.join(length, to)?;
         let problems = self.capture.as_ref().map_or_else(Vec::new, |c| c.problems.take());
-        Ok(Report { path: to.to_owned(), length, problems })
+        Ok(Report { path: to.to_owned(), length, marks: Vec::new(), problems })
     }
 }
 

@@ -1,0 +1,250 @@
+//! Paints a drawing into a picture, and turns words into surfaces.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use arrodes_core::area::Area;
+use arrodes_core::bitmap::Bitmap;
+use arrodes_core::drawing::mark::{Colour, HideLook};
+use arrodes_core::drawing::scene::{Paint, Writer, Writing};
+use arrodes_core::drawing::work::Work;
+use cosmic_text::{
+    Attrs, Buffer, Command, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight, Wrap,
+};
+use kurbo::{Affine, BezPath, PathEl, Rect, Shape, Size, Vec2};
+use tiny_skia::{
+    FillRule, FilterQuality, LineCap, LineJoin, Mask, Path, PathBuilder, PixmapMut, PixmapPaint, PixmapRef, Stroke,
+    StrokeDash, Transform,
+};
+
+/// The height of a line of words, seen from the height of its letters.
+const LINE: f32 = 1.3;
+/// The blocks that hide something, in pixels.
+const BLOCK: u32 = 12;
+
+#[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of f32")]
+fn narrow(number: f64) -> f32 {
+    number as f32
+}
+
+/// Writes with the typefaces it was given, and with those of the system for signs they do not have.
+pub struct Pen {
+    family: String,
+    tools: Mutex<(FontSystem, SwashCache)>,
+}
+
+impl Pen {
+    /// `fonts` are the bytes of typefaces; `family` is the name of the one to write with.
+    #[must_use]
+    pub fn new(family: &str, fonts: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        let mut system = FontSystem::new();
+        for font in fonts {
+            system.db_mut().load_font_data(font);
+        }
+        Self { family: family.to_owned(), tools: Mutex::new((system, SwashCache::new())) }
+    }
+}
+
+impl Writer for Pen {
+    fn write(&self, text: &str, height: f64) -> Writing {
+        let mut tools = self.tools.lock().unwrap_or_else(PoisonError::into_inner);
+        let (system, cache) = &mut *tools;
+        let height = narrow(height).max(1.0);
+        let mut buffer = Buffer::new(system, Metrics::new(height, height * LINE));
+        buffer.set_wrap(Wrap::None);
+        buffer.set_size(None, None);
+        let attrs = Attrs::new().family(Family::Name(&self.family)).weight(Weight::SEMIBOLD);
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(system, false);
+        let mut writing = Writing::default();
+        let mut size = Size::ZERO;
+        for run in buffer.layout_runs() {
+            size.width = size.width.max(run.line_w.into());
+            size.height = size.height.max((run.line_top + run.line_height).into());
+            for glyph in run.glyphs {
+                let at = glyph.physical((0.0, run.line_y), 1.0);
+                let place = Affine::translate((f64::from(at.x), f64::from(at.y))) * Affine::FLIP_Y;
+                // signs in colours of their own come as pictures
+                let image = cache.get_image_uncached(system, at.cache_key).filter(|i| i.content == SwashContent::Color);
+                if let Some(image) = image {
+                    let mut bgra = image.data;
+                    bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
+                    let (width, height) = (image.placement.width, image.placement.height);
+                    if let Some(picture) = Bitmap::new(width, height, bgra) {
+                        let left = f64::from(at.x + image.placement.left);
+                        let top = f64::from(at.y - image.placement.top);
+                        let area = Rect::new(left, top, left + f64::from(width), top + f64::from(height));
+                        writing.pictures.push((Arc::new(picture), area));
+                    }
+                } else if let Some(commands) = cache.get_outline_commands(system, at.cache_key) {
+                    writing.letters.extend(place * outline(commands));
+                }
+            }
+        }
+        writing.size = size;
+        writing
+    }
+}
+
+fn outline(commands: &[Command]) -> BezPath {
+    let at = |x: f32, y: f32| (f64::from(x), f64::from(y));
+    let mut path = BezPath::new();
+    for command in commands {
+        match command {
+            Command::MoveTo(to) => path.move_to(at(to.x, to.y)),
+            Command::LineTo(to) => path.line_to(at(to.x, to.y)),
+            Command::QuadTo(by, to) => path.quad_to(at(by.x, by.y), at(to.x, to.y)),
+            Command::CurveTo(a, b, to) => path.curve_to(at(a.x, a.y), at(b.x, b.y), at(to.x, to.y)),
+            Command::Close => path.close_path(),
+        }
+    }
+    path
+}
+
+fn trace(path: &BezPath) -> Option<Path> {
+    let mut traced = PathBuilder::new();
+    for element in path.elements() {
+        match element {
+            PathEl::MoveTo(to) => traced.move_to(narrow(to.x), narrow(to.y)),
+            PathEl::LineTo(to) => traced.line_to(narrow(to.x), narrow(to.y)),
+            PathEl::QuadTo(by, to) => traced.quad_to(narrow(by.x), narrow(by.y), narrow(to.x), narrow(to.y)),
+            PathEl::CurveTo(a, b, to) => {
+                traced.cubic_to(narrow(a.x), narrow(a.y), narrow(b.x), narrow(b.y), narrow(to.x), narrow(to.y));
+            }
+            PathEl::ClosePath => traced.close(),
+        }
+    }
+    traced.finish()
+}
+
+fn ink(colour: Colour, opacity: f64) -> tiny_skia::Paint<'static> {
+    let [r, g, b] = colour.0;
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..tiny_skia::Paint::default() };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "it lies between 0 and 255")]
+    let cover = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    // the picture has blue first, and nothing in the painting cares which of the two is which
+    paint.set_color_rgba8(b, g, r, cover);
+    paint
+}
+
+/// The whole pixels a rectangle touches, as far as they lie in the picture.
+fn pixels_of(rect: Rect, picture: &Bitmap) -> Option<Area> {
+    #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
+    let corner = |x: f64, y: f64| (x as i32, y as i32);
+    let rect = rect.expand();
+    Area::between(corner(rect.x0, rect.y0), corner(rect.x1, rect.y1)).within(picture.bounds())
+}
+
+/// Makes a place unreadable: only one colour of every block is kept. For the soft look those few colours are spread smoothly, so
+/// nothing more can be read from it than from the blocks.
+fn hide(picture: &mut Bitmap, area: Rect, look: HideLook) {
+    let Some(area) = pixels_of(area, picture) else { return };
+    if look != HideLook::Blur {
+        picture.pixelate(area, BLOCK);
+        return;
+    }
+    let Some(part) = picture.crop(area) else { return };
+    let few = part.scaled(area.width.div_ceil(BLOCK), area.height.div_ceil(BLOCK));
+    let (width, height) = (f64::from(area.width), f64::from(area.height));
+    let place = Affine::translate((f64::from(area.left), f64::from(area.top)));
+    // blocks below it: at the edge the smooth picture is half see-through
+    picture.pixelate(area, BLOCK);
+    put(picture, &few, place * Affine::scale_non_uniform(width, height), 1.0, None);
+}
+
+fn enlarge(picture: &mut Bitmap, area: kurbo::Ellipse) -> Option<()> {
+    let whole = area.bounding_box();
+    // the middle half of the place is what fills it
+    let source = Rect::from_center_size(whole.center(), whole.size() / 2.0);
+    let part = picture.crop(pixels_of(source, picture)?)?;
+    let mut mask = Mask::new(picture.width(), picture.height())?;
+    mask.fill_path(&trace(&area.to_path(0.1))?, FillRule::Winding, true, Transform::identity());
+    let place = Affine::translate(whole.origin().to_vec2()) * Affine::scale_non_uniform(whole.width(), whole.height());
+    put(picture, &part, place, 1.0, Some(&mask));
+    Some(())
+}
+
+/// Puts a picture into the square from 0 to 1 that `place` moves to where it stands.
+fn put(picture: &mut Bitmap, other: &Bitmap, place: Affine, opacity: f64, mask: Option<&Mask>) {
+    let (width, height) = (other.width(), other.height());
+    let place = place * Affine::scale_non_uniform(1.0 / f64::from(width), 1.0 / f64::from(height));
+    let [a, b, c, d, e, f] = place.as_coeffs().map(narrow);
+    let paint = PixmapPaint { opacity: narrow(opacity), quality: FilterQuality::Bicubic, ..PixmapPaint::default() };
+    let (across, down) = (picture.width(), picture.height());
+    let Some(other) = PixmapRef::from_bytes(other.bgra(), width, height) else { return };
+    let Some(mut canvas) = PixmapMut::from_bytes(picture.bgra_mut(), across, down) else { return };
+    canvas.draw_pixmap(0, 0, other, &paint, Transform::from_row(a, b, c, d, e, f), mask);
+}
+
+/// Puts a picture where `place` moves the square from 0 to 1, and only shows what lies inside of `shape`.
+pub fn masked(picture: &mut Bitmap, other: &Bitmap, place: Affine, shape: &BezPath) {
+    let mask = Mask::new(picture.width(), picture.height()).zip(trace(shape));
+    if let Some((mut mask, shape)) = mask {
+        mask.fill_path(&shape, FillRule::Winding, true, Transform::identity());
+        put(picture, other, place, 1.0, Some(&mask));
+    }
+}
+
+/// Paints everything into the picture, the first below all others.
+pub fn paint(picture: &mut Bitmap, paints: &[Paint]) {
+    let (width, height) = (picture.width(), picture.height());
+    for paint in paints {
+        match paint {
+            Paint::Hidden { look, area } => hide(picture, *area, *look),
+            Paint::Larger { area } => {
+                enlarge(picture, *area);
+            }
+            Paint::Picture { picture: other, place, opacity } => put(picture, other, *place, *opacity, None),
+            Paint::Surface { path, colour, opacity } => {
+                let canvas = PixmapMut::from_bytes(picture.bgra_mut(), width, height);
+                if let (Some(path), Some(mut canvas)) = (trace(path), canvas) {
+                    canvas.fill_path(&path, &ink(*colour, *opacity), FillRule::Winding, Transform::identity(), None);
+                }
+            }
+            Paint::Line { path, width: wide, dashes, colour, opacity } => {
+                let canvas = PixmapMut::from_bytes(picture.bgra_mut(), width, height);
+                let dash = dashes.and_then(|(dash, gap)| StrokeDash::new(vec![narrow(dash), narrow(gap)], 0.0));
+                let stroke = Stroke {
+                    width: narrow(*wide),
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    dash,
+                    ..Stroke::default()
+                };
+                if let (Some(path), Some(mut canvas)) = (trace(path), canvas) {
+                    canvas.stroke_path(&path, &ink(*colour, *opacity), &stroke, Transform::identity(), None);
+                }
+            }
+        }
+    }
+}
+
+/// The part of a picture that one paint changes, with all that lies below it. Without a `ground` it is clear around the paint.
+#[must_use]
+pub fn patch(ground: Option<&Bitmap>, below: &[Paint], this: &Paint, area: Rect) -> Option<(Area, Bitmap)> {
+    let area = match ground {
+        Some(ground) => pixels_of(area, ground)?,
+        None => {
+            #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
+            let corner = |x: f64, y: f64| (x as i32, y as i32);
+            let area = area.expand();
+            Area::between(corner(area.x0, area.y0), corner(area.x1, area.y1))
+        }
+    };
+    // what is seen larger comes from inside of its own place, so the part holds all that is needed
+    let mut part = match ground {
+        Some(ground) => ground.crop(area)?,
+        None => Bitmap::filled(area.width, area.height, [0; 4]),
+    };
+    let way = Vec2::new(-f64::from(area.left), -f64::from(area.top));
+    let moved: Vec<Paint> = below.iter().chain([this]).map(|paint| paint.moved(way)).collect();
+    paint(&mut part, &moved);
+    Some((area, part))
+}
+
+/// The finished picture: what is copied and saved.
+#[must_use]
+pub fn render(work: &Work, writer: &dyn Writer) -> Bitmap {
+    let mut picture = work.ground_picture();
+    paint(&mut picture, &work.paints(writer));
+    picture.crop(work.kept()).unwrap_or(picture)
+}

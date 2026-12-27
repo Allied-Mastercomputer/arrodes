@@ -1,27 +1,37 @@
 //! The screens. Each is a view that puts components together, shows what the studio holds and calls it. [`desk`] opens and
 //! closes their windows.
 
+mod applive;
 mod bar;
+mod camera;
 mod card;
+mod choose;
 mod desk;
 mod done;
-mod edit;
+mod draw;
+mod editor;
+mod face;
 mod fly;
 mod home;
+mod ink;
 mod library;
+mod live;
 #[cfg(test)]
 mod machine;
-mod marks;
-mod merge;
 mod pick;
+mod pin;
 mod place;
 mod preferences;
+mod say;
+mod shortcuts;
 mod stack;
 mod steps;
 mod support;
 #[cfg(test)]
 mod tests;
 mod thumbs;
+mod tools;
 mod wait;
+mod welcome;
 
 pub use desk::Desk;

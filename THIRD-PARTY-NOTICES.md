@@ -4,7 +4,8 @@ Parts of this program follow the code of other projects whose licences allow it 
 
 ## Excalidraw
 
-Resizing and turning of marks (`crates/arrodes-core/src/reshape.rs`).
+Resizing and turning of marks (`crates/arrodes-core/src/reshape.rs`), guide lines, aligning and spreading
+(`crates/arrodes-core/src/drawing/align.rs`).
 
 MIT License
 

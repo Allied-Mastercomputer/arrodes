@@ -9,6 +9,13 @@ pub enum Support {
     Unavailable,
 }
 
+impl Support {
+    #[must_use]
+    pub fn is_ready(self) -> bool {
+        self == Self::Ready
+    }
+}
+
 /// The features that differ between systems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
@@ -17,4 +24,12 @@ pub struct Capabilities {
     pub global_hotkeys: Support,
     /// Key presses and clicks made in other applications.
     pub input_overlay: Support,
+    /// Where the pointer is and where it is pressed in other applications: clicks in a video, and a zoom that follows.
+    pub pointer_places: Support,
+    /// Windows of the app can be put anywhere and kept out of a recording: the bar, the face and drawing on the screen.
+    pub own_windows: Support,
+    /// A single tab of a browser.
+    pub tab_capture: Support,
+    /// Drawing on the screen while it is recorded.
+    pub screen_drawing: Support,
 }

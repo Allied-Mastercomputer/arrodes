@@ -4,12 +4,14 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Mutex;
 
+use arrodes_common::easel::Pen;
 use arrodes_common::{Folders, SettingsFile};
+use arrodes_core::camera::{Camera, CameraInfo, CameraMode, Cameras, CameraState, Control, ControlRange, Face, Flicker};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::cue::Cue;
 use arrodes_core::health::Health;
 use arrodes_core::port::{
-    Browser, Browsers, Clipboard, Files, Films, Lettering, Letters, Microphone, OwnWindows, Program, Recorder, Screen,
+    Browser, Browsers, Clipboard, Files, Films, Microphone, OwnWindows, Program, Recorder, Screen, Seen,
     Speaker, TabRecording, TrayWords, Watcher,
 };
 use arrodes_core::settings::Hotkeys;
@@ -61,12 +63,20 @@ impl Screen for Pretend {
     fn front_title(&self) -> Option<String> {
         Some("Giỏ hàng: 2/3".into())
     }
+
+    fn preview(&self, _: Seen, (width, height): (u32, u32)) -> Option<Bitmap> {
+        Some(Bitmap::filled(width, height, [70, 60, 50, 255]))
+    }
 }
 
 impl Clipboard for Pretend {
     fn put_picture(&self, picture: &Bitmap) -> PortResult<()> {
         self.0.note(format!("copy {}x{}", picture.width(), picture.height()));
         Ok(())
+    }
+
+    fn picture(&self) -> PortResult<Option<Bitmap>> {
+        Ok(None)
     }
 
     fn put_files(&self, _: &[PathBuf]) -> PortResult<()> {
@@ -77,12 +87,6 @@ impl Clipboard for Pretend {
     fn put_text(&self, _: &str) -> PortResult<()> {
         self.0.note("copy text");
         Ok(())
-    }
-}
-
-impl Letters for Pretend {
-    fn draw(&self, _: &str, _: i32) -> Option<Lettering> {
-        None
     }
 }
 
@@ -106,13 +110,25 @@ impl Take for PretendTake {
         Ok(())
     }
 
+    fn draw_over(&mut self, drawing: Option<Arc<Bitmap>>) {
+        self.0.note(if drawing.is_some() { "draw over" } else { "draw nothing" });
+    }
+
+    fn mark(&mut self) {
+        self.0.note("mark");
+    }
+
+    fn show_face(&mut self, face: Option<Face>) {
+        self.0.note(if face.is_some() { "show the face" } else { "no face" });
+    }
+
     fn health(&self) -> Health {
         Health::default()
     }
 
     fn finish(self: Box<Self>) -> PortResult<Report> {
         self.0.note("finish");
-        Ok(Report { path: "video.mp4".into(), length: Duration::from_secs(1), problems: Vec::new() })
+        Ok(Report { path: "video.mp4".into(), length: Duration::from_secs(1), marks: Vec::new(), problems: Vec::new() })
     }
 }
 
@@ -122,8 +138,52 @@ impl Recorder for Pretend {
         Ok(Box::new(PretendTake(self.0.clone())))
     }
 
+    fn start_to_edit(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
+        Recorder::start(self, plan)
+    }
+
     fn keep(&self, _: RecordPlan, _: Duration) -> PortResult<Box<dyn Replay>> {
         Err(PortError::Unsupported)
+    }
+}
+
+/// A camera that shows one picture.
+struct Still;
+
+impl Camera for Still {
+    fn state(&self) -> CameraState {
+        CameraState::Running { mode: CameraMode { width: 64, height: 36, fps: 30 }, arriving: 30 }
+    }
+
+    fn newest(&self) -> Option<(u64, Arc<Bitmap>)> {
+        Some((1, Arc::new(Bitmap::filled(64, 36, [40, 80, 160, 255]))))
+    }
+
+    fn controls(&self) -> Vec<ControlRange> {
+        let range = |control, automatic| ControlRange { control, least: 0, most: 100, step: 1, usual: 50, now: 50, automatic };
+        vec![range(Control::Brightness, None), range(Control::Focus, Some(true))]
+    }
+
+    fn set(&self, _: Control, _: Option<i32>) -> PortResult<()> {
+        Ok(())
+    }
+
+    fn set_flicker(&self, _: Flicker) -> PortResult<()> {
+        Ok(())
+    }
+}
+
+impl Cameras for Pretend {
+    fn all(&self) -> Vec<CameraInfo> {
+        vec![CameraInfo { id: "one".into(), name: "HD webcam".into() }]
+    }
+
+    fn modes(&self, _: &str) -> PortResult<Vec<CameraMode>> {
+        Ok(vec![CameraMode { width: 1280, height: 720, fps: 30 }, CameraMode { width: 1920, height: 1080, fps: 30 }])
+    }
+
+    fn open(&self, _: Option<&str>, _: Option<CameraMode>) -> Arc<dyn Camera> {
+        Arc::new(Still)
     }
 }
 
@@ -156,6 +216,26 @@ impl Films for Pretend {
 
     fn open(&self, _: &Path) -> PortResult<Film> {
         Ok(Film { length: Duration::from_secs(144), width: 1280, height: 720 })
+    }
+
+    fn edited_picture(&self, _: &Path, _: &Project, _: Duration, height: u32) -> PortResult<Bitmap> {
+        Ok(Bitmap::filled(height * 16 / 9, height, [90, 120, 60, 255]))
+    }
+
+    fn export_edited(
+        &self,
+        _: &Path,
+        project: &Project,
+        plan: &ExportPlan,
+        to: &Path,
+        told: &dyn Fn(f32) -> bool,
+    ) -> PortResult<()> {
+        let _ = (project, plan, to, told);
+        Err(PortError::Unsupported)
+    }
+
+    fn loudness(&self, _: &Path, count: usize) -> PortResult<Vec<f32>> {
+        Ok(vec![0.4; count])
     }
 
     fn pictures(&self, _: &Path, moments: &[Duration], _: u32) -> PortResult<Vec<Bitmap>> {
@@ -270,10 +350,15 @@ pub fn system(asked: &Arc<Asked>) -> System {
             system_audio: ready,
             global_hotkeys: ready,
             input_overlay: ready,
+            pointer_places: ready,
+            own_windows: ready,
+            tab_capture: ready,
+            screen_drawing: ready,
         },
         screen: pretend.clone(),
         clipboard: pretend.clone(),
-        letters: pretend.clone(),
+        cameras: pretend.clone(),
+        writer: Arc::new(Pen::new("Geist", [])),
         recorder: pretend.clone(),
         microphone: pretend.clone(),
         browsers: pretend.clone(),
@@ -332,14 +417,14 @@ fn a_picked_area_is_kept_only_when_the_marks_are_done(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(!stage.asked.all().iter().any(|a| a == "save" || a.starts_with("copy")), "{:?}", stage.asked.all());
-    let document = stage.events.borrow().iter().find_map(|e| match e {
-        StudioEvent::Captured { document, file: None, edit: true } => Some(document.clone()),
+    let work = stage.events.borrow().iter().find_map(|e| match e {
+        StudioEvent::Captured { work, file: None, edit: true } => Some(work.clone()),
         _ => None,
     });
-    let document = document.unwrap();
+    let work = work.unwrap();
     stage.studio.update(cx, |studio, cx| {
-        studio.copy_document(&document, cx);
-        studio.save_document(&document, cx);
+        studio.copy_work(&work, cx);
+        studio.save_work(&work, cx);
     });
     cx.run_until_parked();
     let asked = stage.asked.all();
@@ -401,7 +486,7 @@ fn a_picture_can_be_taken_while_a_video_is_recorded(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let events = stage.events.borrow();
     let taken = events.iter().find_map(|e| match e {
-        StudioEvent::Captured { document, edit: false, .. } => Some(document.frame()),
+        StudioEvent::Captured { work, .. } => Some(work.kept()),
         _ => None,
     });
     assert_eq!(taken.map(|frame| (frame.width, frame.height)), Some((MAIN.width, MAIN.height)));

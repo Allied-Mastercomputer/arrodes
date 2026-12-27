@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use arrodes_core::library::{by_age, file_name, is_unfinished, kind_of_file, Entry, Kind, STEPS_FILE};
+use arrodes_core::library::{by_age, file_name, is_unfinished, kind_of_file, Entry, Kind, STEPS_FILE, UNFINISHED};
 use arrodes_core::port::{PortError, PortResult};
+use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
 
 pub struct Folders;
@@ -16,6 +17,21 @@ fn name_of(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// What a folder is by the file it holds.
+fn folder_kind(folder: &Path) -> Option<Kind> {
+    if folder.join(STEPS_FILE).is_file() {
+        Some(Kind::Steps)
+    } else {
+        Project::file(folder).is_file().then_some(Kind::Project)
+    }
+}
+
+/// A recording that was to be edited and was cut off: its screen was still being written, and nothing says what it is.
+fn cut_off_in(folder: &Path) -> Option<PathBuf> {
+    let screen = folder.join(format!("{UNFINISHED}{SCREEN}"));
+    (screen.is_file() && !Project::file(folder).is_file()).then_some(screen)
+}
+
 fn read(path: PathBuf) -> Option<Entry> {
     let about = std::fs::metadata(&path).ok()?;
     // an empty file is one that could not be written
@@ -23,7 +39,7 @@ fn read(path: PathBuf) -> Option<Entry> {
         return None;
     }
     let kind =
-        if about.is_dir() { path.join(STEPS_FILE).is_file().then_some(Kind::Steps)? } else { kind_of_file(&path)? };
+        if about.is_dir() { folder_kind(&path)? } else { kind_of_file(&path)? };
     let name = path.file_stem()?.to_string_lossy().into_owned();
     Some(Entry { kind, name, changed: about.modified().ok()?, path })
 }
@@ -46,7 +62,9 @@ impl LibraryRepository for Folders {
     }
 
     fn cut_off(&self, folder: &Path) -> Vec<PathBuf> {
-        files_in(folder).filter(|path| is_unfinished(&name_of(path))).collect()
+        files_in(folder)
+            .filter_map(|path| if path.is_dir() { cut_off_in(&path) } else { is_unfinished(&name_of(&path)).then_some(path) })
+            .collect()
     }
 
     fn free_path(&self, folder: &Path, name: &str, extension: &str) -> PathBuf {
@@ -61,6 +79,10 @@ impl LibraryRepository for Folders {
 
     fn save_text(&self, path: &Path, text: &str) -> PortResult<()> {
         path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text)).map_err(failed)
+    }
+
+    fn read_text(&self, path: &Path) -> PortResult<String> {
+        std::fs::read_to_string(path).map_err(failed)
     }
 
     fn remove(&self, path: &Path) -> PortResult<()> {

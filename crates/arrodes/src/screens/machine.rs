@@ -9,17 +9,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arrodes_common::easel::Pen;
 use arrodes_common::{Folders, SettingsFile};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
+use arrodes_core::camera::{Camera, CameraInfo, CameraMode, Cameras, CameraState, Control, ControlRange, Face, Flicker};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::cue::Cue;
 use arrodes_core::export::ExportPlan;
 use arrodes_core::health::Health;
 use arrodes_core::library::Entry;
+use arrodes_core::project::Project;
 use arrodes_core::port::{
-    Browser, Browsers, Call, Clipboard, Extras, Files, Film, Films, Lettering, Letters, Microphone, Monitor,
-    OwnWindows, PortError, PortResult, Program, RecordPlan, Recorder, Replay, Report, Screen, Shell, Shot, Speaker,
+    Browser, Browsers, Call, Clipboard, Extras, Files, Film, Films, Microphone, Monitor,
+    OwnWindows, PortError, PortResult, Program, RecordPlan, Recorder, Replay, Report, Screen, Seen, Shell, Shot, Speaker,
     System, TabRecording, Take, TrayWords, Watcher,
 };
 use arrodes_core::repository::LibraryRepository;
@@ -118,10 +121,15 @@ impl Machine {
                 system_audio: ready,
                 global_hotkeys: ready,
                 input_overlay: ready,
+            pointer_places: ready,
+            own_windows: ready,
+            tab_capture: ready,
+            screen_drawing: ready,
             },
             screen: all.clone(),
             clipboard: all.clone(),
-            letters: all.clone(),
+            cameras: all.clone(),
+            writer: Arc::new(Pen::new("Geist", [])),
             recorder: all.clone(),
             microphone: all.clone(),
             browsers: all.clone(),
@@ -189,6 +197,10 @@ impl Screen for Parts {
     fn front_title(&self) -> Option<String> {
         self.0.front.lock().unwrap().clone()
     }
+
+    fn preview(&self, _: Seen, (width, height): (u32, u32)) -> Option<Bitmap> {
+        Some(Bitmap::filled(width, height, [70, 60, 50, 255]))
+    }
 }
 
 impl Clipboard for Parts {
@@ -196,6 +208,10 @@ impl Clipboard for Parts {
         self.can_copy()?;
         self.0.note(format!("copy picture {}x{}", picture.width(), picture.height()));
         Ok(())
+    }
+
+    fn picture(&self) -> PortResult<Option<Bitmap>> {
+        Ok(None)
     }
 
     fn put_files(&self, paths: &[PathBuf]) -> PortResult<()> {
@@ -208,13 +224,6 @@ impl Clipboard for Parts {
         self.can_copy()?;
         self.0.note(format!("copy text {text}"));
         Ok(())
-    }
-}
-
-impl Letters for Parts {
-    fn draw(&self, text: &str, _: i32) -> Option<Lettering> {
-        let (width, height) = (text.len() * 8, 16);
-        Some(Lettering { width, height, cover: vec![200; width * height] })
     }
 }
 
@@ -238,6 +247,18 @@ impl Take for Recording {
         Ok(())
     }
 
+    fn draw_over(&mut self, drawing: Option<Arc<Bitmap>>) {
+        self.0.note(if drawing.is_some() { "draw over" } else { "draw nothing" });
+    }
+
+    fn mark(&mut self) {
+        self.0.note("mark");
+    }
+
+    fn show_face(&mut self, face: Option<Face>) {
+        self.0.note(if face.is_some() { "show the face" } else { "no face" });
+    }
+
     fn health(&self) -> Health {
         *self.0.health.lock().unwrap()
     }
@@ -245,7 +266,7 @@ impl Take for Recording {
     fn finish(self: Box<Self>) -> PortResult<Report> {
         self.0.note("finish");
         self.0.write(&self.1)?;
-        Ok(Report { path: self.1, length: Duration::from_secs(144), problems: self.0.problems.lock().unwrap().clone() })
+        Ok(Report { path: self.1, length: Duration::from_secs(144), marks: Vec::new(), problems: self.0.problems.lock().unwrap().clone() })
     }
 }
 
@@ -255,7 +276,7 @@ impl Replay for Keeping {
     fn save(&mut self, length: Duration, to: &Path) -> PortResult<Report> {
         self.0.note(format!("save the last {} s", length.as_secs()));
         self.0.write(to)?;
-        Ok(Report { path: to.to_owned(), length, problems: Vec::new() })
+        Ok(Report { path: to.to_owned(), length, marks: Vec::new(), problems: Vec::new() })
     }
 }
 
@@ -279,6 +300,10 @@ impl Recorder for Parts {
         Ok(Box::new(Recording(self.0.clone(), plan.path)))
     }
 
+    fn start_to_edit(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
+        Recorder::start(self, plan)
+    }
+
     fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>> {
         self.0.note(format!(
             "keep {} s of {}x{} at {}",
@@ -288,6 +313,46 @@ impl Recorder for Parts {
             plan.area.left
         ));
         Ok(Box::new(Keeping(self.0.clone())))
+    }
+}
+
+/// A camera that shows one picture.
+struct Still;
+
+impl Camera for Still {
+    fn state(&self) -> CameraState {
+        CameraState::Running { mode: CameraMode { width: 64, height: 36, fps: 30 }, arriving: 30 }
+    }
+
+    fn newest(&self) -> Option<(u64, Arc<Bitmap>)> {
+        Some((1, Arc::new(Bitmap::filled(64, 36, [40, 80, 160, 255]))))
+    }
+
+    fn controls(&self) -> Vec<ControlRange> {
+        let range = |control, automatic| ControlRange { control, least: 0, most: 100, step: 1, usual: 50, now: 50, automatic };
+        vec![range(Control::Brightness, None), range(Control::Focus, Some(true))]
+    }
+
+    fn set(&self, _: Control, _: Option<i32>) -> PortResult<()> {
+        Ok(())
+    }
+
+    fn set_flicker(&self, _: Flicker) -> PortResult<()> {
+        Ok(())
+    }
+}
+
+impl Cameras for Parts {
+    fn all(&self) -> Vec<CameraInfo> {
+        vec![CameraInfo { id: "one".into(), name: "HD webcam".into() }]
+    }
+
+    fn modes(&self, _: &str) -> PortResult<Vec<CameraMode>> {
+        Ok(vec![CameraMode { width: 1280, height: 720, fps: 30 }, CameraMode { width: 1920, height: 1080, fps: 30 }])
+    }
+
+    fn open(&self, _: Option<&str>, _: Option<CameraMode>) -> Arc<dyn Camera> {
+        Arc::new(Still)
     }
 }
 
@@ -327,6 +392,10 @@ impl LibraryRepository for Parts {
 
     fn free_path(&self, folder: &Path, name: &str, extension: &str) -> PathBuf {
         Folders.free_path(folder, name, extension)
+    }
+
+    fn read_text(&self, path: &Path) -> PortResult<String> {
+        Folders.read_text(path)
     }
 
     fn save_text(&self, path: &Path, text: &str) -> PortResult<()> {
@@ -369,6 +438,27 @@ impl Films for Parts {
             seconds => seconds,
         };
         Ok(Film { length: Duration::from_secs(seconds), width: 1280, height: 720 })
+    }
+
+    fn edited_picture(&self, _: &Path, _: &Project, _: Duration, height: u32) -> PortResult<Bitmap> {
+        Ok(Bitmap::filled(height * 16 / 9, height, [90, 120, 60, 255]))
+    }
+
+    fn export_edited(
+        &self,
+        _: &Path,
+        project: &Project,
+        plan: &ExportPlan,
+        to: &Path,
+        told: &dyn Fn(f32) -> bool,
+    ) -> PortResult<()> {
+        let _ = told(0.5);
+        self.0.note(format!("export {} clips at {}p", project.edit.clips.len(), plan.quality.max_height));
+        self.0.write(to)
+    }
+
+    fn loudness(&self, _: &Path, count: usize) -> PortResult<Vec<f32>> {
+        Ok(vec![0.4; count])
     }
 
     fn pictures(&self, _: &Path, moments: &[Duration], _: u32) -> PortResult<Vec<Bitmap>> {

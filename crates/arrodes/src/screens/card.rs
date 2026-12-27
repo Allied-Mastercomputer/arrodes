@@ -8,8 +8,9 @@ use std::time::Duration;
 use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, Segmented, Tone};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::markup::Document;
-use arrodes_core::port::{Letters, Monitor, POLL};
+use arrodes_core::drawing::scene::Writer;
+use arrodes_core::drawing::work::Work;
+use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, Img, InteractiveElement, IntoElement,
@@ -36,8 +37,8 @@ const LENGTHS: [u64; 3] = [15, 30, 60];
 pub enum CardEvent {
     /// The card has its place, and its picture belongs here; in pixels of the desktop.
     Stands(Area),
-    Annotate(Document, PathBuf),
-    Merge(Document),
+    Annotate(Work),
+    Merge(Work),
     /// Show the video in the window for finished recordings.
     Watch(PathBuf),
     /// The folder for pictures is to be chosen again.
@@ -46,7 +47,7 @@ pub enum CardEvent {
 }
 
 /// A card in the corner.
-trait Cornered: Render {
+pub trait Cornered: Render {
     fn floating(&self) -> &Rc<Floating>;
 }
 
@@ -69,7 +70,7 @@ impl Cornered for ReplayCard {
 }
 
 /// The card moves when one below it changes or goes, and tells the others when it goes itself.
-fn follow_stack<T: Cornered>(cx: &mut Context<'_, T>) {
+pub fn follow_stack<T: Cornered>(cx: &mut Context<'_, T>) {
     let stack = Stack::of(cx);
     cx.observe(&stack, |_, _, cx| cx.notify()).detach();
     cx.on_release(|card, cx| card.floating().leave_corner(cx)).detach();
@@ -104,8 +105,8 @@ pub struct CardPictures {
 }
 
 impl CardPictures {
-    pub fn of(document: &Document, letters: &dyn Letters) -> Self {
-        let whole = document.render(letters);
+    pub fn of(work: &Work, writer: &dyn Writer) -> Self {
+        let whole = arrodes_common::easel::render(work, writer);
         let shown = whole.fitted(WIDTH, HEIGHT);
         let small = Arc::new(shown.fitted(DRAGGED.0, DRAGGED.1));
         Self { whole: to_image(&whole), shown: to_image(&shown), small }
@@ -115,7 +116,7 @@ impl CardPictures {
 /// The card after a picture.
 pub struct PictureCard {
     studio: Entity<Studio>,
-    document: Document,
+    work: Work,
     file: PathBuf,
     monitor: Monitor,
     floating: Rc<Floating>,
@@ -135,7 +136,7 @@ impl PictureCard {
     #[allow(clippy::too_many_arguments, reason = "each is a thing of its own, and there is one caller")]
     pub fn new(
         studio: Entity<Studio>,
-        document: Document,
+        work: Work,
         pictures: CardPictures,
         file: PathBuf,
         arriving: bool,
@@ -149,7 +150,7 @@ impl PictureCard {
         let floating = Floating::in_corner(&system, monitor, cx);
         follow_stack(cx);
         let mut card =
-            Self { studio, document, file, monitor, floating, picture, small, held: None, arriving, leave: None };
+            Self { studio, work, file, monitor, floating, picture, small, held: None, arriving, leave: None };
         card.stay(false, cx);
         if arriving {
             card.wait_for_place(cx);
@@ -244,14 +245,14 @@ impl Render for PictureCard {
         let picture = picture.on_mouse_down(MouseButton::Left, take);
         let pull = everywhere(change(cx, Self::pull_picture));
         let room = (look.part.popover_width, look.part.shell_header);
-        let card = FloatingCard::new(words.copied_and_saved(), words.drag_or_paste())
+        let card = FloatingCard::new(words.picture_saved(), words.drag_or_paste())
             .framed()
             .media(move |corner| picture.child(preview(shown, room).rounded_t(corner)).into_any_element())
             .action(small(words.annotate(), "annotate", Icon::Arrow).on_click(act(cx, |card: &mut Self, _, cx| {
-                cx.emit(CardEvent::Annotate(card.document.clone(), card.file.clone()));
+                cx.emit(CardEvent::Annotate(card.work.clone()));
             })))
             .action(small(words.join(), "merge", Icon::Merge).on_click(act(cx, |card: &mut Self, _, cx| {
-                cx.emit(CardEvent::Merge(card.document.clone()));
+                cx.emit(CardEvent::Merge(card.work.clone()));
             })))
             .action(small(words.folder(), "folder", Icon::Folder).on_click(act(cx, |card: &mut Self, _, cx| {
                 card.studio.update(cx, |studio, cx| studio.reveal(&card.file, cx));

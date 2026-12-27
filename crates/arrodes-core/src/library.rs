@@ -10,6 +10,8 @@ pub enum Kind {
     Video,
     /// A folder with the pictures and the text of steps.
     Steps,
+    /// A folder with the parts of a recording that is edited.
+    Project,
 }
 
 /// The text file that makes a folder a set of steps.

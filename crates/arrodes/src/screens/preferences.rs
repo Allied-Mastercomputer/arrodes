@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use allied_gpui::{Button, Icon, Look, OptionList, OptionRow, Select, Styling, Switch, Tone, WindowFrame, WindowNav};
-use arrodes_core::settings::{hotkey_from, hotkey_text, Appearance, Deed, Held, KeysPlace, Language, Naming, Settings};
+use am_tokens::window::THEMES;
+use arrodes_core::settings::{hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysPlace, Language, Naming, Settings};
 use gpui_kit::{
-    div, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions,
+    div, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions,
     Render, StatefulInteractiveElement, Styled, Window,
 };
 
@@ -14,14 +15,21 @@ use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Hotkeys,
-    Recording,
-    Files,
+pub enum Page {
     General,
+    Look,
+    Recording,
+    Camera,
+    Hotkeys,
+    Files,
 }
 
-const PAGES: [Page; 4] = [Page::Hotkeys, Page::Recording, Page::Files, Page::General];
+const PAGES: [Page; 6] = [Page::General, Page::Look, Page::Recording, Page::Camera, Page::Hotkeys, Page::Files];
+
+pub enum PreferencesEvent {
+    /// Set the camera up.
+    Camera,
+}
 
 pub struct PreferencesScreen {
     studio: Entity<Studio>,
@@ -33,8 +41,10 @@ pub struct PreferencesScreen {
     focus: FocusHandle,
 }
 
+impl EventEmitter<PreferencesEvent> for PreferencesScreen {}
+
 impl PreferencesScreen {
-    pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(studio: Entity<Studio>, page: Page, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         cx.subscribe(&studio, |_, _, event: &StudioEvent, cx| {
             if matches!(event, StudioEvent::SettingsChanged) {
                 cx.notify();
@@ -44,7 +54,7 @@ impl PreferencesScreen {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.on_release(|screen, cx| screen.studio.update(cx, |studio, _| studio.set_typing_hotkey(false))).detach();
-        Self { studio, page: Page::Hotkeys, typing: None, taken: None, focus }
+        Self { studio, page, typing: None, taken: None, focus }
     }
 
     fn set(&self, change: impl FnOnce(&mut Settings), cx: &mut Context<'_, Self>) {
@@ -117,6 +127,53 @@ impl PreferencesScreen {
         OptionRow::new(label, button).detail(now.to_string_lossy().into_owned())
     }
 
+    pub fn show(&mut self, page: Page, cx: &mut Context<'_, Self>) {
+        self.page = page;
+        self.await_keys(None, cx);
+    }
+
+    /// A row with a switch.
+    fn flag(
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        set: fn(&mut Settings, bool),
+        cx: &Context<'_, Self>,
+    ) -> OptionRow {
+        let flip = change(cx, move |screen: &mut Self, on: &bool, _, cx| {
+            let on = *on;
+            screen.set(|settings| set(settings, on), cx);
+        });
+        OptionRow::new(label, Switch::new(id, on, flip))
+    }
+
+    /// The colours of the whole app: every theme the design system has.
+    fn look_rows(&self, words: Words, cx: &Context<'_, Self>) -> Vec<OptionRow> {
+        let s = self.studio.read(cx).settings();
+        let look = Look::of(cx);
+        let chosen = THEMES.iter().position(|theme| theme.name == s.theme).unwrap_or_default();
+        let pick = change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
+            let name = THEMES[*chosen].name.to_owned();
+            screen.set(|settings| settings.theme = name, cx);
+        });
+        let themes = Select::new("theme", THEMES.iter().map(|theme| theme_name(theme.name)), chosen, pick);
+        vec![
+            Self::choice(
+                "appearance",
+                words.appearance(),
+                &[
+                    (Appearance::Dark, words.dark().to_owned()),
+                    (Appearance::Light, words.light().to_owned()),
+                    (Appearance::System, words.follow_system().to_owned()),
+                ],
+                s.appearance,
+                |s, v| s.appearance = v,
+                cx,
+            ),
+            OptionRow::new(words.colours_of_the_app(), div().w(look.part.column_label).child(themes)),
+        ]
+    }
+
     fn hotkeys(&self, words: Words, cx: &Context<'_, Self>) -> Vec<OptionRow> {
         let studio = self.studio.read(cx);
         let refused = studio.refused_hotkeys();
@@ -124,7 +181,8 @@ impl PreferencesScreen {
             .into_iter()
             .map(|deed| {
                 let typing = self.typing == Some(deed);
-                let keys = hotkey_text(studio.settings().hotkeys.get(deed));
+                let keys = studio.settings().hotkeys.get(deed);
+                let keys = if keys.is_empty() { words.not_set().to_owned() } else { hotkey_text(keys) };
                 let await_keys = act(cx, move |screen: &mut Self, window, cx| {
                     screen.taken = None;
                     screen.await_keys((!typing).then_some(deed), cx);
@@ -150,21 +208,61 @@ impl PreferencesScreen {
         let megabytes = [20, 50, 10].map(|n| (n, format!("{n} MB")));
         match self.page {
             Page::Hotkeys => self.hotkeys(words, cx),
+            Page::Look => self.look_rows(words, cx),
+            Page::Camera => {
+                let open = act(cx, |_: &mut Self, _, cx| cx.emit(PreferencesEvent::Camera));
+                let open = Button::new("camera", words.set_up_camera()).icon(Icon::Gear).tone(Tone::Secondary).on_click(open);
+                vec![
+                    Self::flag("webcam", words.webcam(), s.webcam, |s, v| s.webcam = v, cx),
+                    OptionRow::new(words.camera_details(), open).detail(words.camera_details_hint()),
+                    Self::flag("keys", words.keys(), s.keys, |s, v| s.keys = v, cx).detail(words.keys_off_for_passwords()),
+                    Self::choice(
+                        "keys-place",
+                        words.keys_place(),
+                        &[
+                            (KeysPlace::Center, words.bottom_center().to_owned()),
+                            (KeysPlace::Left, words.bottom_left().to_owned()),
+                            (KeysPlace::Right, words.bottom_right().to_owned()),
+                        ],
+                        s.keys_place,
+                        |s, v| s.keys_place = v,
+                        cx,
+                    ),
+                    Self::flag("clicks", words.clicks(), s.clicks, |s, v| s.clicks = v, cx).detail(words.clicks_hint()),
+                    Self::flag("pointer", words.pointer(), s.pointer, |s, v| s.pointer = v, cx)
+                        .detail(words.pointer_on_pictures()),
+                ]
+            }
             Page::Recording => vec![
-                Self::choice("limit", words.limit_of_fit(), &megabytes, s.limit_mb, |s, v| s.limit_mb = v, cx)
-                    .detail(words.limit_hint()),
                 Self::choice(
-                    "keys-place",
-                    words.keys_place(),
-                    &[
-                        (KeysPlace::Center, words.bottom_center().to_owned()),
-                        (KeysPlace::Left, words.bottom_left().to_owned()),
-                        (KeysPlace::Right, words.bottom_right().to_owned()),
-                    ],
-                    s.keys_place,
-                    |s, v| s.keys_place = v,
+                    "manner",
+                    words.start_with(),
+                    &[(false, words.quick_video().to_owned()), (true, words.edit_first().to_owned())],
+                    s.edit_first,
+                    |s, v| s.edit_first = v,
+                    cx,
+                )
+                .detail(words.edit_first_hint()),
+                Self::choice(
+                    "fps",
+                    words.pictures_a_second(),
+                    &[(15, "15".to_owned()), (30, "30".to_owned()), (60, "60".to_owned())],
+                    s.fps,
+                    |s, v| s.fps = v,
+                    cx,
+                )
+                .detail(words.smoother_and_larger()),
+                Self::choice(
+                    "delay",
+                    words.count_down(),
+                    &[(0, words.none().to_owned()), (3, words.seconds(3)), (5, words.seconds(5))],
+                    s.delay,
+                    |s, v| s.delay = v,
                     cx,
                 ),
+                Self::flag("fades", words.marks_fade(), s.ink_fades, |s, v| s.ink_fades = v, cx),
+                Self::choice("limit", words.limit_of_fit(), &megabytes, s.limit_mb, |s, v| s.limit_mb = v, cx)
+                    .detail(words.limit_hint()),
             ],
             Page::Files => vec![
                 Self::folder(
@@ -204,23 +302,23 @@ impl PreferencesScreen {
             ],
             Page::General => vec![
                 Self::choice(
+                    "after-picture",
+                    words.after_a_picture(),
+                    &[
+                        (AfterPicture::Tools, words.after_tools().to_owned()),
+                        (AfterPicture::Copy, words.after_copy().to_owned()),
+                        (AfterPicture::Save, words.after_save().to_owned()),
+                    ],
+                    s.after_picture,
+                    |s, v| s.after_picture = v,
+                    cx,
+                ),
+                Self::choice(
                     "language",
                     words.language(),
                     &[(Language::English, "English".to_owned()), (Language::Vietnamese, "Tiếng Việt".to_owned())],
                     s.language,
                     |s, v| s.language = v,
-                    cx,
-                ),
-                Self::choice(
-                    "appearance",
-                    words.appearance(),
-                    &[
-                        (Appearance::Dark, words.dark().to_owned()),
-                        (Appearance::Light, words.light().to_owned()),
-                        (Appearance::System, words.follow_system().to_owned()),
-                    ],
-                    s.appearance,
-                    |s, v| s.appearance = v,
                     cx,
                 ),
                 OptionRow::new(
@@ -260,12 +358,33 @@ impl PreferencesScreen {
     }
 }
 
+/// The name of a theme as its makers write it.
+fn theme_name(name: &str) -> String {
+    match name {
+        "github" => return "GitHub".to_owned(),
+        "rose-pine" => return "Rosé Pine".to_owned(),
+        _ => {}
+    }
+    let word = |word: &str| {
+        let mut letters = word.chars();
+        letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default()
+    };
+    name.split('-').map(word).collect::<Vec<_>>().join(" ")
+}
+
 impl Render for PreferencesScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let words = self.studio.read(cx).words();
-        let names = [words.hotkeys(), words.recording_and_export(), words.files(), words.general()];
+        let names = [
+            words.general(),
+            words.look(),
+            words.recording_and_export(),
+            words.camera_and_keys(),
+            words.hotkeys(),
+            words.files(),
+        ];
         let page = PAGES.iter().position(|page| *page == self.page).unwrap_or_default();
         let foot = if self.page == Page::Hotkeys { words.click_hotkey() } else { words.applies_at_once() };
         WindowFrame::new().child(title_bar(words.settings(), |window, _| window.remove_window(), cx)).child(

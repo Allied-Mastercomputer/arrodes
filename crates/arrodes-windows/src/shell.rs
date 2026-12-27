@@ -19,6 +19,10 @@ struct Entries {
     open: MenuItem,
     picture: MenuItem,
     video: MenuItem,
+    moments: MenuItem,
+    pause: MenuItem,
+    library: MenuItem,
+    settings: MenuItem,
     quit: MenuItem,
 }
 
@@ -46,6 +50,10 @@ impl WindowsShell {
             (&entries.open, Call::Open),
             (&entries.picture, Call::Deed(Deed::Picture)),
             (&entries.video, Call::Deed(Deed::Video)),
+            (&entries.moments, Call::Deed(Deed::Replay)),
+            (&entries.pause, Call::Deed(Deed::Pause)),
+            (&entries.library, Call::Library),
+            (&entries.settings, Call::Settings),
             (&entries.quit, Call::Quit),
         ]
         .into_iter()
@@ -60,6 +68,9 @@ impl Shell for WindowsShell {
         }
         let mut refused = Vec::new();
         for deed in Deed::ALL {
+            if keys.get(deed).is_empty() {
+                continue;
+            }
             match keys.get(deed).parse::<HotKey>() {
                 Ok(hotkey) if self.manager.register(hotkey).is_ok() => self.hotkeys.push((hotkey, deed)),
                 _ => refused.push(deed),
@@ -74,12 +85,27 @@ impl Shell for WindowsShell {
             open: entry(words.open),
             picture: entry(words.picture),
             video: entry(words.video),
+            moments: entry(words.moments),
+            pause: MenuItem::new(words.pause, self.recording, None),
+            library: entry(words.library),
+            settings: entry(words.settings),
             quit: entry(words.quit),
         };
         let menu = Menu::new();
-        let line = PredefinedMenuItem::separator();
-        menu.append_items(&[&entries.open, &entries.picture, &entries.video, &line, &entries.quit])
-            .map_err(|e| PortError::failed("tray", e))?;
+        let lines = [PredefinedMenuItem::separator(), PredefinedMenuItem::separator()];
+        menu.append_items(&[
+            &entries.open,
+            &entries.video,
+            &entries.pause,
+            &entries.picture,
+            &entries.moments,
+            &lines[0],
+            &entries.library,
+            &entries.settings,
+            &lines[1],
+            &entries.quit,
+        ])
+        .map_err(|e| PortError::failed("tray", e))?;
         // the old icon goes first, else both stand in the tray for a moment
         self.tray = None;
         let tray = TrayIconBuilder::new()
@@ -124,7 +150,8 @@ impl Shell for WindowsShell {
             return;
         }
         self.recording = recording;
-        if let (Some((tray, _)), Ok(icon)) = (&self.tray, icon(recording)) {
+        if let (Some((tray, entries)), Ok(icon)) = (&self.tray, icon(recording)) {
+            entries.pause.set_enabled(recording);
             let _ = tray.set_icon(Some(icon));
         }
     }

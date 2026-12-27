@@ -43,7 +43,7 @@ pub fn pair(one: u32, other: u32) -> u64 {
     u64::from(one) << 32 | u64::from(other)
 }
 
-fn attributes() -> Result<IMFAttributes> {
+pub fn attributes() -> Result<IMFAttributes> {
     let mut made = None;
     // SAFETY: the pointer lives for the call.
     unsafe { MFCreateAttributes(&raw mut made, 4) }?;

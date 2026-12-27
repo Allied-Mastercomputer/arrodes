@@ -12,7 +12,7 @@ use arrodes_core::port::{Clipboard, PortError, PortResult};
 pub struct SystemClipboard;
 
 /// Another program may hold the clipboard for a moment, so it is tried for about a second.
-fn with(put: impl Fn(&mut Board) -> Result<(), arboard::Error>) -> PortResult<()> {
+fn with<T>(put: impl Fn(&mut Board) -> Result<T, arboard::Error>) -> PortResult<T> {
     let mut tries = 10;
     loop {
         match Board::new().and_then(|mut board| put(&mut board)) {
@@ -38,5 +38,17 @@ impl Clipboard for SystemClipboard {
 
     fn put_text(&self, text: &str) -> PortResult<()> {
         with(|board| board.set_text(text))
+    }
+
+    fn picture(&self) -> PortResult<Option<Bitmap>> {
+        with(|board| match board.get_image() {
+            Ok(image) => {
+                let (width, height) = (u32::try_from(image.width), u32::try_from(image.height));
+                let size = width.ok().zip(height.ok());
+                Ok(size.and_then(|(width, height)| Bitmap::from_rgba(width, height, image.bytes.into_owned())))
+            }
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(error) => Err(error),
+        })
     }
 }

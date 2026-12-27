@@ -1,0 +1,414 @@
+//! The drawing itself: the picture, the marks over it, their handles, and the two ways it stands on the screen.
+
+use allied_gpui::{
+    EmptyState, Guide, Icon, Look, MarkHandles, NoteTone, Ruler, ScreenNote, SelectionFrame, SheetClear, SheetGrid,
+    WindowFrame, WindowStage,
+};
+use arrodes_core::drawing::align;
+use arrodes_core::drawing::hand::{Handle, Tool};
+use arrodes_core::drawing::mark::Kind;
+use arrodes_core::drawing::work::Ground;
+use arrodes_core::reshape::Side;
+use gpui_kit::component::input::Textarea;
+use gpui_kit::{
+    canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, CursorStyle, ExternalPaths,
+    InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Render, ScrollWheelEvent, Styled, Window,
+};
+use kurbo::{Rect, Vec2};
+
+use super::bars::RATIOS;
+use super::{Drag, DrawScreen, Place};
+use crate::screens::ink;
+use crate::screens::support::{act, everywhere, title_bar};
+use crate::words::Words;
+
+/// A part of a picture is never cut smaller than this.
+const LEAST: f64 = 8.0;
+
+/// The handles of a block in the order in which the design system counts them.
+pub const SIDES: [Side; 8] = [
+    Side { across: -1, down: -1 },
+    Side { across: 1, down: -1 },
+    Side { across: -1, down: 1 },
+    Side { across: 1, down: 1 },
+    Side { across: 0, down: -1 },
+    Side { across: -1, down: 0 },
+    Side { across: 1, down: 0 },
+    Side { across: 0, down: 1 },
+];
+
+/// The largest frame of a fixed shape in the same place.
+pub fn in_ratio(frame: Rect, ratio: f64, whole: Rect) -> Rect {
+    let width = frame.width().min(whole.x1 - frame.x0).min((whole.y1 - frame.y0) * ratio).max(LEAST);
+    Rect::new(frame.x0, frame.y0, frame.x0 + width, frame.y0 + width / ratio)
+}
+
+/// The frame after one of its handles, or all of it, was pulled so far.
+pub fn pull_frame(before: Rect, side: Option<usize>, way: Vec2, ratio: usize, whole: Rect) -> Rect {
+    let Some(side) = side.and_then(|side| SIDES.get(side)) else {
+        let x = way.x.clamp(whole.x0 - before.x0, whole.x1 - before.x1);
+        let y = way.y.clamp(whole.y0 - before.y0, whole.y1 - before.y1);
+        return before + Vec2::new(x, y);
+    };
+    let mut frame = before;
+    match side.across {
+        -1 => frame.x0 = (before.x0 + way.x).clamp(whole.x0, before.x1 - LEAST),
+        1 => frame.x1 = (before.x1 + way.x).clamp(before.x0 + LEAST, whole.x1),
+        _ => {}
+    }
+    match side.down {
+        -1 => frame.y0 = (before.y0 + way.y).clamp(whole.y0, before.y1 - LEAST),
+        1 => frame.y1 = (before.y1 + way.y).clamp(before.y0 + LEAST, whole.y1),
+        _ => {}
+    }
+    let Some(ratio) = RATIOS.get(ratio).copied().flatten() else { return frame };
+    // the side that was not pulled follows, away from the corner that stays
+    let wide = if side.across == 0 { frame.height() * ratio } else { frame.width() };
+    let across = if side.across < 0 { before.x1 - whole.x0 } else { whole.x1 - before.x0 };
+    let down = if side.down < 0 { before.y1 - whole.y0 } else { whole.y1 - before.y0 };
+    let wide = wide.min(across).min(down * ratio).max(LEAST);
+    let x0 = if side.across < 0 { before.x1 - wide } else { before.x0 };
+    let y0 = if side.down < 0 { before.y1 - wide / ratio } else { before.y0 };
+    Rect::new(x0, y0, x0 + wide, y0 + wide / ratio)
+}
+
+#[allow(clippy::cast_possible_truncation, reason = "a place in a picture needs no more than f32 holds")]
+fn narrow(number: f64) -> f32 {
+    number as f32
+}
+
+impl DrawScreen {
+    /// Everything that is drawn, at its place. The mouse is heard here.
+    fn drawing(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let view = self.view;
+        let frame = if self.crop.is_some() { self.work.whole() } else { self.work.frame() };
+        let whole = ink::bounds(view, self.work.whole());
+        let seen = ink::bounds(view, frame);
+        let clear = self.work.ground() == Some(Ground::None);
+        // the ground lies in a room that is as large as what is kept, so that nothing is seen beside it
+        let ground = div()
+            .absolute()
+            .overflow_hidden()
+            .left(seen.origin.x)
+            .top(seen.origin.y)
+            .w(seen.size.width)
+            .h(seen.size.height)
+            .when(clear, |s| s.child(SheetClear))
+            .child(
+                img(self.ground_image.clone())
+                    .absolute()
+                    .left(whole.origin.x - seen.origin.x)
+                    .top(whole.origin.y - seen.origin.y)
+                    .w(whole.size.width)
+                    .h(whole.size.height),
+            )
+            .children(self.work.hand.grid.map(|step| SheetGrid::new(view.length(narrow(step)))));
+        let inks = self.inks.draw(view, frame);
+        let press = cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
+        let middle = cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
+        let other = cx.listener(|screen: &mut Self, event: &MouseDownEvent, _, cx| screen.press_other(event, cx));
+        let wheel = cx.listener(|screen: &mut Self, event: &ScrollWheelEvent, window, cx| screen.wheel(event, window, cx));
+        div()
+            .id("drawing")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .cursor(self.pointer())
+            .on_mouse_down(MouseButton::Left, press)
+            .on_mouse_down(MouseButton::Middle, middle)
+            .on_mouse_down(MouseButton::Right, other)
+            .on_scroll_wheel(wheel)
+            .child(ground)
+            .child(inks)
+            .children(self.handles(cx))
+            .children(self.field(cx))
+            .into_any_element()
+    }
+
+    fn pointer(&self) -> CursorStyle {
+        match (self.drag, self.work.hand.tool()) {
+            (Some(Drag::View { .. }), _) => CursorStyle::ClosedHand,
+            _ if self.space => CursorStyle::OpenHand,
+            (_, Tool::View) => CursorStyle::OpenHand,
+            (_, Tool::Choose | Tool::Crop) => CursorStyle::Arrow,
+            (_, Tool::Text) => CursorStyle::IBeam,
+            _ => CursorStyle::Crosshair,
+        }
+    }
+
+    /// What can be taken hold of: the chosen mark, or the frame that is being cut.
+    fn handles(&self, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let view = self.view;
+        if let Some(frame) = self.crop {
+            let desk = cx.weak_entity();
+            let handles = MarkHandles::sides("frame", ink::bounds(view, frame), move |grab, _, cx| {
+                let (side, from) = (grab.handle, grab.press.position);
+                let _ = desk.update(cx, |screen, _| {
+                    screen.drag = Some(Drag::Frame { side: Some(side), from: screen.at(from), before: frame });
+                });
+            });
+            let shade = SelectionFrame::new(ink::bounds(view, frame)).shade();
+            return vec![shade.into_any_element(), handles.into_any_element()];
+        }
+        let hand = &self.work.hand;
+        let band = hand.band().map(|band| SelectionFrame::new(ink::bounds(view, band)).into_any_element());
+        let guides = hand.guides().iter().map(|guide| match guide {
+            align::Guide::Upright(x) => Guide::Upright(ink::place(view, kurbo::Point::new(*x, 0.0)).x),
+            align::Guide::Level(y) => Guide::Level(ink::place(view, kurbo::Point::new(0.0, *y)).y),
+        });
+        let guides: Vec<Guide> = guides.collect();
+        let mut all: Vec<AnyElement> = band.into_iter().collect();
+        let chosen = hand.sheet.chosen();
+        if chosen.len() > 1 {
+            let rooms: Vec<Rect> = chosen.iter().filter_map(|id| hand.sheet.get(*id)).map(|mark| mark.bounds()).collect();
+            all.extend(rooms.iter().map(|room| SelectionFrame::new(ink::bounds(view, *room)).into_any_element()));
+        }
+        if let Some((_, mark)) = hand.sheet.only_chosen().filter(|(_, mark)| self.words.is_none() && !mark.fast) {
+            let desk = cx.weak_entity();
+            let grabbed = move |names: Vec<Handle>| {
+                move |grab: &allied_gpui::Grab, _: &mut Window, cx: &mut App| {
+                    if let Some(handle) = names.get(grab.handle) {
+                        let _ = desk.update(cx, |screen, cx| screen.grab(*handle, &grab.press, cx));
+                    }
+                }
+            };
+            let handles = match (&mark.kind, mark.block()) {
+                (Kind::Line { from, to }, _) => {
+                    let names = vec![Handle::From, Handle::To];
+                    Some(MarkHandles::ends("mark", ink::place(view, *from), ink::place(view, *to), grabbed(names)))
+                }
+                (Kind::Arrow { from, to, bend, .. }, _) => {
+                    let names = vec![Handle::From, Handle::To, Handle::Bend];
+                    let at = bend.unwrap_or_else(|| from.midpoint(*to));
+                    let ends = MarkHandles::ends("mark", ink::place(view, *from), ink::place(view, *to), grabbed(names));
+                    Some(ends.bending(ink::place(view, at)))
+                }
+                (kind, Some(block)) => {
+                    let room = Rect::from_center_size(block.middle, block.size);
+                    let room = ink::bounds(view, room);
+                    let words = matches!(kind, Kind::Text { .. } | Kind::Sign { .. });
+                    let count = if words { 4 } else { SIDES.len() };
+                    let names = SIDES[..count].iter().map(|side| Handle::Side(*side)).chain([Handle::Turn]).collect();
+                    let handles = if words {
+                        MarkHandles::corners("mark", room, grabbed(names))
+                    } else {
+                        MarkHandles::sides("mark", room, grabbed(names))
+                    };
+                    let handles = if mark.can_turn() { handles.turning() } else { handles };
+                    Some(handles.turned(narrow(block.angle.to_degrees())))
+                }
+                (_, None) => {
+                    all.push(SelectionFrame::new(ink::bounds(view, mark.bounds())).into_any_element());
+                    None
+                }
+            };
+            all.extend(handles.map(|handles| handles.guides(guides).into_any_element()));
+        }
+        all
+    }
+
+    /// The field for words, clear, right over the words as they are drawn. The letters below it are the real ones.
+    fn field(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let words = self.words.as_ref()?;
+        let typing = self.work.hand.typing()?;
+        let mark = self.work.hand.sheet.get(typing.id)?;
+        let room = ink::bounds(self.view, mark.bounds());
+        let look = Look::of(cx);
+        let height = self.view.length(narrow(mark.style.boldness.words()));
+        Some(
+            div()
+                .absolute()
+                .occlude()
+                .left(room.origin.x)
+                .top(room.origin.y)
+                .min_w(room.size.width + look.density.control_height)
+                .h(room.size.height.max(look.density.control_sm))
+                .text_size(height)
+                .text_color(gpui_kit::transparent_black())
+                .child(Textarea::new(&words.state).appearance(false).size_full())
+                .into_any_element(),
+        )
+    }
+
+    /// Hears the size of the room the drawing has; the view follows it in the next frame.
+    fn measured(cx: &Context<'_, Self>) -> impl IntoElement {
+        let screen = cx.weak_entity();
+        let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let scale = window.scale_factor();
+            let _ = screen.update(cx, |screen: &mut Self, cx| {
+                let before = (screen.room, screen.view);
+                screen.look_from(bounds, scale);
+                if (screen.room, screen.view) != before {
+                    cx.notify();
+                }
+            });
+        };
+        canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full()
+    }
+
+    fn rulers(&self) -> Option<(Ruler, Ruler)> {
+        let start = ink::place(self.view, kurbo::Point::ZERO);
+        let reach = self.work.hand.sheet.only_chosen().map(|(_, mark)| mark.bounds());
+        self.rulers.then(|| {
+            let level = Ruler::level(self.room.size.width, start.x, self.view.zoom);
+            let upright = Ruler::upright(self.room.size.height, start.y, self.view.zoom);
+            match reach {
+                Some(room) => (
+                    level.reach(narrow(room.x0), narrow(room.x1)),
+                    upright.reach(narrow(room.y0), narrow(room.y1)),
+                ),
+                None => (level, upright),
+            }
+        })
+    }
+
+    /// In a window: tools at the left, what is in hand above, the panel at the right.
+    fn windowed(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let look = Look::of(cx).clone();
+        let d = &look.density;
+        let upper = self.upper_bars(words, cx).into_any_element();
+        let tools = self.instruments(words, cx);
+        let rulers = self.rulers();
+        let (level, upright) = rulers.map_or((None, None), |(level, upright)| (Some(level), Some(upright)));
+        let empty = self.work.is_sheet() && self.work.hand.sheet.items().is_empty();
+        let empty = empty.then(|| {
+            let state = EmptyState { title: words.put_pictures_here().into(), hint: words.put_pictures_hint().into() };
+            div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(state)
+        });
+        let warned = self.warned.then(|| ScreenNote::new(words.drop_changes()).mark(Icon::Alert, NoteTone::Warning));
+        let warned = warned.map(|note| {
+            div().absolute().bottom_0().left_0().w_full().flex().justify_center().pb(d.section_gap).child(note)
+        });
+        let room = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(Self::measured(cx))
+            .child(self.drawing(cx))
+            .children(empty)
+            .children(warned);
+        let middle = div().flex().flex_1().min_h_0().children(upright).child(room);
+        let seen = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .children(level.map(|level| div().flex().pl(d.control_sm).child(level)))
+            .child(middle);
+        let stage = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .gap(d.row_gap)
+            .child(upper)
+            .child(div().flex().flex_1().min_h_0().items_start().gap(d.row_gap).child(tools).child(seen));
+        let title = if self.panel { words.join_pictures() } else { words.picture() };
+        let title = title_bar(title, act(cx, |screen: &mut Self, _, cx| screen.close(cx)), cx)
+            .minimize(|window, _| window.minimize_window())
+            .maximize(|window, _| window.zoom_window());
+        let panel = self.panel.then(|| self.side_panel(words, window, cx));
+        WindowFrame::new()
+            .child(title)
+            .child(div().flex().flex_1().min_h_0().child(WindowStage::new(stage)).children(panel))
+            .child(self.foot(words, cx))
+            .into_any_element()
+    }
+
+    /// Over the desktop: everything stands around the part that was taken, wherever there is room for it.
+    fn there_and_then(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let look = Look::of(cx).clone();
+        let d = &look.density;
+        let room = window.viewport_size();
+        self.look_from(Bounds { origin: gpui_kit::Point::default(), size: room }, window.scale_factor());
+        let frame = ink::bounds(self.view, self.work.frame());
+        let kept = self.work.kept();
+        let shade = self.crop.is_none().then(|| SelectionFrame::new(frame).shade());
+        // the tools stand at the right, and inside of the picture when it reaches the edge of the screen
+        let (wide, tall) = (d.control_height * 2.0, d.control_height * 4.0);
+        let fits_right = frame.right() + wide < room.width;
+        let kit = div().absolute().top(frame.top().max(d.inset)).map(|s| {
+            if fits_right { s.left(frame.right() + d.inset_wide) } else { s.right(room.width - frame.right() + d.inset_wide) }
+        });
+        let kit = kit.child(self.kit(words, cx));
+        let fits_below = frame.bottom() + tall < room.height;
+        let hand = self.hand_bar(words, cx);
+        let note = self.warned.then(|| ScreenNote::new(words.drop_changes()).mark(Icon::Alert, NoteTone::Warning));
+        let ends = div().absolute().flex().flex_col().items_end().gap(d.row_gap).map(|s| {
+            let s = s.right((room.width - frame.right()).max(d.inset_wide));
+            if fits_below {
+                s.top(frame.bottom() + d.inset_wide)
+            } else {
+                s.bottom((room.height - frame.bottom()).max(d.inset_wide) + d.inset_wide)
+            }
+        });
+        let ends = ends.child(self.ends(words, cx)).child(hand).children(note);
+        let size = div()
+            .absolute()
+            .left(frame.left())
+            .map(|s| {
+                let above = d.control_height + d.row_gap;
+                s.top(if frame.top() > above { frame.top() - above } else { frame.top() + d.row_gap })
+            })
+            .child(ScreenNote::new(words.size(kept.width, kept.height)));
+        div()
+            .relative()
+            .size_full()
+            .child(self.drawing(cx))
+            .children(shade)
+            .child(size)
+            .child(kit)
+            .child(ends)
+            .into_any_element()
+    }
+}
+
+impl Render for DrawScreen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let words = self.studio.read(cx).words();
+        let content = match self.place {
+            Place::Window => self.windowed(words, window, cx),
+            Place::There(_) => self.there_and_then(words, window, cx),
+        };
+        let screen = cx.weak_entity();
+        let (moves, ends) = (screen.clone(), screen);
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|screen: &mut Self, event: &KeyDownEvent, window, cx| {
+                screen.key_down(event, window, cx);
+            }))
+            .on_key_up(cx.listener(|screen: &mut Self, event: &KeyUpEvent, _, cx| screen.key_up(event, cx)))
+            .on_drop(cx.listener(|screen: &mut Self, paths: &ExternalPaths, _, cx| screen.drop_files(paths, cx)))
+            .child(everywhere(move |event: &MouseMoveEvent, _, cx| {
+                let _ = moves.update(cx, |screen, cx| screen.move_to(event, cx));
+            }))
+            .child(everywhere(move |event: &MouseUpEvent, _, cx| {
+                let _ = ends.update(cx, |screen, cx| screen.release(event, cx));
+            }))
+            .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WHOLE: Rect = Rect::new(0.0, 0.0, 1000.0, 500.0);
+
+    #[test]
+    fn a_frame_stays_in_the_picture_and_keeps_its_shape() {
+        let frame = Rect::new(100.0, 100.0, 300.0, 200.0);
+        let moved = pull_frame(frame, None, Vec2::new(-400.0, 20.0), 0, WHOLE);
+        assert_eq!(moved, Rect::new(0.0, 120.0, 200.0, 220.0));
+        let lower_right = pull_frame(frame, Some(3), Vec2::new(5000.0, 0.0), 3, WHOLE);
+        assert_eq!((lower_right.width(), lower_right.height()), (400.0, 400.0), "the lower edge is the limit");
+        let left = pull_frame(frame, Some(5), Vec2::new(900.0, 0.0), 0, WHOLE);
+        assert_eq!((left.x1, left.width()), (300.0, LEAST));
+    }
+}
