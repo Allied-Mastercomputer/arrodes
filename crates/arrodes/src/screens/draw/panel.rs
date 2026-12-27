@@ -1,12 +1,13 @@
 //! The panel at the right of the drawing: the sheet with its pictures, and the marks as layers.
 
 use allied_gpui::{
-    Button, ChipGroup, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow, PanelSide,
-    Segmented, Styling, Switch, Tone, WindowPanel,
+    Button, ButtonSize, ChipGroup, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow,
+    PanelSide, Segmented, Styling, Switch, Tone, WindowPanel,
 };
 use arrodes_core::drawing::align::Edge;
+use arrodes_core::drawing::hand::Tool;
 use arrodes_core::drawing::join::{Order, Way};
-use arrodes_core::drawing::mark::{Kind, Mark, Sign};
+use arrodes_core::drawing::mark::{Kind, Mark, ShapeLook};
 use arrodes_core::drawing::sheet::Id;
 use arrodes_core::drawing::work::Ground;
 use arrodes_core::reshape::Block;
@@ -19,6 +20,7 @@ use kurbo::Size;
 
 use super::{DrawEvent, DrawScreen};
 use crate::screens::support::{act, change, hint};
+use crate::screens::tools::Drawn;
 use crate::words::Words;
 
 /// The fields for the width and the height of the chosen mark.
@@ -68,18 +70,23 @@ impl Sizes {
 /// The icon and the name of a mark in the list of layers.
 fn named(mark: &Mark, number: usize, words: Words) -> (Icon, SharedString) {
     match &mark.kind {
-        Kind::Shape { .. } => (Icon::Square, words.shape().into()),
+        Kind::Shape { look, .. } => {
+            let name = match look {
+                ShapeLook::Box => words.boxed(),
+                ShapeLook::Rounded => words.rounded(),
+                ShapeLook::Filled => words.filled(),
+                ShapeLook::Ellipse => words.ellipse(),
+            };
+            (Icon::Square, name.into())
+        }
         Kind::Line { .. } => (Icon::Line, words.line().into()),
         Kind::Arrow { .. } => (Icon::MoveUpRight, words.arrow().into()),
         Kind::Pen { .. } => (Icon::Pen, words.pen().into()),
         Kind::Text { text, .. } => (Icon::Text, text.lines().next().unwrap_or_default().to_owned().into()),
-        Kind::Sign { sign, .. } => {
-            let icon = if matches!(sign, Sign::Bubble(_)) { Icon::MessageSquare } else { Icon::Hash };
-            (icon, sign.text().into())
-        }
+        Kind::Sign { sign, .. } => (Icon::ListOrdered, words.sign_named(&sign.text()).into()),
         Kind::Hide { .. } => (Icon::Blur, words.hidden_place().into()),
         Kind::Stress { .. } => (Icon::SunDim, words.pointed_out().into()),
-        Kind::Picture { .. } => (Icon::Image, words.picture_number(number).into()),
+        Kind::Picture { .. } => (Icon::Images, words.picture_number(number).into()),
     }
 }
 
@@ -215,7 +222,7 @@ impl DrawScreen {
         }
         let picture =
             self.work.hand.sheet.only_chosen().is_some_and(|(_, mark)| matches!(mark.kind, Kind::Picture { .. }));
-        let mut page = div().id("sheet").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().gap(d.region_gap);
+        let mut page = div().id("sheet").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().gap(d.section_gap);
         if one.is_some() {
             let fields = div()
                 .flex()
@@ -236,25 +243,33 @@ impl DrawScreen {
         let more = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::TakeOne));
         let add = act(cx, |screen: &mut Self, _, cx| screen.choose_files(cx));
         // the two stand below what is scrolled, so they are always seen
-        div().flex().flex_col().flex_1().min_h_0().gap(d.row_gap).child(page).child(
+        div().flex().flex_col().flex_1().min_h_0().gap(d.section_gap).child(page).child(
             // as high as their words, however high the panel is
             div()
                 .flex()
                 .flex_none()
                 .flex_col()
-                .gap(d.row_gap)
+                .gap(d.section_gap)
                 .child(
                     div().flex().child(
                         Button::new("take-one", words.take_one_more())
                             .icon(Icon::Camera)
                             .tone(Tone::Secondary)
+                            .size(ButtonSize::Large)
                             .wide()
                             .on_click(more),
                     ),
                 )
-                .child(div().flex().child(
-                    Button::new("add", words.add_picture()).icon(Icon::Plus).tone(Tone::Secondary).wide().on_click(add),
-                )),
+                .child(
+                    div().flex().child(
+                        Button::new("add", words.add_picture())
+                            .icon(Icon::Plus)
+                            .tone(Tone::Secondary)
+                            .size(ButtonSize::Large)
+                            .wide()
+                            .on_click(add),
+                    ),
+                ),
         )
     }
 
@@ -288,6 +303,7 @@ impl DrawScreen {
                 cx,
             );
         });
+        let crop = act(cx, |screen: &mut Self, _, cx| Drawn::take(screen, Tool::Crop, cx));
         let own = act(cx, |screen: &mut Self, _, cx| {
             screen.change_picture(
                 |kind| {
@@ -305,6 +321,7 @@ impl DrawScreen {
             .child(button("turn-right", Icon::RotateCw, words.turn_right()).on_click(turn(90.0)))
             .child(button("flip", Icon::FlipHorizontal, words.flip_sideways()).on_click(flip))
             .child(button("tip", Icon::FlipVertical, words.flip_over()).on_click(tip))
+            .child(button("crop-it", Icon::Crop, words.crop()).on_click(crop))
             .child(button("own-size", Icon::Resize, words.its_own_size()).on_click(own))
     }
 
@@ -345,7 +362,7 @@ impl DrawScreen {
     fn sheet_options(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let order = self.work.order();
-        let mut page = div().flex().flex_col().gap(look.density.region_gap);
+        let mut page = div().flex().flex_col().gap(look.density.section_gap);
         if order.way.grows() {
             let same = if order.way == Way::Column { words.same_width() } else { words.same_height() };
             let sizes = change(cx, |screen: &mut Self, to: &usize, _, cx| {

@@ -359,6 +359,7 @@ pub fn system(asked: &Arc<Asked>) -> System {
     System {
         capabilities: Capabilities {
             window_capture: ready,
+            app_menus: ready,
             system_audio: ready,
             global_hotkeys: ready,
             input_overlay: ready,

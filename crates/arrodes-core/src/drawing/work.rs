@@ -256,6 +256,16 @@ impl Work {
         self.arrange();
     }
 
+    /// The picture that would change places with this one if it were let go now.
+    #[must_use]
+    pub fn lands_on(&self, id: Id) -> Option<Rect> {
+        let Base::Sheet { order, .. } = &self.base else { return None };
+        let mark = self.hand.sheet.get(id).filter(|mark| matches!(mark.kind, Kind::Picture { .. }))?;
+        let items = self.hand.sheet.items();
+        let other = (order.way != Way::Free).then(|| picture_under(items, mark.bounds().center(), id))??;
+        items.get(other).map(|item| item.mark.bounds())
+    }
+
     // ---- what is seen ----
 
     /// The picture below everything that is painted: the shot, or the empty ground of the sheet.

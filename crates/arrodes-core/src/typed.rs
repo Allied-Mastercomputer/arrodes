@@ -19,6 +19,15 @@ pub struct Press {
     pub sent: bool,
 }
 
+impl Press {
+    /// Keys that were held together, or one that is no letter: what a person does, and not what they write.
+    #[must_use]
+    pub fn is_shortcut(&self) -> bool {
+        let function = self.text.strip_prefix('F').is_some_and(|number| number.parse::<u8>().is_ok());
+        self.text.contains(" + ") || function
+    }
+}
+
 /// The keys as they are shown now.
 #[derive(Debug, Clone, Default)]
 pub struct Typed {
@@ -89,6 +98,12 @@ mod tests {
         assert_eq!(shown(&["h", "e", "l", "l", "o"].map(key)), "hello");
         assert_eq!(shown(&["a", "Ctrl + S"].map(key)), "Ctrl + S");
         assert_eq!(shown(&["Enter", "b"].map(key)), "b");
+    }
+
+    #[test]
+    fn a_shortcut_is_told_from_what_is_written() {
+        assert!(["Ctrl + S", "F5", "Win + Shift + S"].iter().all(|text| key(text).is_shortcut()));
+        assert!(["a", "F", "Enter", "Backspace"].iter().all(|text| !key(text).is_shortcut()));
     }
 
     #[test]

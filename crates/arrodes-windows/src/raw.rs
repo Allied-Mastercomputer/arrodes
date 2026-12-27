@@ -156,7 +156,7 @@ fn record_camera(path: &Path, face: &Mutex<Option<Face>>, now: &AtomicI64, over:
         let size = (picture.width() & !1, picture.height() & !1);
         if encoder.is_none() {
             let video_bps = arrodes_core::health::bits_per_second(size.0, size.1, FPS);
-            let format = Format { width: size.0, height: size.1, fps: FPS, video_bps };
+            let format = Format { width: size.0, height: size.1, fps: FPS, video_bps, sound: false };
             match format.encoder(path, Layout::Fragments) {
                 Ok(mut made) => {
                     // it begins at the zero of the video, so that both run side by side
@@ -188,6 +188,8 @@ fn record_camera(path: &Path, face: &Mutex<Option<Face>>, now: &AtomicI64, over:
         last = at;
     }
     if let Some((encoder, _)) = encoder {
-        let _ = encoder.finish();
+        if let Err(error) = encoder.finish() {
+            arrodes_core::log::note(format_args!("the camera's part was not completed: {error}"));
+        }
     }
 }

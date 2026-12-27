@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use arrodes_common::cutter::{compose, finished_size, Events};
-use arrodes_core::bitmap::Bitmap;
+use arrodes_core::bitmap::{row_length, Bitmap};
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::export::{ExportPlan, Format as Kind};
 use arrodes_core::gifs::GifFile;
@@ -154,6 +154,11 @@ fn picture_of(sample: &IMFSample, (width, height): (u32, u32)) -> Result<Option<
         if let Ok(rows) = buffer.cast::<IMF2DBuffer>() {
             let (mut first, mut pitch) = (std::ptr::null_mut(), 0);
             rows.Lock2D(&raw mut first, &raw mut pitch)?;
+            // some buffers tell the length of what is seen, and not that of the row
+            if pitch.unsigned_abs() as usize == row {
+                let real = row_length(buffer.GetMaxLength()? as usize, width, height);
+                pitch = i32::try_from(real).unwrap_or(pitch) * pitch.signum();
+            }
             for y in 0..height as usize {
                 let start = first.offset(pitch as isize * y.cast_signed());
                 pixels.extend_from_slice(std::slice::from_raw_parts(start, row));
@@ -164,7 +169,8 @@ fn picture_of(sample: &IMFSample, (width, height): (u32, u32)) -> Result<Option<
             let (mut start, mut length) = (std::ptr::null_mut(), 0);
             whole.Lock(&raw mut start, None, Some(&raw mut length))?;
             let bytes = std::slice::from_raw_parts(start, length as usize);
-            pixels.extend_from_slice(&bytes[..bytes.len().min(row * height as usize)]);
+            let real = row_length(bytes.len(), width, height);
+            bytes.chunks_exact(real).take(height as usize).for_each(|line| pixels.extend_from_slice(&line[..row]));
             whole.Unlock()?;
         }
     }
@@ -253,7 +259,14 @@ impl Parts {
         Ok(Self {
             folder: folder.to_owned(),
             screen: Pictures::open(&folder.join(SCREEN))?,
-            camera: camera.is_file().then(|| Pictures::open(&camera)).transpose()?,
+            // a recording without its face is still worth to be edited
+            camera: camera.is_file().then(|| Pictures::open(&camera)).and_then(|camera| {
+                camera
+                    .inspect_err(|error| {
+                        arrodes_core::log::note(format_args!("the camera's part is unreadable: {error}"))
+                    })
+                    .ok()
+            }),
             events: Events::read(folder),
         })
     }
@@ -422,7 +435,7 @@ pub fn export(
     let fps = plan.quality.fps.clamp(1, 60);
     let size = finished_size(parts.screen.size, &project.edit, plan.quality.max_height);
     let video_bps = u32::try_from(plan.quality.video_bps).unwrap_or(u32::MAX);
-    let format = Format { width: size.0, height: size.1, fps, video_bps };
+    let format = Format { width: size.0, height: size.1, fps, video_bps, sound: true };
     let open = |hardware| Encoder::new(format, to, Layout::Whole, hardware);
     let mut encoder = Box::new(open(true).or_else(|_| open(false)).map_err(failed)?);
     let mut mix = Mix::open(folder, project);

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, Chip, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note, NoteTone, ScreenNote,
-    Segmented, Select, SelectionFrame, Styling, Tone, WindowBar, WindowFrame, WindowStage,
+    Button, ButtonSize, Chip, ChipGroup, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note,
+    NoteTone, ScreenNote, Segmented, SelectionFrame, Styling, Tone, WindowBar, WindowFrame, WindowStage,
 };
 use arrodes_core::area::Area;
 use arrodes_core::port::{Browser, Monitor, Program, Seen};
@@ -18,10 +18,11 @@ use gpui_kit::{
 };
 use kurbo::Rect;
 
+use super::bar::RATES;
 use super::draw::pull_frame;
 use super::ink;
 use super::place::View;
-use super::support::{act, change, everywhere, title_bar, to_image};
+use super::support::{act, change, everywhere, hint, title_bar, to_image};
 use crate::studio::{Choice, Studio};
 use crate::words::Words;
 
@@ -86,8 +87,26 @@ fn same(a: &[Program], b: &[Program]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.window == b.window)
 }
 
+/// The window of a browser with this title.
+fn window_of<'a>(programs: &'a [Program], title: &str) -> Option<&'a Program> {
+    programs.iter().find(|program| program.title == title)
+}
+
+/// The middle half of an app, to begin with.
+fn middle(program: &Program) -> Rect {
+    let (width, height) = (f64::from(program.area.width), f64::from(program.area.height));
+    Rect::new(width / 4.0, height / 4.0, width * 0.75, height * 0.75)
+}
+
 impl ChooseScreen {
-    pub fn new(studio: Entity<Studio>, source: Source, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    /// `part`: the app of which only a part is wanted.
+    pub fn new(
+        studio: Entity<Studio>,
+        source: Source,
+        part: Option<Program>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -110,7 +129,13 @@ impl ChooseScreen {
             browsers: Vec::new(),
             pictures: HashMap::new(),
             chosen: None,
-            closer: None,
+            closer: part.map(|program| Closer {
+                part: Some(middle(&program)),
+                program,
+                picture: None,
+                pull: None,
+                room: Bounds::default(),
+            }),
             hide: false,
             focus,
             _again: again,
@@ -129,7 +154,11 @@ impl ChooseScreen {
                 (Some(window), _) => vec![Seen::Window(window)],
                 (None, Kind::Screens) => monitors.iter().map(|monitor| Seen::Monitor(monitor.id)).collect(),
                 (None, Kind::Apps) => programs.iter().map(|program| Seen::Window(program.window)).collect(),
-                (None, Kind::Tab | Kind::Region) => Vec::new(),
+                (None, Kind::Tab) => {
+                    let titles = browsers.iter().flat_map(|browser| &browser.windows);
+                    titles.filter_map(|title| Some(Seen::Window(window_of(&programs, title)?.window))).collect()
+                }
+                (None, Kind::Region) => Vec::new(),
             };
             let size = if closer.is_some() { LARGE } else { SMALL };
             let pictures: Vec<_> = seen.into_iter().map(|what| (what, screen.preview(what, size))).collect();
@@ -182,6 +211,15 @@ impl ChooseScreen {
         cx.notify();
     }
 
+    /// The open windows of the browsers, each with its browser and its number there.
+    fn browser_windows(&self) -> Vec<(&Browser, usize, &String)> {
+        let windows = self
+            .browsers
+            .iter()
+            .flat_map(|browser| browser.windows.iter().enumerate().map(move |(i, title)| (browser, i + 1, title)));
+        windows.collect()
+    }
+
     /// What would be recorded now; `None` as long as nothing is chosen.
     fn choice(&self) -> Option<Choice> {
         if let Some(closer) = &self.closer {
@@ -203,7 +241,11 @@ impl ChooseScreen {
                 let program = self.programs.get(self.chosen?)?.clone();
                 Some(Choice::App { program, part: None, hide: self.hide })
             }
-            Kind::Tab => self.browsers.get(self.chosen?).cloned().map(Choice::Tab),
+            // the browser asks for the tab itself, so the first one is as good as any
+            Kind::Tab => {
+                let windows = self.browser_windows();
+                windows.get(self.chosen.unwrap_or_default()).map(|(browser, ..)| Choice::Tab((*browser).clone()))
+            }
             Kind::Region => Some(Choice::Region),
         }
     }
@@ -223,7 +265,7 @@ impl ChooseScreen {
             }
             // minimised, or it does not let itself be looked at
             Some(None) => MediaPlaceholder(Icon::Window).into_any_element(),
-            None => MediaPlaceholder(Icon::Clock).into_any_element(),
+            None => MediaPlaceholder(Icon::Timer).into_any_element(),
         }
     }
 
@@ -263,12 +305,18 @@ impl ChooseScreen {
                 (3, tiles.collect())
             }
             Kind::Tab => {
-                let tiles = self.browsers.iter().enumerate().map(|(i, browser)| {
-                    let title = browser.windows.first().cloned().unwrap_or_else(|| words.not_open().to_owned());
-                    let picture = |_: Pixels| MediaPlaceholder(Icon::Globe).into_any_element();
-                    MediaTile::new(("browser", i), picture, browser.name, choose(i))
-                        .detail(title)
-                        .selected(self.chosen == Some(i))
+                let tiles = self.browser_windows().into_iter().enumerate().map(|(i, (browser, number, title))| {
+                    let seen = window_of(&self.programs, title).map(|program| Seen::Window(program.window));
+                    let picture = seen.and_then(|seen| self.pictures.get(&seen)).cloned().flatten();
+                    let picture = move |corner| match picture {
+                        Some(picture) => {
+                            img(picture).size_full().object_fit(ObjectFit::Cover).rounded(corner).into_any_element()
+                        }
+                        None => MediaPlaceholder(Icon::PanelTop).into_any_element(),
+                    };
+                    MediaTile::new(("browser", i), picture, words.browser_window(browser.name, number), choose(i))
+                        .detail(words.shows_now(title))
+                        .selected(self.chosen.unwrap_or_default() == i)
                         .on_open(start())
                 });
                 (3, tiles.collect())
@@ -283,7 +331,41 @@ impl ChooseScreen {
             };
             return EmptyState { title: title.into(), hint: hint.into() }.into_any_element();
         }
-        div().grid().grid_cols(columns).gap(look.density.region_gap).children(tiles).into_any_element()
+        div().grid().grid_cols(columns).gap(look.density.section_gap).children(tiles).into_any_element()
+    }
+
+    /// The browsers: the windows that are open, the ones that can be opened, and what comes next.
+    fn tabs(&self, words: Words, cx: &Context<'_, Self>) -> AnyElement {
+        let look = Look::of(cx);
+        let part = |title: &'static str, kid: AnyElement| {
+            let title = div().text(&look.text.label_13_strong).child(title);
+            div().flex().flex_col().gap(look.density.row_gap).child(title).child(kid)
+        };
+        let shut = self.browsers.iter().filter(|browser| browser.windows.is_empty()).map(|browser| {
+            let wanted = browser.clone();
+            let open = act(cx, move |_: &mut Self, _, cx| {
+                cx.emit(ChooseEvent::Record(Choice::Tab(wanted.clone())));
+            });
+            Button::new(browser.name, browser.name).icon(Icon::Globe).tone(Tone::Secondary).on_click(open)
+        });
+        let shut: Vec<Button> = shut.collect();
+        let open = if self.browsers.is_empty() || !self.browser_windows().is_empty() {
+            self.tiles(words, cx)
+        } else {
+            EmptyState { title: words.no_browser_open().into(), hint: words.no_browser_open_hint().into() }
+                .into_any_element()
+        };
+        let shut = (!shut.is_empty()).then(|| {
+            part(words.not_open(), div().flex().flex_wrap().gap(look.density.row_gap).children(shut).into_any_element())
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(look.density.region_gap)
+            .child(part(words.open_now(), open))
+            .children(shut)
+            .child(hint(words.tab_hint(), cx))
+            .into_any_element()
     }
 
     /// One app: the whole of it or a part, right on its picture.
@@ -368,16 +450,14 @@ impl ChooseScreen {
         });
         let much = change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
             if let Some(closer) = screen.closer.as_mut() {
-                let (width, height) = (f64::from(closer.program.area.width), f64::from(closer.program.area.height));
-                // the middle half of it, to begin with
-                let part = Rect::new(width / 4.0, height / 4.0, width * 0.75, height * 0.75);
-                closer.part = (*chosen == 1).then_some(part);
+                closer.part = (*chosen == 1).then(|| middle(&closer.program));
                 cx.notify();
             }
         });
         WindowBar::top()
             .child(Button::new("back", words.all_apps()).icon(Icon::Undo2).tone(Tone::Ghost).on_click(back))
-            .child(div().flex_1().truncate().text(&look.text.label_13_strong).child(closer.program.title.clone()))
+            .child(div().min_w_0().truncate().text(&look.text.label_13_strong).child(closer.program.title.clone()))
+            .child(div().flex_none().child(hint(words.size(closer.program.area.width, closer.program.area.height), cx)))
             .end(Segmented::new(
                 "much",
                 [words.whole_app(), words.only_a_part()],
@@ -406,9 +486,8 @@ impl ChooseScreen {
     fn foot(&self, words: Words, cx: &Context<'_, Self>) -> WindowBar {
         let studio = self.studio.read(cx);
         let settings = studio.settings();
-        let app = self.kind == Kind::Apps;
         let mut bar = WindowBar::bottom();
-        if app {
+        if self.closer.is_some() {
             const SOUNDS: [AppSound; 3] = [AppSound::ThisApp, AppSound::Everything, AppSound::Off];
             let chosen = SOUNDS.iter().position(|sound| *sound == settings.app_sound).unwrap_or_default();
             let sound = change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
@@ -416,32 +495,59 @@ impl ChooseScreen {
                 screen.studio.update(cx, |studio, cx| studio.change_settings(|s| s.app_sound = sound, cx));
             });
             let names = [words.this_app(), words.everything_heard(), words.off()];
-            bar = bar.child(Select::new("app-sound", names, chosen, sound));
             let hide = change(cx, |screen: &mut Self, on: &bool, _, cx| {
                 screen.hide = *on;
                 cx.notify();
             });
-            bar = bar.end(Chip::new("hide", words.hide_the_app(), self.hide, hide).icon(Icon::Window));
-        } else if self.kind != Kind::Tab {
-            let source = if self.kind == Kind::Region { Source::Region } else { Source::Monitor };
-            let point = act(cx, move |_: &mut Self, _, cx| cx.emit(ChooseEvent::OnTheScreen(source)));
-            let point =
-                Button::new("point", words.pick_on_the_screen()).icon(Icon::Pointer).tone(Tone::Link).on_click(point);
-            bar = bar.child(point);
-        }
-        if self.kind != Kind::Tab {
             bar = bar
-                .end(Self::flag("camera", Icon::Webcam, words.webcam(), settings.webcam, |s| &mut s.webcam, cx))
-                .end(Self::flag(
-                    "mic",
-                    Icon::Microphone,
-                    words.microphone(),
-                    settings.microphone,
-                    |s| &mut s.microphone,
-                    cx,
-                ));
+                .child(hint(words.sound(), cx))
+                .child(ChipGroup::new("app-sound", names, chosen, sound))
+                .end(Chip::new("hide", words.hide_the_app(), self.hide, hide).icon(Icon::Window));
         }
-        if !app {
+        let source = match self.kind {
+            Kind::Screens => Some(Source::Monitor),
+            Kind::Apps => Some(Source::Window),
+            Kind::Region => Some(Source::Region),
+            // a tab cannot be pointed at on the screen
+            Kind::Tab => None,
+        };
+        if let Some(source) = source.filter(|_| self.closer.is_none()) {
+            let point = act(cx, move |_: &mut Self, _, cx| cx.emit(ChooseEvent::OnTheScreen(source)));
+            let rates = change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
+                let fps = RATES[*chosen];
+                screen.studio.update(cx, |studio, cx| studio.change_settings(|s| s.fps = fps, cx));
+            });
+            let [slow, middle, fast] = RATES;
+            let names = [slow.to_string(), middle.to_string(), format!("{fast} fps")];
+            let chosen = RATES.iter().position(|rate| *rate == settings.fps).unwrap_or(1);
+            bar = bar
+                .child(
+                    Button::new("point", words.pick_on_the_screen())
+                        .icon(Icon::Pointer)
+                        .tone(Tone::Link)
+                        .on_click(point),
+                )
+                .end(ChipGroup::new("fps", names, chosen, rates));
+        }
+        bar = bar
+            .end(Self::flag("camera", Icon::VideoCamera, words.webcam(), settings.webcam, |s| &mut s.webcam, cx))
+            .end(Self::flag(
+                "mic",
+                Icon::Microphone,
+                words.microphone(),
+                settings.microphone,
+                |s| &mut s.microphone,
+                cx,
+            ));
+        if self.kind == Kind::Apps && self.closer.is_none() {
+            // an app is recorded with its own sound, or with none; its page has more
+            let flip = change(cx, |screen: &mut Self, on: &bool, _, cx| {
+                let sound = if *on { AppSound::ThisApp } else { AppSound::Off };
+                screen.studio.update(cx, |studio, cx| studio.change_settings(|s| s.app_sound = sound, cx));
+            });
+            let on = settings.app_sound != AppSound::Off;
+            bar = bar.end(Chip::new("sound", words.system_sound(), on, flip).icon(Icon::Sound));
+        } else if self.closer.is_none() {
             let flag = Self::flag(
                 "sound",
                 Icon::Sound,
@@ -453,12 +559,12 @@ impl ChooseScreen {
             bar = bar.end(flag);
         }
         let begin = act(cx, |screen: &mut Self, _, cx| screen.start(cx));
-        let begin = Button::new("start", words.start_recording())
-            .icon(Icon::Record)
-            .tone(Tone::Danger)
-            .disabled(self.choice().is_none())
-            .on_click(begin);
-        bar.end(begin)
+        let button = if self.kind == Kind::Tab {
+            Button::new("start", words.go_to_the_browser()).icon(Icon::PanelTop).tone(Tone::Accent)
+        } else {
+            Button::new("start", words.start_recording()).icon(Icon::Record).tone(Tone::Danger)
+        };
+        bar.end(button.size(ButtonSize::Large).disabled(self.choice().is_none()).on_click(begin))
     }
 }
 
@@ -491,12 +597,18 @@ impl Render for ChooseScreen {
             change(cx, move |screen: &mut Self, chosen: &usize, _, cx| screen.show(kinds[*chosen], cx)),
         )
         .fill();
-        let title = title_bar(words.choose_what(), act(cx, |_: &mut Self, _, cx| cx.emit(ChooseEvent::Closed)), cx);
+        let title = title_bar(words.choose_what(), act(cx, |_: &mut Self, _, cx| cx.emit(ChooseEvent::Closed)), cx)
+            .minimize(|window, _| window.minimize_window());
+        let menus =
+            (!can.app_menus.is_ready()).then(|| Note::new(words.menus_may_be_missing()).tone(NoteTone::Warning));
         let mut frame = WindowFrame::new().child(title);
         frame = match &self.closer {
-            Some(closer) => frame.child(self.closer_bar(closer, words, cx)).child(self.closer(closer, words, cx)),
+            Some(closer) => frame
+                .child(self.closer_bar(closer, words, cx))
+                .child(self.closer(closer, words, cx))
+                .children(menus.map(|note| div().flex_none().p(look.density.panel_padding).child(note))),
             None => {
-                let tab = (self.kind == Kind::Tab).then(|| Note::new(words.tab_hint()).tone(NoteTone::Info));
+                let tab = self.kind == Kind::Tab;
                 frame.child(
                     div()
                         .id("choices")
@@ -508,8 +620,7 @@ impl Render for ChooseScreen {
                         .gap(look.density.region_gap)
                         .p(look.density.card_padding)
                         .child(tabs)
-                        .children(tab)
-                        .child(self.tiles(words, cx)),
+                        .child(if tab { self.tabs(words, cx) } else { self.tiles(words, cx) }),
                 )
             }
         };

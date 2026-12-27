@@ -2,43 +2,199 @@
 <html lang="en">
 <meta charset="utf-8">
 <title>Arrodes: record a tab</title>
-<h1>Choose the tab to record</h1>
-<p id="say">Press the button, then pick a tab in the window of the browser. Keep this page open while it is recorded.</p>
-<button id="choose">Choose a tab</button>
-<button id="stop" hidden>Stop</button>
+<meta name="color-scheme" content="{scheme}">
+<style>
+  /* every colour, size and letter is a design token, written here for the theme the person has chosen */
+{look}
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--surface-ground);
+    color: var(--text-primary); font: var(--copy-14) }
+  main { width: min(var(--dialog-narrow), 100vw - 2 * var(--card-padding)); display: grid; gap: var(--section-gap) }
+  h1 { margin: 0; font: var(--heading-24) }
+  p { margin: 0; color: var(--text-secondary) }
+  #note { font: var(--copy-13) }
+  header { display: flex; align-items: center; gap: var(--row-gap) }
+  #time { display: inline-flex; align-items: center; height: var(--control-xs); padding: 0 var(--inset-wide);
+    border-radius: var(--radius-pill); background: var(--status-danger-bg); color: var(--status-danger-fg);
+    font: var(--label-12-strong); font-variant-numeric: tabular-nums }
+  section { display: grid; gap: var(--row-gap) }
+  h2 { margin: 0; font: var(--label-13-strong) }
+  ol { margin: 0; padding: 0; list-style: none; border: var(--line) solid var(--line-subtle);
+    border-radius: var(--radius-card); overflow: hidden }
+  li { display: flex; flex-direction: column; justify-content: center; min-height: var(--control-height);
+    box-sizing: border-box; padding: var(--item-padding-y) var(--inset-wide); font: var(--label-13) }
+  li + li { border-top: var(--line) solid var(--line-subtle) }
+  li span { display: block; color: var(--text-secondary); font: var(--copy-13) }
+  figure { margin: 0; display: grid; gap: var(--inline-gap) }
+  video { width: 100%; border: var(--line) solid var(--line-strong); border-radius: var(--radius-control-lg);
+    background: var(--surface-sunken); box-sizing: border-box }
+  figcaption { color: var(--text-secondary); font: var(--copy-13) }
+  footer { display: flex; justify-content: flex-end; gap: var(--row-gap) }
+  button { display: inline-flex; align-items: center; justify-content: center; gap: var(--inline-gap);
+    height: var(--control-lg); padding: 0 var(--control-padding-lg); border: var(--line) solid var(--line-strong);
+    border-radius: var(--radius-control-lg); background: var(--surface-ground); color: var(--text-primary);
+    font: var(--button-16); cursor: pointer }
+  button:hover { background: var(--surface-hover) }
+  button:focus-visible { outline: var(--line-wide) solid var(--line-focus); outline-offset: var(--line-wide) }
+  #choose { height: var(--shell-header); background: var(--accent-default); border-color: var(--accent-default);
+    color: var(--text-on-accent) }
+  #choose:hover { background: var(--accent-strong) }
+  #stop { background: var(--status-danger-solid); border-color: var(--status-danger-solid);
+    color: var(--status-danger-on-solid) }
+  #stop:hover { opacity: var(--opacity-hover) }
+  svg { width: var(--icon); height: var(--icon); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
+    stroke-linejoin: round }
+  [hidden] { display: none !important }
+</style>
+<main>
+  <header><h1 id="title">Which tab should be recorded?</h1><b id="time" hidden>0:00</b></header>
+  <p id="say">The browser shows its list of tabs. Do this there:</p>
+  <section id="steps">
+    <h2>In the browser's window</h2>
+    <ol>
+      <li>1. Pick the tab<span>Any tab, also one in another window</span></li>
+      <li>2. Leave the tab's sound on<span>Also share tab audio</span></li>
+      <li>3. Press Share</li>
+    </ol>
+  </section>
+  <figure id="seen" hidden><video muted autoplay playsinline></video><figcaption>What the video shows now</figcaption></figure>
+  <button id="choose"><svg viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/></svg>Choose the tab</button>
+  <footer id="tools" hidden>
+    <button id="other"><svg viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/></svg>Another tab</button>
+    <button id="stop"><svg viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></svg>Stop</button>
+  </footer>
+  <p id="note">This page comes from Arrodes on this computer. Nothing is sent anywhere.</p>
+</main>
 <script type="module">
-const say = (text) => { document.getElementById("say").textContent = text };
-const choose = document.getElementById("choose"), stop = document.getElementById("stop");
+const [title, words, steps, seenNow, choose, tools, other, stop, time, note] =
+  ["title", "say", "steps", "seen", "choose", "tools", "other", "stop", "time", "note"].map((id) => document.getElementById(id));
+const film = seenNow.querySelector("video");
+const say = (text) => { words.textContent = text };
 const post = (place, body) => fetch(place, { method: "POST", body });
-const KIND = ["video/mp4;codecs=avc1.640033,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4"]
+const KIND = ["video/mp4;codecs=avc1.640033,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4;codecs=avc1.640033,opus", "video/mp4"]
   .find((kind) => window.MediaRecorder?.isTypeSupported(kind));
 
 if (!KIND || !navigator.mediaDevices?.getDisplayMedia) {
-  choose.hidden = true;
+  choose.hidden = steps.hidden = true;
   say("This browser cannot record a tab. Use a newer Chrome or Edge.");
 }
+
+// Lays a drawing over the pictures of the tab. Nothing here waits for a timer: those are slowed down while the page is not seen.
+const painter = (first, sized) => {
+  let from = new MediaStreamTrackProcessor({ track: first }).readable.getReader();
+  const made = new MediaStreamTrackGenerator({ kind: "video" });
+  const to = made.writable.getWriter();
+  const canvas = new OffscreenCanvas(1, 1), pen = canvas.getContext("2d", { alpha: false });
+  let drawing = null, face = null, last = null, came = 0, size = "", sent = -1, shift = 0, work = Promise.resolve();
+  const put = async (frame, at) => {
+    const timestamp = Math.max(sent + 1, Math.round(at));
+    let out;
+    if (drawing || face) {
+      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+        canvas.width = frame.displayWidth;
+        canvas.height = frame.displayHeight;
+      }
+      pen.drawImage(frame, 0, 0, canvas.width, canvas.height);
+      if (face) pen.drawImage(face.picture, face.left, face.top);
+      if (drawing) pen.drawImage(drawing, 0, 0, canvas.width, canvas.height);
+      out = new VideoFrame(canvas, { timestamp });
+    } else {
+      out = new VideoFrame(frame, { timestamp });
+    }
+    sent = timestamp;
+    await to.write(out);
+  };
+  const next = (what) => { work = work.then(what).catch(() => {}); return work };
+  // a tab that stands still sends no pictures, and what is drawn on it must be seen all the same
+  const again = () => next(() => last && put(last, last.timestamp + shift + (performance.now() - came) * 1000));
+  const follow = async (reader) => {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (reader !== from) {
+        // another tab is recorded by now
+        value?.close();
+        return;
+      }
+      if (done) break;
+      await next(async () => {
+        last?.close();
+        last = value;
+        const here = performance.now();
+        // the times of another tab begin anew, and the video goes on
+        if (value.timestamp + shift <= sent) shift = sent + Math.round((here - came) * 1000) - value.timestamp;
+        came = here;
+        // it changes when the browser shows a bar over the page
+        const now = value.displayWidth + " " + value.displayHeight;
+        if (now !== size) sized(size = now);
+        await put(value, value.timestamp + shift);
+      });
+    }
+    await next(() => { last?.close(); last = null; return to.close() });
+  };
+  follow(from).catch(() => {});
+  const change = (track) => {
+    const before = from;
+    from = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    before.cancel().catch(() => {});
+    follow(from).catch(() => {});
+  };
+  // a tab that moves shows the new face with its next picture
+  const show = (now) => next(() => { face?.picture.close(); face = now }).then(() => performance.now() - came > 30 && again());
+  return { made, show, change, draw: (picture) => next(() => { drawing?.close(); drawing = picture }).then(again) };
+};
+
+const pick = () => navigator.mediaDevices.getDisplayMedia({
+  video: { displaySurface: "browser", frameRate: { ideal: {fps} } },
+  audio: { suppressLocalAudioPlayback: false },
+  selfBrowserSurface: "exclude",
+  surfaceSwitching: "include",
+  monitorTypeSurfaces: "exclude",
+});
 
 choose.onclick = async () => {
   let tab;
   try {
-    tab = await navigator.mediaDevices.getDisplayMedia({
-      video: { displaySurface: "browser", frameRate: { ideal: {fps} } },
-      audio: { suppressLocalAudioPlayback: false },
-      selfBrowserSurface: "exclude",
-      surfaceSwitching: "include",
-      monitorTypeSurfaces: "exclude",
-    });
+    tab = await pick();
   } catch {
     say("No tab was chosen. Press the button to try again.");
     return;
   }
-  choose.hidden = true;
-  stop.hidden = false;
-  say("Recording this tab. Go on working elsewhere, and keep this page open.");
+  choose.hidden = steps.hidden = note.hidden = true;
+  tools.hidden = time.hidden = seenNow.hidden = false;
+  title.textContent = "Recording this tab";
+  say("Work in any other tab or app. Keep this page open: closing it ends the recording.");
+  film.srcObject = new MediaStream(tab.getVideoTracks());
 
-  const recorder = new MediaRecorder(tab, { mimeType: KIND, videoBitsPerSecond: 9_000_000 });
+  let [track] = tab.getVideoTracks();
+  let paint = null;
+  try {
+    paint = painter(track, (size) => post("size", size + " draws"));
+  } catch {
+    // this browser cannot do it: the tab is recorded without drawings
+  }
+  // the sound of the tab and the voice go into one track, each with a tap of its own
+  const sounds = new AudioContext(), heard = sounds.createMediaStreamDestination();
+  const tap = (stream) => {
+    const gain = sounds.createGain();
+    sounds.createMediaStreamSource(stream).connect(gain).connect(heard);
+    return gain;
+  };
+  let system = tab.getAudioTracks().length ? tap(new MediaStream(tab.getAudioTracks())) : null;
+  let voice = null, mouth = null, asked = false;
+  const speak = async () => {
+    asked = true;
+    try {
+      voice = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mouth = tap(voice);
+    } catch {
+      say("Recording this tab without a microphone: the browser does not allow it. Keep this page open.");
+    }
+  };
+  if ({microphone}) await speak();
+  const stream = new MediaStream([paint?.made ?? track, ...heard.stream.getAudioTracks()]);
+  const { width = 0, height = 0 } = track.getSettings();
+  const recorder = new MediaRecorder(stream, { mimeType: KIND, videoBitsPerSecond: 9_000_000 });
   // one piece after the other, so none overtakes another on its way
-  let sent = post("begun");
+  let sent = post("begun", [width, height, paint ? "draws" : "plain", KIND].join(" "));
   recorder.ondataavailable = ({ data }) => {
     if (data.size) {
       sent = sent.then(() => post("piece", data)).then((answer) => {
@@ -46,21 +202,73 @@ choose.onclick = async () => {
       });
     }
   };
+  // the time without the pauses, for the person who looks here
+  let past = 0, since = performance.now();
+  const clock = setInterval(() => {
+    const seconds = Math.floor((past + (since === null ? 0 : performance.now() - since)) / 1000);
+    time.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  }, 500);
   const end = () => { if (recorder.state !== "inactive") recorder.stop() };
   recorder.onstop = async () => {
-    tab.getTracks().forEach((track) => track.stop());
-    stop.hidden = true;
+    [...tab.getTracks(), ...(voice?.getTracks() ?? [])].forEach((track) => track.stop());
+    clearInterval(clock);
+    tools.hidden = seenNow.hidden = time.hidden = true;
+    title.textContent = "The recording ended";
     await sent;
     await post("ended");
     say("Done. The video is in Arrodes; this page can be closed.");
     window.close();
   };
   // the tab was closed, or sharing was ended in the bar of the browser
-  tab.getVideoTracks()[0].onended = end;
+  track.onended = end;
   stop.onclick = end;
+  other.hidden = !paint;
+  other.onclick = async () => {
+    let next;
+    try {
+      next = await pick();
+    } catch {
+      return;
+    }
+    if (recorder.state === "inactive") {
+      next.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    const before = tab;
+    tab = next;
+    track.onended = null;
+    [track] = tab.getVideoTracks();
+    track.onended = end;
+    paint.change(track);
+    system?.disconnect();
+    system = tab.getAudioTracks().length ? tap(new MediaStream(tab.getAudioTracks())) : null;
+    if (system) system.gain.value = loud ? 1 : 0;
+    film.srcObject = new MediaStream(tab.getVideoTracks());
+    before.getTracks().forEach((track) => track.stop());
+  };
   recorder.start(1000);
 
   // an answer comes as soon as there is news; a timer would be slowed down while the page is not seen
+  let loud = true;
+  let shown = 0, seen = false, looking = false;
+  const look = async () => {
+    looking = true;
+    for (let number = 0; seen && recorder.state !== "inactive";) {
+      const answer = await fetch("face?" + number).catch(() => null);
+      if (!answer) break;
+      if (!answer.ok) {
+        paint.show(null);
+        continue;
+      }
+      const bytes = await answer.arrayBuffer();
+      const [now, left, top, width, height] = new Int32Array(bytes, 0, 5);
+      number = now;
+      const picture = await createImageBitmap(new ImageData(new Uint8ClampedArray(bytes, 20), width, height));
+      await paint.show({ picture, left, top });
+    }
+    paint.show(null);
+    looking = false;
+  };
   for (let known = 0; recorder.state !== "inactive";) {
     let answer;
     try {
@@ -69,11 +277,29 @@ choose.onclick = async () => {
       end();
       break;
     }
-    const [number, wish] = answer.split(" ");
+    const [number, drawn, flags, wish] = answer.split(" ");
     known = Number(number);
+    loud = flags.includes("s");
+    if (system) system.gain.value = loud ? 1 : 0;
+    if (flags.includes("m") && !asked && wish !== "stop") speak();
+    if (mouth) mouth.gain.value = flags.includes("m") ? 1 : 0;
+    seen = flags.includes("f");
+    if (paint && seen && !looking) look();
+    if (paint && Number(drawn) !== shown) {
+      shown = Number(drawn);
+      const file = shown ? await fetch("drawing?" + shown).then((it) => it.ok ? it.blob() : null).catch(() => null) : null;
+      paint.draw(file && await createImageBitmap(file).catch(() => null));
+    }
     if (wish === "stop") end();
-    if (wish === "pause" && recorder.state === "recording") recorder.pause();
-    if (wish === "go" && recorder.state === "paused") recorder.resume();
+    if (wish === "pause" && recorder.state === "recording") {
+      recorder.pause();
+      past += performance.now() - since;
+      since = null;
+    }
+    if (wish === "go" && recorder.state === "paused") {
+      recorder.resume();
+      since = performance.now();
+    }
   }
 };
 </script>

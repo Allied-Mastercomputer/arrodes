@@ -20,6 +20,8 @@ pub trait LibraryRepository: Send + Sync {
     fn save_text(&self, path: &Path, text: &str) -> PortResult<()>;
     /// Removes a file for good. What the person has made goes to the bin instead: [`crate::port::Files::discard`].
     fn remove(&self, path: &Path) -> PortResult<()>;
+    /// Gives a file or a folder another name in the same folder; the ending stays. Never over another one. Tells its new path.
+    fn rename(&self, path: &Path, name: &str) -> PortResult<PathBuf>;
     /// The size of a file; zero for one that is not there.
     fn size(&self, path: &Path) -> u64;
     /// How many files a folder holds.

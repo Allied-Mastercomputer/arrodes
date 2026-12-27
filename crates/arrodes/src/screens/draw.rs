@@ -83,6 +83,8 @@ pub struct DrawScreen {
     studio: Entity<Studio>,
     work: Work,
     place: Place,
+    /// The time it was opened, which tells one picture from another.
+    since: String,
     writer: Arc<dyn Writer>,
     /// What lies below all marks, and the same for the window.
     ground: Bitmap,
@@ -182,6 +184,7 @@ impl DrawScreen {
         let mut screen = Self {
             studio,
             place,
+            since: crate::clock::time_of_day(),
             writer: system.writer.clone(),
             ground_image: to_image(&ground),
             ground,

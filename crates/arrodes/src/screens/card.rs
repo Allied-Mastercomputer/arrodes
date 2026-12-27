@@ -5,23 +5,26 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, Tone};
+use allied_gpui::{Badge, Button, ButtonSize, FloatingCard, Icon, Look, Tone};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::drawing::work::Work;
 use arrodes_core::port::{Monitor, POLL};
+use arrodes_core::project::SCREEN;
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, Img, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, Size,
     StatefulInteractiveElement, Styled, StyledImage, Task, Window,
 };
 
+use super::done::clock;
 use super::place::physical;
 use super::stack::Stack;
 use super::support::{act, change, everywhere, keep_out, to_image, Floating};
 use super::thumbs::DRAGGED;
 use crate::studio::{Studio, StudioEvent};
+use crate::words::Words;
 
 /// Pixels of the picture on a card: enough for a monitor at 200%.
 const WIDTH: u32 = 720;
@@ -38,6 +41,8 @@ pub enum CardEvent {
     Merge(Work),
     /// Show the video in the window for finished recordings.
     Watch(PathBuf),
+    /// Go on with a recording that can still be edited.
+    Edit(PathBuf),
     /// The folder for pictures is to be chosen again.
     ChooseFolder,
     Closed,
@@ -242,7 +247,7 @@ impl Render for PictureCard {
         let picture = picture.on_mouse_down(MouseButton::Left, take);
         let pull = everywhere(change(cx, Self::pull_picture));
         let room = (look.part.popover_width, look.part.shell_header);
-        let card = FloatingCard::new(words.picture_saved(), words.drag_or_paste())
+        let card = FloatingCard::new(words.picture_is_saved(), words.drag_or_paste())
             .framed()
             .media(move |corner| picture.child(preview(shown, room).rounded_t(corner)).into_any_element())
             .action(small(words.copy(), "copy", Icon::Copy).on_click(act(cx, |card: &mut Self, _, cx| {
@@ -253,9 +258,6 @@ impl Render for PictureCard {
             })))
             .action(small(words.join(), "merge", Icon::Merge).on_click(act(cx, |card: &mut Self, _, cx| {
                 cx.emit(CardEvent::Merge(card.work.clone()));
-            })))
-            .action(small(words.folder(), "folder", Icon::Folder).on_click(act(cx, |card: &mut Self, _, cx| {
-                card.studio.update(cx, |studio, cx| studio.reveal(&card.file, cx));
             })))
             .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
         let content = div()
@@ -355,13 +357,35 @@ impl Render for NoticeCard {
     }
 }
 
-/// The card of the last moments: how long they are kept, and saving them.
+/// Where a video comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    Recorded,
+    Moments,
+    /// The app was cut off while it was recorded.
+    Rescued,
+}
+
+/// A video a card tells of.
+struct Saved {
+    path: PathBuf,
+    picture: Option<Arc<RenderImage>>,
+    /// Beside the pointer when it is dragged out.
+    small: Option<Arc<Bitmap>>,
+    /// Its length, as a person reads it.
+    length: String,
+}
+
+/// The card after a video.
 pub struct ReplayCard {
     studio: Entity<Studio>,
     monitor: Monitor,
     floating: Rc<Floating>,
+    made: Made,
     /// What was saved last; the card is there for it.
-    saved: Option<(PathBuf, Option<Arc<RenderImage>>)>,
+    saved: Option<Saved>,
+    /// Where the picture was pressed, for as long as nothing has come of it.
+    held: Option<Point<Pixels>>,
 }
 
 impl EventEmitter<CardEvent> for ReplayCard {}
@@ -370,7 +394,7 @@ impl ReplayCard {
     pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &Window, cx: &mut Context<'_, Self>) -> Self {
         cx.subscribe(&studio, |card: &mut Self, _, event: &StudioEvent, cx| {
             if let StudioEvent::ReplaySaved(path) = event {
-                card.show(path.clone(), cx);
+                card.show(path.clone(), Made::Moments, cx);
             }
             cx.notify();
         })
@@ -379,21 +403,77 @@ impl ReplayCard {
         let system = studio.read(cx).system().clone();
         let floating = Floating::in_corner(&system, monitor, cx);
         follow_stack(cx);
-        Self { studio, monitor, floating, saved: None }
+        Self { studio, monitor, floating, made: Made::Recorded, saved: None, held: None }
     }
 
-    pub fn show(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
-        self.saved = Some((path.clone(), None));
+    pub fn show(&mut self, path: PathBuf, made: Made, cx: &mut Context<'_, Self>) {
+        self.made = made;
+        self.saved = Some(Saved { path: path.clone(), picture: None, small: None, length: String::new() });
         let card = cx.weak_entity();
+        // a recording that can still be edited is a folder, and its picture is in the file of the screen
+        let film = if path.extension().is_some() { path.clone() } else { path.join(SCREEN) };
         self.studio.update(cx, |studio, cx| {
-            studio.read_film(path.clone(), 1, HEIGHT, cx, move |_, read, cx| {
-                let picture = read.and_then(|(_, pictures)| pictures.first().map(to_image));
+            studio.read_film(film, 1, HEIGHT, cx, move |_, read, cx| {
+                let Some((film, pictures)) = read else { return };
+                let small = pictures.first().map(|picture| Arc::new(picture.fitted(DRAGGED.0, DRAGGED.1)));
+                let (picture, length) = (pictures.first().map(to_image), clock(film.length));
                 let _ = card.update(cx, |card, cx| {
-                    card.saved = Some((path, picture));
+                    card.saved = Some(Saved { path, picture, small, length });
                     cx.notify();
                 });
             });
         });
+    }
+
+    fn pull_video(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let held = self.held.take().filter(|_| event.pressed_button == Some(MouseButton::Left));
+        let Some((from, saved)) = held.zip(self.saved.as_ref()) else { return };
+        let way = event.position - from;
+        if way.x.abs().max(way.y.abs()) < Look::of(cx).density.inset {
+            self.held = Some(from);
+            return;
+        }
+        let (paths, small) = (vec![saved.path.clone()], saved.small.clone());
+        self.studio.update(cx, |studio, cx| studio.drag_out(paths, small, cx));
+    }
+
+    /// What can be done with the video, one button for each.
+    fn deeds(&self, saved: &Saved, words: Words, cx: &Context<'_, Self>) -> Vec<Button> {
+        let project = saved.path.extension().is_none();
+        let path = saved.path.clone();
+        let copy = act(cx, move |card: &mut Self, _, cx| {
+            let paths = vec![path.clone()];
+            card.studio.update(cx, |studio, cx| studio.copy_files(paths, cx, |_, _| {}));
+        });
+        let path = saved.path.clone();
+        let watch = act(cx, move |_: &mut Self, _, cx| cx.emit(CardEvent::Watch(path.clone())));
+        let path = saved.path.clone();
+        let edit = act(cx, move |_: &mut Self, _, cx| cx.emit(CardEvent::Edit(path.clone())));
+        let path = saved.path.clone();
+        let show = act(cx, move |card: &mut Self, _, cx| {
+            card.studio.update(cx, |studio, cx| studio.reveal(&path, cx));
+        });
+        let path = saved.path.clone();
+        let throw = act(cx, move |card: &mut Self, _, cx| {
+            let paths = vec![path.clone()];
+            card.studio.update(cx, |studio, cx| studio.discard(paths, cx));
+            cx.emit(CardEvent::Closed);
+        });
+        match (self.made, project) {
+            (Made::Rescued, true) => vec![
+                small(words.edit_it(), "edit", Icon::Cut).on_click(edit),
+                small(words.throw_away_recording(), "throw", Icon::Trash).on_click(throw),
+            ],
+            (Made::Rescued, false) => vec![
+                small(words.watch(), "watch", Icon::Play).on_click(watch),
+                small(words.throw_away_recording(), "throw", Icon::Trash).on_click(throw),
+            ],
+            _ => vec![
+                small(words.copy(), "copy", Icon::Copy).on_click(copy),
+                small(words.watch_and_trim(), "watch", Icon::Play).on_click(watch),
+                small(words.folder(), "folder", Icon::Folder).on_click(show),
+            ],
+        }
     }
 }
 
@@ -405,32 +485,34 @@ impl Render for ReplayCard {
         let monitor = self.monitor;
         let gap = physical(&monitor, look.density.region_gap);
         let room = (look.part.popover_width, look.part.shell_header);
-        let saved = self.saved.as_ref().map(|(_, picture)| {
-            let card = FloatingCard::new(words.saved_moments(seconds), words.in_videos())
+        let saved = self.saved.as_ref().map(|saved| {
+            let (title, detail) = match self.made {
+                Made::Recorded => (words.video_saved().to_owned(), words.drag_or_paste()),
+                Made::Moments => (words.saved_moments(seconds), words.drag_or_paste()),
+                Made::Rescued => (words.recording_rescued().to_owned(), words.recording_rescued_detail()),
+            };
+            let mut card = FloatingCard::new(title, detail)
                 .framed()
-                .action(small(words.watch_and_trim(), "watch", Icon::Play).on_click(act(
-                    cx,
-                    |card: &mut Self, _, cx| {
-                        if let Some((path, _)) = &card.saved {
-                            cx.emit(CardEvent::Watch(path.clone()));
-                        }
-                    },
-                )))
-                .action(small(words.folder(), "folder", Icon::Folder).on_click(act(cx, |card: &mut Self, _, cx| {
-                    if let Some((path, _)) = &card.saved {
-                        card.studio.update(cx, |studio, cx| studio.reveal(path, cx));
-                    }
-                })))
                 .on_close(words.hide_this(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
-            match picture {
-                Some(picture) => {
-                    let picture = picture.clone();
-                    card.media(move |corner| preview(picture, room).rounded_t(corner).into_any_element())
-                }
-                None => card,
+            for deed in self.deeds(saved, words, cx) {
+                card = card.action(deed);
             }
+            let Some(picture) = saved.picture.clone() else { return card };
+            // elsewhere a drag moves the card, so the press on the picture is kept
+            let take = cx.listener(|card, event: &MouseDownEvent, _, cx| {
+                card.held = Some(event.position);
+                cx.stop_propagation();
+            });
+            let shown = div().id("video").debug_selector(|| "the video".into()).relative().cursor_grab();
+            let shown = shown.on_mouse_down(MouseButton::Left, take);
+            let (inset, length) = (look.density.inset, saved.length.clone());
+            card.media(move |corner| {
+                let length = div().absolute().right(inset).bottom(inset).child(Badge::new(length).small());
+                shown.child(preview(picture, room).rounded_t(corner)).child(length).into_any_element()
+            })
         });
-        let content = div().p(look.border.default).children(saved);
+        let pull = everywhere(change(cx, Self::pull_video));
+        let content = div().p(look.border.default).child(pull).children(saved);
         self.floating.hold_in_corner(content, gap)
     }
 }

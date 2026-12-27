@@ -1,14 +1,15 @@
 //! The tools and bars around the drawing.
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, Icon, Look, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator, WindowBar,
+    Button, ButtonSize, Chip, ChipGroup, Icon, Look, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator,
+    WindowBar,
 };
 use arrodes_core::drawing::hand::{PenTool, Tool};
 use gpui_kit::{div, AnyElement, Context, IntoElement, ParentElement, Styled};
 
 use super::{DrawEvent, DrawScreen, Place};
 use crate::screens::support::{act, change, hint};
-use crate::screens::tools::{self, Drawn};
+use crate::screens::tools::{self, Drawn, Open};
 use crate::words::Words;
 
 /// The fixed shapes a part can be cut to: across over down. The first is free.
@@ -33,6 +34,10 @@ pub fn tool_of(letter: &str) -> Option<Tool> {
     })
 }
 
+fn large(id: &'static str, label: &'static str, icon: Icon, tone: Tone) -> Button {
+    Button::new(id, label).icon(icon).tone(tone).size(ButtonSize::Large)
+}
+
 impl DrawScreen {
     /// All tools at the left of the window: one below the other, or in two columns when the window is too low for that.
     pub(super) fn instruments(&self, low: bool, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -47,8 +52,10 @@ impl DrawScreen {
             .child(pen(PenTool::Highlighter))
             .child(pen(PenTool::Eraser))
             .child(tool(Tool::Shape))
-            .child(tool(Tool::Arrow));
-        let rest = [Tool::Text, Tool::Sign, Tool::Fill, Tool::Pipette, Tool::Hide, Tool::Stress, Tool::Crop];
+            .child(tool(Tool::Arrow))
+            .child(tool(Tool::Text))
+            .child(tool(Tool::Sign));
+        let rest = [Tool::Fill, Tool::Pipette, Tool::Hide, Tool::Stress, Tool::Crop];
         let row = div().flex().flex_none().items_start().gap(Look::of(cx).density.inline_gap);
         if low {
             row.child(first).child(Toolbar::new().upright().children(rest.map(tool)))
@@ -59,7 +66,7 @@ impl DrawScreen {
 
     /// Fewer of them, beside the place where a picture was just taken.
     pub(super) fn kit(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
-        let kinds = [Tool::Shape, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sign, Tool::Hide, Tool::Stress, Tool::Crop];
+        let kinds = [Tool::Shape, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sign, Tool::Hide, Tool::Stress];
         Toolbar::new()
             .upright()
             .child(tools::tool(self, Tool::Choose, words, cx))
@@ -91,8 +98,14 @@ impl DrawScreen {
             .child(shapes)
             .child(ToolbarNote::new(words.size(width, height)))
             .child(ToolbarSeparator)
-            .child(Button::new("crop-cancel", words.cancel()).tone(Tone::Ghost).on_click(give_up))
-            .child(Button::new("crop-agree", words.crop()).icon(Icon::Crop).tone(Tone::Accent).on_click(agree))
+            .child({
+                let button = Button::new("crop-cancel", words.cancel()).tone(Tone::Ghost).size(ButtonSize::Large);
+                button.on_click(give_up)
+            })
+            .child({
+                let button = Button::new("crop-agree", words.crop()).icon(Icon::Crop).tone(Tone::Accent);
+                button.size(ButtonSize::Large).on_click(agree)
+            })
     }
 
     /// What is in hand, or how the picture is cut, with what is open below it.
@@ -102,12 +115,15 @@ impl DrawScreen {
             Some(frame) => self.crop_bar(frame, words, cx),
             None => tools::in_hand(self, words, cx),
         };
+        // the colours open below the colours, the menu below its button
+        let left = self.open == Some(Open::Colour);
         let open = tools::beside(self, words, cx);
         div()
             .relative()
             .child(bar)
             .children(open.map(|open| {
-                gpui_kit::deferred(div().absolute().top_full().right_0().pt(look.density.row_gap).child(open))
+                let place = div().absolute().top_full().pt(look.density.row_gap);
+                gpui_kit::deferred(if left { place.left_0() } else { place.right_0() }.child(open))
             }))
             .into_any_element()
     }
@@ -148,7 +164,7 @@ impl DrawScreen {
         let kept = self.work.kept();
         let looking: [AnyElement; 7] = [
             Button::new("smaller", words.smaller())
-                .icon_only(Icon::Minus)
+                .icon_only(Icon::ZoomOut)
                 .tone(Tone::Ghost)
                 .on_click(by(-0.25))
                 .into_any_element(),
@@ -173,9 +189,9 @@ impl DrawScreen {
         let copy = act(cx, |screen: &mut Self, _, cx| screen.copy(cx));
         WindowBar::bottom()
             .children(looking)
-            .end(Button::new("pin", words.keep_on_top()).tone(Tone::Secondary).icon(Icon::Pin).on_click(pin))
-            .end(Button::new("save", words.save()).tone(Tone::Secondary).icon(Icon::Download).on_click(save))
-            .end(Button::new("copy", words.copy()).icon(Icon::Copy).tone(Tone::Accent).on_click(copy))
+            .end(large("pin", words.keep_on_top(), Icon::Pin, Tone::Secondary).on_click(pin))
+            .end(large("save", words.save(), Icon::Download, Tone::Secondary).on_click(save))
+            .end(large("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy))
     }
 
     /// What is done with a picture that was just taken, below it.
@@ -188,12 +204,12 @@ impl DrawScreen {
         };
         debug_assert!(self.place != Place::Window, "a window has its own lower edge");
         Toolbar::new()
-            .child(Button::new("copy", words.copy()).icon(Icon::Copy).tone(Tone::Accent).on_click(copy))
-            .child(Button::new("save", words.save()).tone(Tone::Secondary).icon(Icon::Download).on_click(save))
+            .child(large("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy))
+            .child(large("save", words.save(), Icon::Download, Tone::Secondary).on_click(save))
             .child(ToolbarSeparator)
             .child(ToolButton::new("join", Icon::Merge, words.join_with_others(), go(DrawEvent::Join)))
             .child(ToolButton::new("pin", Icon::Pin, words.keep_on_top(), go(DrawEvent::Pin)))
-            .child(ToolButton::new("window", Icon::ExternalLink, words.open_in_a_window(), go(DrawEvent::OpenWindow)))
+            .child(ToolButton::new("window", Icon::Ellipsis, words.open_in_a_window(), go(DrawEvent::OpenWindow)))
             .child(ToolbarSeparator)
             .child(ToolButton::new("close", Icon::Close, words.close_keep_nothing(), close))
     }

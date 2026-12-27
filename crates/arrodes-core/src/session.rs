@@ -43,6 +43,14 @@ impl Session {
         self.tick(now)
     }
 
+    /// Starts at once instead of counting on.
+    pub fn hurry(&mut self, now: Instant) -> Effect {
+        if let Self::Counting { until } = self {
+            *until = now;
+        }
+        self.tick(now)
+    }
+
     /// Moves on when the countdown is over.
     pub fn tick(&mut self, now: Instant) -> Effect {
         match *self {

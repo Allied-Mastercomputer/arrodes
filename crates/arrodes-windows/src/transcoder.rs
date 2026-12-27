@@ -64,10 +64,13 @@ impl Transcoder {
     pub fn new(format: Format, path: &Path, hardware: bool) -> Result<Self> {
         let raw =
             VideoEncodingProperties::CreateUncompressed(&MediaEncodingSubtypes::Bgra8()?, format.width, format.height)?;
-        let source = MediaStreamSource::CreateFromDescriptors(
-            &VideoStreamDescriptor::Create(&raw)?,
-            &AudioStreamDescriptor::Create(&AudioEncodingProperties::CreatePcm(RATE, CHANNELS, 16)?)?,
-        )?;
+        let picture = VideoStreamDescriptor::Create(&raw)?;
+        let source = if format.sound {
+            let sound = AudioStreamDescriptor::Create(&AudioEncodingProperties::CreatePcm(RATE, CHANNELS, 16)?)?;
+            MediaStreamSource::CreateFromDescriptors(&picture, &sound)?
+        } else {
+            MediaStreamSource::CreateFromDescriptor(&picture)?
+        };
         source.SetBufferTime(TimeSpan::default())?;
         source.Starting(&TypedEventHandler::<MediaStreamSource, MediaStreamSourceStartingEventArgs>::new(
             |_, starting| starting.ok()?.Request()?.SetActualStartPosition(TimeSpan::default()),
@@ -197,6 +200,10 @@ fn profile(format: Format) -> Result<MediaEncodingProfile> {
     let rate = video.FrameRate()?;
     rate.SetNumerator(format.fps)?;
     rate.SetDenominator(1)?;
-    profile.SetAudio(&AudioEncodingProperties::CreateAac(RATE, CHANNELS, SOUND_BPS)?)?;
+    if format.sound {
+        profile.SetAudio(&AudioEncodingProperties::CreateAac(RATE, CHANNELS, SOUND_BPS)?)?;
+    } else {
+        profile.SetAudio(None)?;
+    }
     Ok(profile)
 }

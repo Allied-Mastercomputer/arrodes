@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::camera::FaceLook;
-use crate::settings::{KeysLook, KeysPlace};
+use crate::settings::{KeysLook, KeysPlace, KeysSize, KeysStyle};
 
 /// The names of the parts in the folder. One that was not recorded is not there.
 pub const SCREEN: &str = "screen.mp4";
@@ -103,10 +103,22 @@ pub struct Zoom {
 pub struct Veil {
     pub name: String,
     pub when: Stretch,
+    #[serde(default)]
+    pub look: VeilLook,
     pub left: f64,
     pub top: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// What is seen in the place of something hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VeilLook {
+    Blur,
+    #[default]
+    Blocks,
+    Black,
 }
 
 /// Where the face stands for a while.
@@ -139,6 +151,13 @@ pub struct Edit {
     pub keys: bool,
     pub keys_look: KeysLook,
     pub keys_place: KeysPlace,
+    /// Where they were dragged to: their middle, in thousandths of the video.
+    pub keys_at: Option<(u32, u32)>,
+    pub keys_size: KeysSize,
+    /// Seconds.
+    pub keys_seconds: u64,
+    /// A ring around the pointer, all the time.
+    pub halo: bool,
     pub clicks: bool,
     /// Hundredths.
     pub microphone: u32,
@@ -157,6 +176,10 @@ impl Default for Edit {
             keys: true,
             keys_look: KeysLook::default(),
             keys_place: KeysPlace::default(),
+            keys_at: None,
+            keys_size: KeysSize::default(),
+            keys_seconds: 2,
+            halo: false,
             clicks: true,
             microphone: 100,
             system: 100,
@@ -172,6 +195,9 @@ pub struct Project {
     pub fps: u32,
     /// Milliseconds.
     pub length: u64,
+    /// A video was made of it, so its parts may go.
+    #[serde(default)]
+    pub exported: bool,
     #[serde(default)]
     pub edit: Edit,
 }
@@ -181,7 +207,7 @@ impl Project {
     #[must_use]
     pub fn new(width: u32, height: u32, fps: u32, length: u64) -> Self {
         let clips = vec![Clip { source: Stretch { from: 0, to: length }, speed: 1.0 }];
-        Self { width, height, fps, length, edit: Edit { clips, ..Edit::default() } }
+        Self { width, height, fps, length, exported: false, edit: Edit { clips, ..Edit::default() } }
     }
 
     /// `None` for a text that is none, as after the machine went out while it was written.
@@ -212,6 +238,18 @@ fn slower(length: u64, speed: f64) -> u64 {
 }
 
 impl Edit {
+    #[must_use]
+    pub fn keys_style(&self) -> KeysStyle {
+        KeysStyle {
+            place: self.keys_place,
+            at: self.keys_at,
+            look: self.keys_look,
+            size: self.keys_size,
+            seconds: self.keys_seconds,
+            typed: true,
+        }
+    }
+
     /// How long the video becomes.
     #[must_use]
     pub fn length(&self) -> u64 {

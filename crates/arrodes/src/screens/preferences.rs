@@ -2,18 +2,26 @@
 
 use std::path::{Path, PathBuf};
 
-use allied_gpui::{Button, Icon, Look, OptionList, OptionRow, Select, Styling, Switch, Tone, WindowFrame, WindowNav};
-use am_tokens::window::THEMES;
+use allied_gpui::{
+    Button, ButtonSize, ChipGroup, Icon, Kbd, Look, MediaTile, OptionList, OptionRow, Progress, ProgressTone, Select,
+    Styling, Switch, Tone, WindowFrame, WindowNav,
+};
+use am_tokens::window::{COMFORTABLE, THEMES};
+use am_tokens::Shade;
+use arrodes_core::camera::FaceShape;
 use arrodes_core::settings::{
-    hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysLook, KeysPlace, Language, Naming, Settings,
+    hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysLook, KeysPlace, KeysSize, Language, Naming,
+    Settings,
 };
 use gpui_kit::{
-    div, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window,
+    div, relative, AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window,
+    WindowAppearance,
 };
 
+use super::bar::RATES;
 use super::support::{act, change, hint, title_bar};
-use crate::studio::{Studio, StudioEvent};
+use crate::studio::{Space, Studio, StudioEvent};
 use crate::words::Words;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +35,9 @@ pub enum Page {
 }
 
 const PAGES: [Page; 6] = [Page::General, Page::Look, Page::Recording, Page::Camera, Page::Hotkeys, Page::Files];
+/// How many letters side by side still leave room for the name of the setting; each choice takes the room of a few more.
+const ROOM: usize = 64;
+const AROUND: usize = 4;
 
 pub enum PreferencesEvent {
     /// Set the camera up.
@@ -40,10 +51,23 @@ pub struct PreferencesScreen {
     typing: Option<Deed>,
     /// The deed that already has the keys which were just typed for another one.
     taken: Option<(Deed, Deed)>,
+    /// What the files take; `None` while it is counted.
+    space: Option<Space>,
+    /// What takes the room is shown one by one.
+    spread: bool,
+    /// The cameras and microphones, each with its name in the system and the one a person reads.
+    cameras: Vec<(String, String)>,
+    microphones: Vec<(String, String)>,
     focus: FocusHandle,
 }
 
 impl EventEmitter<PreferencesEvent> for PreferencesScreen {}
+
+/// The last two folders of a path, which are enough to know it.
+fn short(path: &Path) -> String {
+    let names: Vec<_> = path.iter().rev().take(2).map(|name| name.to_string_lossy()).collect();
+    names.into_iter().rev().collect::<Vec<_>>().join(", ")
+}
 
 impl PreferencesScreen {
     pub fn new(studio: Entity<Studio>, page: Page, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
@@ -53,10 +77,54 @@ impl PreferencesScreen {
             }
         })
         .detach();
+        cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
+            if matches!(event, StudioEvent::LibraryChanged) {
+                screen.count_space(cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.on_release(|screen, cx| screen.studio.update(cx, |studio, _| studio.set_typing_hotkey(false))).detach();
-        Self { studio, page, typing: None, taken: None, focus }
+        let system = studio.read(cx).system().clone();
+        // asking what is plugged in may take a moment
+        let job = cx.background_executor().spawn(async move {
+            let cameras = system.cameras.all().into_iter().map(|camera| (camera.id, camera.name)).collect();
+            (cameras, system.microphone.all())
+        });
+        cx.spawn(async move |screen, cx| {
+            let (cameras, microphones) = job.await;
+            let _ = screen.update(cx, |screen: &mut Self, cx| {
+                (screen.cameras, screen.microphones) = (cameras, microphones);
+                cx.notify();
+            });
+        })
+        .detach();
+        let screen = Self {
+            studio,
+            page,
+            typing: None,
+            taken: None,
+            space: None,
+            spread: false,
+            cameras: Vec::new(),
+            microphones: Vec::new(),
+            focus,
+        };
+        screen.count_space(cx);
+        screen
+    }
+
+    fn count_space(&self, cx: &mut Context<'_, Self>) {
+        let job = self.studio.update(cx, |studio, cx| studio.space(cx));
+        cx.spawn(async move |screen, cx| {
+            let space = job.await;
+            let _ = screen.update(cx, |screen: &mut Self, cx| {
+                screen.space = Some(space);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set(&self, change: impl FnOnce(&mut Settings), cx: &mut Context<'_, Self>) {
@@ -77,10 +145,51 @@ impl PreferencesScreen {
             return;
         }
         let held = Held { control: held.control, alt: held.alt, shift: held.shift, system: held.platform };
-        let Some(keys) = hotkey_from(held, key) else { return };
+        let keys = if key == "delete" { Some(String::new()) } else { hotkey_from(held, key) };
+        let Some(keys) = keys else { return };
         let set = self.studio.update(cx, |studio, cx| studio.set_hotkey(deed, keys, cx));
         self.taken = set.err().map(|other| (deed, other));
         self.await_keys(None, cx);
+    }
+
+    pub fn show(&mut self, page: Page, cx: &mut Context<'_, Self>) {
+        (self.page, self.spread) = (page, false);
+        self.await_keys(None, cx);
+    }
+
+    // ---- the kinds of rows ----
+
+    /// Rows that belong together, with what they are about above them.
+    fn group(
+        title: Option<&'static str>,
+        rows: impl IntoIterator<Item = OptionRow>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let look = Look::of(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(look.density.row_gap)
+            .children(title.map(|title| div().text(&look.text.label_13_strong).child(title)))
+            .child(OptionList::new(rows))
+            .into_any_element()
+    }
+
+    /// One of a few: side by side when there is room for all of them, else in a list that opens.
+    fn one_of(
+        id: &'static str,
+        names: Vec<String>,
+        chosen: usize,
+        set: impl Fn(&mut Self, usize, &mut Context<'_, Self>) + 'static,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let choose = change(cx, move |screen: &mut Self, chosen: &usize, _, cx| set(screen, *chosen, cx));
+        if names.iter().map(|name| name.chars().count() + AROUND).sum::<usize>() <= ROOM {
+            return ChipGroup::new(id, names, chosen, choose).into_any_element();
+        }
+        let width = Look::of(cx).part.field_width;
+        div().w(width).child(Select::new(id, names, chosen, choose)).into_any_element()
     }
 
     /// A row that offers the values of one setting.
@@ -92,29 +201,24 @@ impl PreferencesScreen {
         set: fn(&mut Settings, T),
         cx: &Context<'_, Self>,
     ) -> OptionRow {
-        let look = Look::of(cx);
         let values: Vec<T> = options.iter().map(|(value, _)| *value).collect();
         let chosen = values.iter().position(|value| *value == now).unwrap_or_default();
-        let select = Select::new(
-            id,
-            options.iter().map(|(_, name)| name.clone()),
-            chosen,
-            change(cx, move |screen: &mut Self, chosen: &usize, _, cx| {
-                let value = values[*chosen];
-                screen.set(|settings| set(settings, value), cx);
-            }),
-        );
-        OptionRow::new(label, div().w(look.part.column_label).child(select))
+        let names = options.iter().map(|(_, name)| name.clone()).collect();
+        let pick = move |screen: &mut Self, chosen: usize, cx: &mut Context<'_, Self>| {
+            let value = values[chosen];
+            screen.set(|settings| set(settings, value), cx);
+        };
+        OptionRow::new(label, Self::one_of(id, names, chosen, pick, cx))
     }
 
     fn folder(
         id: &'static str,
+        words: Words,
         label: &'static str,
         now: &Path,
         set: fn(&mut Settings, PathBuf),
         cx: &Context<'_, Self>,
     ) -> OptionRow {
-        let name = now.file_name().unwrap_or(now.as_os_str()).to_string_lossy().into_owned();
         let choose = act(cx, move |_: &mut Self, _, cx| {
             let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
             let answer = cx.prompt_for_paths(options);
@@ -125,13 +229,8 @@ impl PreferencesScreen {
             })
             .detach();
         });
-        let button = Button::new(id, name).icon(Icon::Folder).tone(Tone::Secondary).on_click(choose);
-        OptionRow::new(label, button).detail(now.to_string_lossy().into_owned())
-    }
-
-    pub fn show(&mut self, page: Page, cx: &mut Context<'_, Self>) {
-        self.page = page;
-        self.await_keys(None, cx);
+        let button = Button::new(id, words.change_it()).tone(Tone::Secondary).size(ButtonSize::Small).on_click(choose);
+        OptionRow::new(label, div().debug_selector(|| id.to_owned()).child(button)).detail(short(now))
     }
 
     /// A row with a switch.
@@ -149,228 +248,530 @@ impl PreferencesScreen {
         OptionRow::new(label, Switch::new(id, on, flip))
     }
 
-    /// The colours of the whole app: every theme the design system has.
-    fn look_rows(&self, words: Words, cx: &Context<'_, Self>) -> Vec<OptionRow> {
+    // ---- the pages ----
+
+    fn general(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
         let s = self.studio.read(cx).settings();
-        let look = Look::of(cx);
-        let chosen = THEMES.iter().position(|theme| theme.name == s.theme).unwrap_or_default();
-        let pick = change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
-            let name = THEMES[*chosen].name.to_owned();
-            screen.set(|settings| settings.theme = name, cx);
-        });
-        let themes = Select::new("theme", THEMES.iter().map(|theme| theme_name(theme.name)), chosen, pick);
-        vec![
+        let app = [
             Self::choice(
-                "appearance",
-                words.appearance(),
-                &[
-                    (Appearance::Dark, words.dark().to_owned()),
-                    (Appearance::Light, words.light().to_owned()),
-                    (Appearance::System, words.follow_system().to_owned()),
-                ],
-                s.appearance,
-                |s, v| s.appearance = v,
+                "language",
+                words.language(),
+                &[(Language::English, "English".to_owned()), (Language::Vietnamese, "Tiếng Việt".to_owned())],
+                s.language,
+                |s, v| s.language = v,
                 cx,
-            ),
-            OptionRow::new(words.colours_of_the_app(), div().w(look.part.column_label).child(themes)),
+            )
+            .icon(Icon::Globe),
+            Self::flag("open-at-login", words.open_at_login(), s.open_at_login, |s, v| s.open_at_login = v, cx)
+                .icon(Icon::Send)
+                .detail(words.open_at_login_hint()),
+        ];
+        let after = [
+            Self::choice(
+                "closing",
+                words.closing_the_window(),
+                &[(false, words.hides_to_tray().to_owned()), (true, words.quits().to_owned())],
+                s.close_quits,
+                |s, v| s.close_quits = v,
+                cx,
+            )
+            .icon(Icon::Close),
+            Self::choice(
+                "after-picture",
+                words.after_a_picture(),
+                &[
+                    (AfterPicture::Save, words.after_card().to_owned()),
+                    (AfterPicture::Tools, words.after_tools().to_owned()),
+                    (AfterPicture::Copy, words.after_copy().to_owned()),
+                ],
+                s.after_picture,
+                |s, v| s.after_picture = v,
+                cx,
+            )
+            .icon(Icon::Camera),
+            Self::choice(
+                "after-recording",
+                words.after_a_recording(),
+                &[(true, words.after_card().to_owned()), (false, words.after_open().to_owned())],
+                s.card_after_video,
+                |s, v| s.card_after_video = v,
+                cx,
+            )
+            .icon(Icon::Record),
+        ];
+        let told = [
+            Self::choice(
+                "card",
+                words.quick_card(),
+                &[(8, words.seconds(8)), (15, words.seconds(15)), (0, words.until_closed().to_owned())],
+                s.card_seconds,
+                |s, v| s.card_seconds = v,
+                cx,
+            )
+            .icon(Icon::Timer),
+            Self::flag("sounds", words.sounds(), s.sounds, |s, v| s.sounds = v, cx)
+                .icon(Icon::Sound)
+                .detail(words.sounds_hint()),
+        ];
+        vec![Self::group(None, app, cx), Self::group(None, after, cx), Self::group(None, told, cx)]
+    }
+
+    /// The colours of the whole app: every theme the design system has.
+    fn look(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let s = self.studio.read(cx).settings();
+        let shade = Self::choice(
+            "appearance",
+            words.appearance(),
+            &[
+                (Appearance::System, words.follow_system().to_owned()),
+                (Appearance::Light, words.light().to_owned()),
+                (Appearance::Dark, words.dark().to_owned()),
+            ],
+            s.appearance,
+            |s, v| s.appearance = v,
+            cx,
+        )
+        .icon(Icon::SunDim)
+        .detail(words.appearance_hint());
+        vec![Self::group(Some(words.light_or_dark()), [shade], cx), self.themes(words, cx).into_any_element()]
+    }
+
+    /// Every theme with a small sample drawn in its own colours.
+    fn themes(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let d = &look.density;
+        let settings = self.studio.read(cx).settings();
+        let shade = match settings.appearance {
+            Appearance::Light => Shade::Light,
+            Appearance::Dark => Shade::Dark,
+            Appearance::System => match cx.window_appearance() {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => Shade::Light,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => Shade::Dark,
+            },
+        };
+        let now = settings.theme.clone();
+        let tiles = THEMES.iter().map(|theme| {
+            let own = Look::new(theme, shade, &COMFORTABLE);
+            // the parts of the design system take their colours from the theme of the app, so a sample of another one is drawn
+            // from the tokens of that theme
+            let sample = move |corner| {
+                let (c, d, pill) = (&own.color, &own.density, own.radius.pill);
+                let badge = |words: &'static str, ground, color| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(d.icon_lg)
+                        .px(d.inset)
+                        .rounded(pill)
+                        .bg(ground)
+                        .text(&own.text.label_12_strong)
+                        .text_color(color)
+                        .child(words)
+                };
+                let half = div().h_full().w(relative(0.6)).rounded(pill).bg(c.accent_default);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(d.row_gap)
+                    .p(d.inset_wide)
+                    .rounded(corner)
+                    .bg(c.surface_ground)
+                    .child(div().text(&own.text.label_13_strong).text_color(c.text_primary).child(words.record()))
+                    .child(div().text(&own.text.label_12).text_color(c.text_secondary).child(words.webcam()))
+                    .child(div().w_full().h(d.bar).rounded(pill).bg(c.surface_active).child(half))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(d.inline_gap)
+                            .child(badge(words.on(), c.accent_subtle, c.text_link))
+                            .child(badge("0:42", c.status_danger_bg, c.status_danger_fg)),
+                    )
+                    .into_any_element()
+            };
+            let name = theme.name;
+            let pick = act(cx, move |screen: &mut Self, _, cx| {
+                screen.set(|settings| settings.theme = name.to_owned(), cx);
+            });
+            MediaTile::new(name, sample, theme_name(name), pick).selected(now == name)
+        });
+        let tiles: Vec<_> = tiles.collect();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(d.row_gap)
+            .child(div().text(&look.text.label_13_strong).child(words.theme()))
+            .child(div().grid().grid_cols(4).gap(d.section_gap).children(tiles))
+    }
+
+    fn recording(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let s = self.studio.read(cx).settings();
+        let begins = [
+            Self::choice(
+                "manner",
+                words.start_with(),
+                &[(false, words.quick_video().to_owned()), (true, words.edit_first().to_owned())],
+                s.edit_first,
+                |s, v| s.edit_first = v,
+                cx,
+            )
+            .detail(words.start_with_hint()),
+            Self::choice(
+                "fps",
+                words.frames_per_second(),
+                &RATES.map(|rate| (rate, rate.to_string())),
+                s.fps,
+                |s, v| s.fps = v,
+                cx,
+            )
+            .detail(words.smoother_and_larger()),
+            Self::choice(
+                "delay",
+                words.count_before(),
+                &[(0, words.none().to_owned()), (3, words.seconds(3)), (5, words.seconds(5))],
+                s.delay,
+                |s, v| s.delay = v,
+                cx,
+            )
+            .detail(words.count_before_hint()),
+        ];
+        let shown = [
+            Self::flag("pointer", words.pointer(), s.pointer, |s, v| s.pointer = v, cx),
+            Self::flag("clicks", words.clicks_short(), s.clicks, |s, v| s.clicks = v, cx).detail(words.clicks_hint()),
+            Self::flag("halo", words.halo(), s.halo, |s, v| s.halo = v, cx).detail(words.halo_hint()),
+            Self::flag("keys", words.pressed_keys(), s.keys, |s, v| s.keys = v, cx)
+                .detail(words.keys_off_for_passwords()),
+        ];
+        let megabytes = [10, 20, 50].map(|n| (n, format!("{n} MB")));
+        let other = [
+            Self::flag("fades", words.marks_fade(), s.ink_fades, |s, v| s.ink_fades = v, cx),
+            Self::choice("limit", words.limit_of_fit(), &megabytes, s.limit_mb, |s, v| s.limit_mb = v, cx)
+                .detail(words.limit_hint()),
+        ];
+        vec![
+            Self::group(Some(words.recording()), begins, cx),
+            Self::group(Some(words.shown_in_the_video()), shown, cx),
+            Self::group(Some(words.drawing_and_files()), other, cx),
         ]
     }
 
-    fn hotkeys(&self, words: Words, cx: &Context<'_, Self>) -> Vec<OptionRow> {
-        let studio = self.studio.read(cx);
-        let refused = studio.refused_hotkeys();
-        Deed::ALL
-            .into_iter()
-            .map(|deed| {
-                let typing = self.typing == Some(deed);
-                let keys = studio.settings().hotkeys.get(deed);
-                let keys = if keys.is_empty() { words.not_set().to_owned() } else { hotkey_text(keys) };
-                let await_keys = act(cx, move |screen: &mut Self, window, cx| {
-                    screen.taken = None;
-                    screen.await_keys((!typing).then_some(deed), cx);
-                    window.focus(&screen.focus, cx);
-                });
-                let label = if typing { words.press_new_keys().to_owned() } else { keys };
-                let button = Button::new(words.deed(deed), label).tone(Tone::Secondary).on_click(await_keys);
-                let row = OptionRow::new(words.deed_long(deed), button);
-                match self.taken {
-                    Some((wanted, other)) if wanted == deed => row.warning(words.keys_belong_to(other)),
-                    _ if refused.contains(&deed) => row.warning(words.hotkey_taken()),
-                    _ if deed == Deed::Picture => row.detail(words.capture_detail()),
-                    _ => row,
+    fn devices(&self, words: Words, cx: &Context<'_, Self>) -> AnyElement {
+        const SHAPES: [FaceShape; 3] = [FaceShape::Round, FaceShape::Square, FaceShape::Wide];
+        let s = self.studio.read(cx).settings();
+        let (ids, names): (Vec<String>, Vec<String>) = self.cameras.iter().cloned().unzip();
+        let used = ids.iter().position(|id| *id == s.camera).unwrap_or_default();
+        let chosen = if s.webcam { used } else { ids.len() };
+        let names = names.into_iter().chain([words.none().to_owned()]).collect();
+        let camera = move |screen: &mut Self, to: usize, cx: &mut Context<'_, Self>| {
+            let id = ids.get(to).cloned();
+            screen.studio.update(cx, |studio, cx| {
+                studio.change_settings(|settings| settings.webcam = id.is_some(), cx);
+                if let Some(id) = id {
+                    studio.choose_camera(id, cx);
                 }
-            })
-            .collect()
+            });
+        };
+        let camera = OptionRow::new(words.webcam(), Self::one_of("camera", names, chosen, camera, cx));
+        let shape = move |screen: &mut Self, to: usize, cx: &mut Context<'_, Self>| {
+            screen.studio.update(cx, |studio, cx| studio.change_face(|face| face.look.shape = SHAPES[to], cx));
+        };
+        let shapes = [words.round(), words.square(), words.wide()].map(str::to_owned).to_vec();
+        let now = SHAPES.iter().position(|shape| *shape == s.face.look.shape).unwrap_or_default();
+        let shape = OptionRow::new(words.shape(), Self::one_of("shape", shapes, now, shape, cx));
+        let flip = change(cx, |screen: &mut Self, on: &bool, _, cx| {
+            let on = *on;
+            screen.studio.update(cx, |studio, cx| studio.change_face(|face| face.look.mirrored = on, cx));
+        });
+        let mirror = OptionRow::new(words.mirror(), Switch::new("mirrored", s.face.look.mirrored, flip));
+        let open = Button::new("set-up", words.set_up_camera()).tone(Tone::Secondary).size(ButtonSize::Small);
+        let details = act(cx, |_: &mut Self, _, cx| cx.emit(PreferencesEvent::Camera));
+        let more = OptionRow::new(words.camera_details(), open.on_click(details));
+        let ids: Vec<String> =
+            std::iter::once(String::new()).chain(self.microphones.iter().map(|(id, _)| id.clone())).collect();
+        let names = std::iter::once(words.default_microphone().to_owned())
+            .chain(self.microphones.iter().map(|(_, name)| name.clone()))
+            .collect();
+        let now = ids.iter().position(|id| *id == s.microphone_id).unwrap_or_default();
+        let microphone = move |screen: &mut Self, to: usize, cx: &mut Context<'_, Self>| {
+            let id = ids[to].clone();
+            screen.studio.update(cx, |studio, cx| studio.choose_microphone(id, cx));
+        };
+        let microphone = OptionRow::new(words.microphone(), Self::one_of("microphone", names, now, microphone, cx));
+        Self::group(
+            Some(words.webcam()),
+            [
+                camera.icon(Icon::VideoCamera),
+                shape.icon(Icon::Round),
+                mirror.icon(Icon::Mirror).detail(words.mirrored_hint()),
+                more.icon(Icon::Gear).detail(words.camera_details_hint()),
+                microphone.icon(Icon::Microphone),
+            ],
+            cx,
+        )
     }
 
-    #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
-    fn rows(&self, words: Words, cx: &Context<'_, Self>) -> Vec<OptionRow> {
+    fn camera_and_keys(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let s = self.studio.read(cx).settings();
+        let keys = [
+            Self::choice(
+                "keys-which",
+                words.which_keys(),
+                &[(false, words.only_shortcuts().to_owned()), (true, words.everything_typed().to_owned())],
+                s.keys_typed,
+                |s, v| s.keys_typed = v,
+                cx,
+            )
+            .icon(Icon::Keys),
+            Self::choice(
+                "keys-size",
+                words.size_of_it(),
+                &[
+                    (KeysSize::Small, words.small().to_owned()),
+                    (KeysSize::Medium, words.medium().to_owned()),
+                    (KeysSize::Large, words.large().to_owned()),
+                ],
+                s.keys_size,
+                |s, v| s.keys_size = v,
+                cx,
+            )
+            .icon(Icon::Resize),
+            Self::choice(
+                "keys-stay",
+                words.keys_stay(),
+                &[1, 2, 3].map(|n| (n, words.seconds(n))),
+                s.keys_seconds,
+                |s, v| s.keys_seconds = v,
+                cx,
+            )
+            .icon(Icon::Timer),
+            Self::choice(
+                "keys-look",
+                words.look(),
+                &[
+                    (KeysLook::Filled, words.keys_filled().to_owned()),
+                    (KeysLook::Caps, words.keys_caps().to_owned()),
+                    (KeysLook::Plate, words.keys_plate().to_owned()),
+                ],
+                s.keys_look,
+                |s, v| s.keys_look = v,
+                cx,
+            )
+            .icon(Icon::Palette),
+            Self::choice(
+                "keys-place",
+                words.place(),
+                &[
+                    (KeysPlace::Left, words.bottom_left().to_owned()),
+                    (KeysPlace::Center, words.bottom_center().to_owned()),
+                    (KeysPlace::Right, words.bottom_right().to_owned()),
+                ],
+                s.keys_place,
+                |s, v| (s.keys_place, s.keys_at) = (v, None),
+                cx,
+            )
+            .icon(Icon::LayoutGrid),
+        ];
+        vec![self.devices(words, cx), Self::group(Some(words.pressed_keys()), keys, cx)]
+    }
+
+    fn hotkeys(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let look = Look::of(cx);
+        let d = &look.density;
+        let studio = self.studio.read(cx);
+        let refused = studio.refused_hotkeys();
+        let rows = Deed::ALL.into_iter().map(|deed| {
+            let typing = self.typing == Some(deed);
+            let keys = studio.settings().hotkeys.get(deed);
+            let await_keys = act(cx, move |screen: &mut Self, window, cx| {
+                screen.taken = None;
+                screen.await_keys((!typing).then_some(deed), cx);
+                window.focus(&screen.focus, cx);
+            });
+            let text = hotkey_text(keys);
+            let caps = || text.split(" + ").map(|key| Kbd(key.to_owned().into()).into_any_element()).collect();
+            let shown: Vec<AnyElement> = match (typing, keys.is_empty()) {
+                (true, _) => vec![hint(words.press_new_keys(), cx).into_any_element()],
+                (false, true) => vec![hint(words.not_set(), cx).into_any_element()],
+                (false, false) => caps(),
+            };
+            let name = if keys.is_empty() { words.deed_long(deed).to_owned() } else { text.clone() };
+            let control = div()
+                .id(words.deed_long(deed))
+                .debug_selector(move || name.clone())
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(d.inline_gap)
+                .min_w(look.part.column_label)
+                .cursor_pointer()
+                .on_click(move |_, window, cx| await_keys(window, cx))
+                .children(shown);
+            let row = OptionRow::new(words.deed_long(deed), control);
+            match self.taken {
+                Some((wanted, other)) if wanted == deed => row.warning(words.keys_belong_to(other)),
+                _ if refused.contains(&deed) => row.warning(words.hotkey_taken()),
+                _ => row,
+            }
+        });
+        let rows = OptionList::new(rows.collect::<Vec<_>>());
+        let first = act(cx, |screen: &mut Self, _, cx| {
+            screen.taken = None;
+            screen.await_keys(None, cx);
+            screen.studio.update(cx, Studio::reset_hotkeys);
+        });
+        let title = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().text(&look.text.label_13_strong).child(words.from_any_app()))
+            .child(Button::new("as-at-first", words.as_at_first()).tone(Tone::Link).on_click(first));
+        vec![
+            hint(words.click_hotkey(), cx).into_any_element(),
+            div().flex().flex_col().flex_none().gap(d.row_gap).child(title).child(rows).into_any_element(),
+        ]
+    }
+
+    fn files(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
         let studio = self.studio.read(cx);
         let s = studio.settings();
-        let megabytes = [20, 50, 10].map(|n| (n, format!("{n} MB")));
-        match self.page {
-            Page::Hotkeys => self.hotkeys(words, cx),
-            Page::Look => self.look_rows(words, cx),
-            Page::Camera => {
-                let open = act(cx, |_: &mut Self, _, cx| cx.emit(PreferencesEvent::Camera));
-                let open =
-                    Button::new("camera", words.set_up_camera()).icon(Icon::Gear).tone(Tone::Secondary).on_click(open);
-                vec![
-                    Self::flag("webcam", words.webcam(), s.webcam, |s, v| s.webcam = v, cx),
-                    OptionRow::new(words.camera_details(), open).detail(words.camera_details_hint()),
-                    Self::flag("keys", words.keys(), s.keys, |s, v| s.keys = v, cx)
-                        .detail(words.keys_off_for_passwords()),
-                    Self::choice(
-                        "keys-place",
-                        words.keys_place(),
-                        &[
-                            (KeysPlace::Center, words.bottom_center().to_owned()),
-                            (KeysPlace::Left, words.bottom_left().to_owned()),
-                            (KeysPlace::Right, words.bottom_right().to_owned()),
-                        ],
-                        s.keys_place,
-                        |s, v| s.keys_place = v,
-                        cx,
-                    ),
-                    Self::choice(
-                        "keys-look",
-                        words.keys_look(),
-                        &[
-                            (KeysLook::Filled, words.keys_filled().to_owned()),
-                            (KeysLook::Caps, words.keys_caps().to_owned()),
-                            (KeysLook::Plate, words.keys_plate().to_owned()),
-                        ],
-                        s.keys_look,
-                        |s, v| s.keys_look = v,
-                        cx,
-                    ),
-                    Self::flag("clicks", words.clicks(), s.clicks, |s, v| s.clicks = v, cx).detail(words.clicks_hint()),
-                    Self::flag("pointer", words.pointer(), s.pointer, |s, v| s.pointer = v, cx)
-                        .detail(words.pointer_on_pictures()),
-                ]
-            }
-            Page::Recording => vec![
-                Self::choice(
-                    "manner",
-                    words.start_with(),
-                    &[(false, words.quick_video().to_owned()), (true, words.edit_first().to_owned())],
-                    s.edit_first,
-                    |s, v| s.edit_first = v,
-                    cx,
-                )
-                .detail(words.edit_first_hint()),
-                Self::choice(
-                    "fps",
-                    words.pictures_a_second(),
-                    &[(15, "15".to_owned()), (30, "30".to_owned()), (60, "60".to_owned())],
-                    s.fps,
-                    |s, v| s.fps = v,
-                    cx,
-                )
-                .detail(words.smoother_and_larger()),
-                Self::choice(
-                    "delay",
-                    words.count_down(),
-                    &[(0, words.none().to_owned()), (3, words.seconds(3)), (5, words.seconds(5))],
-                    s.delay,
-                    |s, v| s.delay = v,
-                    cx,
-                ),
-                Self::flag("fades", words.marks_fade(), s.ink_fades, |s, v| s.ink_fades = v, cx),
-                Self::choice("limit", words.limit_of_fit(), &megabytes, s.limit_mb, |s, v| s.limit_mb = v, cx)
-                    .detail(words.limit_hint()),
-            ],
-            Page::Files => vec![
-                Self::folder(
-                    "picture-folder",
-                    words.picture_folder(),
-                    studio.picture_folder(),
-                    |s, path| s.picture_folder = path,
-                    cx,
-                ),
-                Self::folder(
-                    "video-folder",
-                    words.video_folder(),
-                    studio.video_folder(),
-                    |s, path| s.video_folder = path,
-                    cx,
-                ),
-                Self::choice(
-                    "naming",
-                    words.file_name(),
-                    &[
-                        (Naming::Time, words.name_time().to_owned()),
-                        (Naming::WindowAndTime, words.name_window().to_owned()),
-                    ],
-                    s.naming,
-                    |s, v| s.naming = v,
-                    cx,
-                ),
-                Self::choice(
-                    "keep",
-                    words.throw_away(),
-                    &[(0, words.never().to_owned()), (30, words.after_days(30)), (90, words.after_days(90))],
-                    s.keep_days,
-                    |s, v| s.keep_days = v,
-                    cx,
-                )
-                .detail(words.throw_away_hint()),
-            ],
-            Page::General => vec![
-                Self::choice(
-                    "after-picture",
-                    words.after_a_picture(),
-                    &[
-                        (AfterPicture::Tools, words.after_tools().to_owned()),
-                        (AfterPicture::Copy, words.after_copy().to_owned()),
-                        (AfterPicture::Save, words.after_save().to_owned()),
-                    ],
-                    s.after_picture,
-                    |s, v| s.after_picture = v,
-                    cx,
-                ),
-                Self::choice(
-                    "language",
-                    words.language(),
-                    &[(Language::English, "English".to_owned()), (Language::Vietnamese, "Tiếng Việt".to_owned())],
-                    s.language,
-                    |s, v| s.language = v,
-                    cx,
-                ),
-                OptionRow::new(
-                    words.open_at_login(),
-                    Switch::new(
-                        "open-at-login",
-                        s.open_at_login,
-                        change(cx, |screen: &mut Self, on: &bool, _, cx| {
-                            let on = *on;
-                            screen.set(|settings| settings.open_at_login = on, cx);
-                        }),
-                    ),
-                )
-                .detail(words.open_at_login_hint()),
-                OptionRow::new(
-                    words.sounds(),
-                    Switch::new(
-                        "sounds",
-                        s.sounds,
-                        change(cx, |screen: &mut Self, on: &bool, _, cx| {
-                            let on = *on;
-                            screen.set(|settings| settings.sounds = on, cx);
-                        }),
-                    ),
-                )
-                .detail(words.sounds_hint()),
-                Self::choice(
-                    "card",
-                    words.quick_card(),
-                    &[(8, words.seconds(8)), (15, words.seconds(15)), (0, words.until_closed().to_owned())],
-                    s.card_seconds,
-                    |s, v| s.card_seconds = v,
-                    cx,
-                ),
-            ],
+        let names =
+            [(Naming::Time, words.name_time().to_owned()), (Naming::WindowAndTime, words.name_window().to_owned())];
+        let places = [
+            Self::folder("videos", words, words.videos(), studio.video_folder(), |s, path| s.video_folder = path, cx)
+                .icon(Icon::Folder),
+            Self::folder(
+                "pictures",
+                words,
+                words.pictures(),
+                studio.picture_folder(),
+                |s, path| s.picture_folder = path,
+                cx,
+            )
+            .icon(Icon::Camera),
+            Self::choice("naming", words.file_names(), &names, s.naming, |s, v| s.naming = v, cx)
+                .icon(Icon::Text)
+                .detail(crate::clock::stamp()),
+        ];
+        let kinds = [
+            Self::choice(
+                "video-kind",
+                words.video(),
+                &[(false, "MP4".to_owned()), (true, "GIF".to_owned())],
+                s.gif,
+                |s, v| s.gif = v,
+                cx,
+            )
+            .icon(Icon::Record),
+            Self::choice(
+                "picture-kind",
+                words.picture(),
+                &[(false, "PNG".to_owned()), (true, "JPEG".to_owned())],
+                s.jpeg,
+                |s, v| s.jpeg = v,
+                cx,
+            )
+            .icon(Icon::Camera),
+        ];
+        let space = self.space.clone().unwrap_or_default();
+        let free = space.free.map_or_else(|| "?".to_owned(), gigabytes);
+        let used = match &self.space {
+            Some(space) => words.used_and_free(&gigabytes(space.used), &free),
+            None => words.counting_space().to_owned(),
+        };
+        let spread = act(cx, |screen: &mut Self, _, cx| {
+            screen.spread = true;
+            cx.notify();
+        });
+        let spread = Button::new("look-at-space", words.look_at_it())
+            .tone(Tone::Secondary)
+            .size(ButtonSize::Small)
+            .on_click(spread);
+        let used = OptionRow::new(words.used_by_files(), spread).icon(Icon::Disk).detail(used);
+        if self.spread {
+            // in the place of the page: below it, nobody would see that something has come
+            let back = act(cx, |screen: &mut Self, _, cx| screen.show(Page::Files, cx));
+            let back = Button::new("back", words.files()).icon(Icon::Undo2).tone(Tone::Ghost).on_click(back);
+            let back = div().flex().flex_none().child(back).into_any_element();
+            return std::iter::once(back).chain(self.space_page(&space, &free, words, cx)).collect();
         }
+        vec![Self::group(None, places, cx), Self::group(None, kinds, cx), Self::group(None, [used], cx)]
+    }
+
+    /// What the files take one by one, and what can go.
+    fn space_page(&self, space: &Space, free: &str, words: Words, cx: &Context<'_, Self>) -> [AnyElement; 3] {
+        let look = Look::of(cx);
+        let studio = self.studio.read(cx);
+        let s = studio.settings();
+        let heap = |id: &'static str, name: &'static str, (paths, bytes): &(Vec<PathBuf>, u64)| {
+            let (count, paths) = (paths.len(), paths.clone());
+            let delete = act(cx, move |screen: &mut Self, _, cx| {
+                let paths = paths.clone();
+                screen.studio.update(cx, |studio, cx| studio.discard(paths, cx));
+            });
+            let button = Button::new(id, words.delete())
+                .icon(Icon::Trash)
+                .tone(Tone::Secondary)
+                .size(ButtonSize::Small)
+                .disabled(count == 0)
+                .on_click(delete);
+            (OptionRow::new(name, button), words.files_and_size(count, &gigabytes(*bytes)))
+        };
+        let (tracks, taken) = heap("tracks", words.tracks_of_exported(), &space.tracks);
+        let (old, old_size) = heap("old-videos", words.old_videos(), &space.old);
+        let folder = studio.picture_folder().to_owned();
+        let show = act(cx, move |screen: &mut Self, _, cx| {
+            screen.studio.update(cx, |studio, cx| studio.show(&folder, cx));
+        });
+        let show = Button::new("show-files", words.show_files())
+            .icon(Icon::Folder)
+            .tone(Tone::Secondary)
+            .size(ButtonSize::Small)
+            .on_click(show);
+        #[allow(clippy::cast_precision_loss, reason = "a bar needs no more than its rough length")]
+        let part = space.used as f32 / space.free.map_or(space.used, |free| free + space.used).max(1) as f32;
+        let tone = if part > 0.9 { ProgressTone::Warning } else { ProgressTone::Success };
+        let room = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(look.density.row_gap)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text(&look.text.heading_16).child(words.used_by_recordings(&gigabytes(space.used))))
+                    .child(hint(words.still_free(free), cx)),
+            )
+            .child(Progress(part, tone))
+            .into_any_element();
+        let days = [(0, words.never().to_owned()), (30, words.after_days(30)), (90, words.after_days(90))];
+        let goes = [
+            tracks.icon(Icon::Cut).detail(format!("{taken}. {}", words.tracks_hint())),
+            old.icon(Icon::Record).detail(old_size),
+            OptionRow::new(words.pictures(), show).icon(Icon::Camera).detail(gigabytes(space.pictures)),
+        ];
+        let alone = [
+            Self::flag("tracks-go", words.tracks_go(), s.tracks_go, |s, v| s.tracks_go = v, cx)
+                .icon(Icon::Timer)
+                .detail(words.tracks_go_hint()),
+            Self::choice("keep", words.throw_away(), &days, s.keep_days, |s, v| s.keep_days = v, cx)
+                .icon(Icon::Trash)
+                .detail(words.throw_away_hint()),
+        ];
+        [room, Self::group(None, goes, cx), Self::group(Some(words.by_itself()), alone, cx)]
+    }
+}
+
+/// A large size as a person reads it.
+pub fn gigabytes(bytes: u64) -> String {
+    let tenths = |unit: u64| (bytes * 10 / unit / 10, bytes * 10 / unit % 10);
+    if bytes >= 1_000_000_000 {
+        let (whole, tenth) = tenths(1_000_000_000);
+        format!("{whole}.{tenth} GB")
+    } else {
+        format!("{} MB", bytes.div_ceil(1_000_000))
     }
 }
 
@@ -395,15 +796,24 @@ impl Render for PreferencesScreen {
         let words = self.studio.read(cx).words();
         let names = [
             words.general(),
-            words.look(),
-            words.recording_and_export(),
+            words.look_of_the_app(),
+            words.recording(),
             words.camera_and_keys(),
             words.hotkeys(),
             words.files(),
         ];
         let page = PAGES.iter().position(|page| *page == self.page).unwrap_or_default();
-        let foot = if self.page == Page::Hotkeys { words.click_hotkey() } else { words.applies_at_once() };
-        WindowFrame::new().child(title_bar(words.settings(), |window, _| window.remove_window(), cx)).child(
+        let content = match self.page {
+            Page::General => self.general(words, cx),
+            Page::Look => self.look(words, cx),
+            Page::Recording => self.recording(words, cx),
+            Page::Camera => self.camera_and_keys(words, cx),
+            Page::Hotkeys => self.hotkeys(words, cx),
+            Page::Files => self.files(words, cx),
+        };
+        let title = title_bar(words.settings(), |window, _| window.remove_window(), cx)
+            .minimize(|window, _| window.minimize_window());
+        WindowFrame::new().child(title).child(
             div()
                 .id("preferences")
                 .track_focus(&self.focus)
@@ -414,10 +824,7 @@ impl Render for PreferencesScreen {
                 .child(WindowNav::new(
                     names,
                     page,
-                    change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
-                        screen.page = PAGES[*chosen];
-                        screen.await_keys(None, cx);
-                    }),
+                    change(cx, |screen: &mut Self, chosen: &usize, _, cx| screen.show(PAGES[*chosen], cx)),
                 ))
                 .child(
                     div()
@@ -427,11 +834,9 @@ impl Render for PreferencesScreen {
                         .flex_1()
                         .min_w_0()
                         .overflow_y_scroll()
-                        .gap(d.section_gap)
-                        .p(d.region_gap)
-                        .child(div().text(&look.text.heading_20).child(names[page]))
-                        .child(OptionList::new(self.rows(words, cx)))
-                        .child(hint(foot, cx)),
+                        .gap(d.region_gap)
+                        .p(d.card_padding)
+                        .children(content),
                 ),
         )
     }

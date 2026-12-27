@@ -8,7 +8,7 @@ use std::time::Duration;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::library::{Entry, Kind};
 use arrodes_core::port::{PortResult, System};
-use arrodes_core::project::SCREEN;
+use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::steps::Steps;
 use gpui_kit::{Context, RenderImage, SharedString};
 
@@ -26,6 +26,10 @@ pub struct Thumb {
     /// `None` when the file cannot be read.
     pub image: Option<Arc<RenderImage>>,
     pub tag: SharedString,
+    /// How large the file is; nothing for a folder.
+    pub bytes: u64,
+    /// It can still be edited, and no video was made of it yet.
+    pub unexported: bool,
     /// Goes along with the pointer when the file is dragged.
     pub small: Option<Arc<Bitmap>>,
 }
@@ -98,6 +102,10 @@ fn read(system: &System, entry: &Entry) -> Thumb {
         }
     };
     let picture = picture.ok().map(|picture| picture.fitted(WIDTH, HEIGHT));
+    let bytes = if entry.kind == Kind::Video { system.library.size(&entry.path) } else { 0 };
+    let project =
+        || system.library.read_text(&Project::file(&entry.path)).ok().and_then(|text| Project::from_text(&text));
+    let unexported = entry.kind == Kind::Project && !project().is_some_and(|project| project.exported);
     let small = picture.as_ref().map(|picture| Arc::new(picture.fitted(DRAGGED.0, DRAGGED.1)));
-    Thumb { image: picture.as_ref().map(to_image), tag: tag.into(), small }
+    Thumb { image: picture.as_ref().map(to_image), tag: tag.into(), bytes, unexported, small }
 }

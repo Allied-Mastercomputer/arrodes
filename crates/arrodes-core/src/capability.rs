@@ -20,6 +20,8 @@ impl Support {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     pub window_capture: Support,
+    /// The menus and dialogs of an app are in its video too.
+    pub app_menus: Support,
     pub system_audio: Support,
     pub global_hotkeys: Support,
     /// Key presses and clicks made in other applications.

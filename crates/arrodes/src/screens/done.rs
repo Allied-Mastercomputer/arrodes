@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, Icon, Look, Note, NoteTone, OptionList, OptionRow, PanelSide, Segmented, Styling, Switch,
-    Toast, Tone, ToolButton, Toolbar, TrimStrip, WindowBar, WindowFrame, WindowPanel, WindowStage,
+    Button, ButtonSize, ChipGroup, Icon, Look, Note, NoteTone, OptionList, OptionRow, PanelSide, Segmented, Styling,
+    Switch, Toast, Tone, ToolButton, Toolbar, TrimStrip, WindowBar, WindowFrame, WindowPanel, WindowStage,
 };
 use arrodes_core::export::{Choice, Format};
 use gpui_kit::{
@@ -70,13 +70,18 @@ impl DoneScreen {
         let reading = path.clone();
         let size = studio.read(cx).system().library.size(&path);
         studio.update(cx, |studio, cx| {
+            let gif = studio.settings().gif;
             let (limit, fit, fps) = (studio.settings().limit(), studio.settings().fit_limit, studio.settings().fps);
             studio.read_film(reading, STRIP, HEIGHT, cx, move |_, read, cx| {
                 let _ = screen.update(cx, |screen, cx| {
                     if let Some((film, pictures)) = read {
                         // the video as it is would be refused, so it has to be made smaller first
                         screen.as_it_is = !fit || size <= limit;
-                        screen.choice = Some(Choice::new(film.length, limit, fit, fps));
+                        let mut choice = Choice::new(film.length, limit, fit, fps);
+                        if gif {
+                            choice.format = Format::Gif;
+                        }
+                        screen.choice = Some(choice);
                         screen.strip = pictures.iter().map(to_image).collect();
                     } else {
                         screen.unreadable = true;
@@ -188,26 +193,24 @@ impl DoneScreen {
         .marks(self.studio.read(cx).marked_in(&self.path).iter().map(|at| to_step(*at)));
         let marked: Vec<String> = self.studio.read(cx).marked_in(&self.path).iter().map(|at| clock(*at)).collect();
         let marked = (!marked.is_empty()).then(|| hint(words.marked_moments(&marked.join(", ")), cx));
-        let marks = (0..=4_u32).map(|i| hint(clock(length * i / 4), cx)).collect::<Vec<_>>();
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .gap(d.stack_gap)
+            .gap(d.row_gap)
             .p(d.panel_padding)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap(d.row_gap)
                     .child(div().text(&look.text.label_13_strong).child(words.trim_hint()))
                     .children(marked)
-                    .child(hint(words.kept_part(&clock(cut.from), &clock(cut.to), &clock(cut.length())), cx)),
+                    .child(div().flex_1())
+                    .child(hint(clock(cut.length()), cx)),
             )
             // as high as its pictures: a column would press it together
             .child(div().flex_none().w_full().child(strip))
-            .child(div().flex().items_center().justify_between().children(marks))
     }
 
     fn quality(&self, choice: &Choice, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -292,14 +295,18 @@ impl Render for DoneScreen {
                 window.remove_window();
             }
         };
-        let title = title_bar(name, close, cx);
+        let another = Button::new("another", words.record_another())
+            .icon_only(Icon::Record)
+            .tone(Tone::Ghost)
+            .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(DoneEvent::RecordAnother)));
+        let title = title_bar(name, close, cx).action(another).minimize(|window, _| window.minimize_window());
         let ready = self.choice.as_ref().is_some_and(|choice| choice.plan().is_some()) && !self.writing;
         let copy = if self.writing {
             words.writing()
         } else if self.copied {
             words.copied()
         } else if self.as_it_is {
-            words.copy()
+            words.copy_the_video()
         } else {
             words.copy_and_save()
         };
@@ -326,43 +333,45 @@ impl Render for DoneScreen {
         let formats = self.choice.map(|choice| {
             let kind = ChipGroup::new(
                 "format",
-                [words.video_mp4(), words.picture_gif()],
+                ["MP4", "GIF"],
                 usize::from(choice.format == Format::Gif),
                 change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
                     screen.choose(|choice| choice.format = [Format::Mp4, Format::Gif][*chosen], cx);
                 }),
             );
-            let sizes = change(cx, |screen: &mut Self, on: &bool, _, cx| {
-                screen.sizes = *on;
+            let sizes = act(cx, |screen: &mut Self, _, cx| {
+                screen.sizes = !screen.sizes;
                 cx.notify();
             });
-            let sizes = Chip::new("sizes", words.video_size(), self.sizes, sizes).icon(Icon::Gear);
-            let note = match (choice.format, choice.size()) {
-                (Format::Mp4, Some(bytes)) => words.about_size(bytes),
-                (Format::Mp4, None) => words.does_not_fit().to_owned(),
-                _ => String::new(),
+            let sizes = Button::new("sizes", words.video_size())
+                .icon_only(Icon::Gear)
+                .tone(Tone::Ghost)
+                .size(ButtonSize::Small)
+                .on_click(sizes);
+            let note = match (choice.format, choice.quality(), choice.size()) {
+                (Format::Mp4, Some(quality), Some(bytes)) => words.video_facts(quality.max_height, quality.fps, bytes),
+                (Format::Mp4, ..) => words.does_not_fit().to_owned(),
+                _ => words.gif_no_sound().to_owned(),
             };
-            div().flex().items_center().gap(d.row_gap).child(kind).child(sizes).child(hint(note, cx))
+            div().flex().items_center().gap(d.row_gap).child(kind).child(hint(note, cx)).child(sizes)
         });
         let bar = WindowBar::bottom()
             .children(formats)
             .end(
-                Button::new("another", words.record_another())
-                    .icon_only(Icon::Record)
-                    .tone(Tone::Ghost)
-                    .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(DoneEvent::RecordAnother))),
+                Button::new("folder", words.folder())
+                    .icon(Icon::Folder)
+                    .tone(Tone::Secondary)
+                    .size(ButtonSize::Large)
+                    .on_click(act(cx, |screen: &mut Self, _, cx| {
+                        screen.studio.update(cx, |studio, cx| {
+                            let folder = studio.video_folder().to_owned();
+                            studio.show(&folder, cx);
+                        });
+                    })),
             )
-            .end(Button::new("folder", words.folder()).icon(Icon::Folder).tone(Tone::Secondary).on_click(act(
-                cx,
-                |screen: &mut Self, _, cx| {
-                    screen.studio.update(cx, |studio, cx| {
-                        let folder = studio.video_folder().to_owned();
-                        studio.show(&folder, cx);
-                    });
-                },
-            )))
             .end(
                 Button::new("copy", copy)
+                    .size(ButtonSize::Large)
                     .tone(Tone::Accent)
                     .icon(Icon::Copy)
                     .disabled(!ready)

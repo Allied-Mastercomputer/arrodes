@@ -29,6 +29,42 @@ pub enum Appearance {
     System,
 }
 
+/// How large pressed keys are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeysSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl KeysSize {
+    /// How many times as large as the middle one.
+    #[must_use]
+    pub fn factor(self) -> f64 {
+        match self {
+            Self::Small => 0.7,
+            Self::Medium => 1.0,
+            Self::Large => 1.5,
+        }
+    }
+}
+
+/// Everything about how pressed keys are shown, in a video that is recorded and in one that is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeysStyle {
+    pub place: KeysPlace,
+    /// Their middle in thousandths of the video, when they were dragged. It counts more than the place.
+    pub at: Option<(u32, u32)>,
+    pub look: KeysLook,
+    pub size: KeysSize,
+    /// Seconds they stay after the last press.
+    pub seconds: u64,
+    /// Also letters that are typed, and not shortcuts alone.
+    pub typed: bool,
+}
+
 /// Where pressed keys are shown in a video, along its lower edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -88,10 +124,12 @@ pub enum Deed {
     Draw,
     /// Marks this moment of the recording.
     Mark,
+    /// Records what is done step by step, or ends that.
+    Steps,
 }
 
 impl Deed {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Picture,
         Self::Video,
         Self::Replay,
@@ -100,6 +138,7 @@ impl Deed {
         Self::Pause,
         Self::Draw,
         Self::Mark,
+        Self::Steps,
     ];
 }
 
@@ -112,10 +151,11 @@ pub struct Hotkeys {
     pub replay: String,
     pub last_region: String,
     pub hide_keys: String,
-    /// Empty at first, as are the next two: they are wanted by few.
+    /// Empty at first, as are the next ones: they are wanted by few.
     pub pause: String,
     pub draw: String,
     pub mark: String,
+    pub steps: String,
 }
 
 impl Default for Hotkeys {
@@ -130,6 +170,7 @@ impl Default for Hotkeys {
             pause: String::new(),
             draw: String::new(),
             mark: String::new(),
+            steps: String::new(),
         }
     }
 }
@@ -146,6 +187,7 @@ impl Hotkeys {
             Deed::Pause => &self.pause,
             Deed::Draw => &self.draw,
             Deed::Mark => &self.mark,
+            Deed::Steps => &self.steps,
         }
     }
 
@@ -165,6 +207,7 @@ impl Hotkeys {
             Deed::Pause => &mut self.pause,
             Deed::Draw => &mut self.draw,
             Deed::Mark => &mut self.mark,
+            Deed::Steps => &mut self.steps,
         } = keys;
         Ok(())
     }
@@ -345,7 +388,28 @@ pub struct Settings {
     /// Seconds the card after a picture stays; zero for until it is closed.
     pub card_seconds: u64,
     pub keys_place: KeysPlace,
+    /// Where the person dragged them: their middle, in thousandths of the video. It counts more than the place above.
+    pub keys_at: Option<(u32, u32)>,
     pub keys_look: KeysLook,
+    pub keys_size: KeysSize,
+    /// Seconds pressed keys stay in the video.
+    pub keys_seconds: u64,
+    /// Typed letters are shown too, and not shortcuts alone.
+    pub keys_typed: bool,
+    /// A ring goes along with the pointer all the time.
+    pub halo: bool,
+    /// Closing the main window ends the app, which else goes on in the tray.
+    pub close_quits: bool,
+    /// A finished video is told by a small card, and not opened at once.
+    pub card_after_video: bool,
+    /// Pictures are saved as JPEG.
+    pub jpeg: bool,
+    /// Videos are offered as GIF first.
+    pub gif: bool,
+    /// The parts of an edited recording go to the bin once a video was made of them.
+    pub tracks_go: bool,
+    /// It is asked before a recording for which the microphone cannot be heard.
+    pub asks_voice: bool,
     /// Where pictures and steps go; empty for the folder the system proposes.
     pub picture_folder: PathBuf,
     /// Where videos go; empty for the folder the system proposes.
@@ -395,7 +459,18 @@ impl Default for Settings {
             replay_seconds: 30,
             card_seconds: 8,
             keys_place: KeysPlace::default(),
+            keys_at: None,
             keys_look: KeysLook::default(),
+            keys_size: KeysSize::default(),
+            keys_seconds: 2,
+            keys_typed: true,
+            halo: false,
+            close_quits: false,
+            card_after_video: false,
+            jpeg: false,
+            gif: false,
+            tracks_go: false,
+            asks_voice: true,
             picture_folder: PathBuf::new(),
             video_folder: PathBuf::new(),
             naming: Naming::default(),
@@ -442,6 +517,19 @@ impl Settings {
             keys: self.keys,
             clicks: self.clicks,
             webcam: self.webcam,
+            halo: self.halo,
+        }
+    }
+
+    #[must_use]
+    pub fn keys_style(&self) -> KeysStyle {
+        KeysStyle {
+            place: self.keys_place,
+            at: self.keys_at,
+            look: self.keys_look,
+            size: self.keys_size,
+            seconds: self.keys_seconds,
+            typed: self.keys_typed,
         }
     }
 

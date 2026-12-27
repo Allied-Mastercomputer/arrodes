@@ -2,6 +2,7 @@
 //! closes their windows.
 
 mod applive;
+mod ask;
 mod bar;
 mod camera;
 mod card;
@@ -12,8 +13,10 @@ mod draw;
 mod editor;
 mod face;
 mod fly;
+mod halo;
 mod home;
 mod ink;
+mod keys;
 mod library;
 mod live;
 #[cfg(test)]

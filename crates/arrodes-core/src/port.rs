@@ -16,7 +16,7 @@ use crate::health::Health;
 use crate::part::Part;
 use crate::project::Project;
 use crate::repository::{LibraryRepository, SettingsRepository};
-use crate::settings::{Deed, Hotkeys, KeysLook, KeysPlace};
+use crate::settings::{Appearance, Deed, Hotkeys, KeysLook, KeysPlace, KeysStyle};
 use crate::steps::Action;
 
 /// Why the system could not do what was asked.
@@ -26,6 +26,8 @@ pub enum PortError {
     EmptyArea,
     #[error("this system cannot do that")]
     Unsupported,
+    #[error("no tab was chosen")]
+    NoTab,
     #[error("the disk is full")]
     NoRoom,
     #[error("{what}: {why}")]
@@ -115,6 +117,8 @@ pub trait Screen: Send + Sync {
     /// A small picture of it, at most as large as asked, also of a window that is covered. `None` when it shows nothing now, as one
     /// that is minimised, or when the system does not allow it. It takes a moment: never from the thread of the interface.
     fn preview(&self, what: Seen, size: (u32, u32)) -> Option<Bitmap>;
+    /// Brings the window of another program to the front.
+    fn bring_forward(&self, _: u64) {}
 }
 
 /// Puts things where the person can paste them.
@@ -135,6 +139,8 @@ pub struct Extras {
     pub keys: bool,
     pub clicks: bool,
     pub webcam: bool,
+    /// A ring around the pointer, all the time.
+    pub halo: bool,
 }
 
 /// What to record.
@@ -153,6 +159,9 @@ pub struct RecordPlan {
     pub keys_look: KeysLook,
     /// The microphone that is heard; `None` for the one the system uses.
     pub microphone: Option<String>,
+    /// The colours of the app, for what is shown elsewhere while it records, as the page that asks for a tab.
+    pub theme: String,
+    pub appearance: Appearance,
 }
 
 /// What a finished recording was like.
@@ -181,6 +190,16 @@ pub trait Take: Send {
     fn mark(&mut self);
     /// The face from now on; `None` for a video without one.
     fn show_face(&mut self, face: Option<Face>);
+    /// The keys that are in the video now, as they are written there.
+    fn keys(&self) -> Option<String> {
+        None
+    }
+    /// How the keys are shown from now on.
+    fn style_keys(&mut self, _: KeysStyle) {}
+    /// Goes on with another microphone; `None` is the one the system uses.
+    fn change_microphone(&mut self, _: Option<String>) {}
+    /// Goes on with so many pictures a second.
+    fn change_rate(&mut self, _: u32) {}
     /// How it is doing. It is asked often and answers at once.
     fn health(&self) -> Health;
     fn finish(self: Box<Self>) -> PortResult<Report>;
@@ -209,6 +228,16 @@ pub trait Microphone: Send + Sync {
     fn problem(&self, id: Option<&str>) -> Option<String>;
     /// All that are plugged in, each with its name in the system and the one a person reads. It may take a moment.
     fn all(&self) -> Vec<(String, String)>;
+    /// Listens until what is returned is dropped, and tells how loud it is, from 0 to 1. `None` when that cannot be told.
+    fn listen(&self, _: Option<&str>) -> Option<Box<dyn Loudness>> {
+        None
+    }
+}
+
+/// A microphone that is listened to, and not recorded.
+pub trait Loudness: Send {
+    /// The loudest since it was asked last, from 0 to 1.
+    fn now(&self) -> f32;
 }
 
 /// The browsers that can share one of their tabs.
@@ -276,6 +305,10 @@ pub trait Files: Send + Sync {
     /// `picture` goes along with the pointer.
     /// Whether another program has taken them.
     fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<bool>;
+    /// Opens the settings of the system in which the camera is allowed or kept from apps.
+    fn open_camera_privacy(&self) -> PortResult<()> {
+        Err(PortError::Unsupported)
+    }
 }
 
 /// What reaches the app from outside its windows.
@@ -325,6 +358,8 @@ pub const IN_TRAY: &str = "--tray";
 
 /// How often the app looks for calls and moves the countdown on. Short enough that a hotkey feels immediate.
 pub const POLL: Duration = Duration::from_millis(40);
+/// How often a window looks for a new picture of the camera: well below the time between two of them.
+pub const GLANCE: Duration = Duration::from_millis(10);
 
 /// Plays the short sounds of the app.
 pub trait Speaker: Send + Sync {

@@ -5,3 +5,9 @@
 pub fn stamp() -> String {
     jiff::Zoned::now().strftime("%Y-%m-%d %H.%M.%S").to_string()
 }
+
+/// The same without the day and the seconds, such as `14:05`, for a person to read.
+#[must_use]
+pub fn time_of_day() -> String {
+    jiff::Zoned::now().strftime("%H:%M").to_string()
+}

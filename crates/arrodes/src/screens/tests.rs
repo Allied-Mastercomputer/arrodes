@@ -168,22 +168,35 @@ fn recording() -> Project {
     project.edit.split(95_000);
     project.edit.zooms.push(Zoom { when: Stretch { from: 20_000, to: 56_000 }, scale: 2.0, middle: None });
     let when = Stretch { from: 26_000, to: 70_000 };
-    project.edit.veils.push(Veil { name: "Phone number".into(), when, left: 0.2, top: 0.4, width: 0.2, height: 0.1 });
+    project.edit.veils.push(Veil {
+        name: "Phone number".into(),
+        when,
+        look: Default::default(),
+        left: 0.2,
+        top: 0.4,
+        width: 0.2,
+        height: 0.1,
+    });
     project
 }
 
 fn draw_all(album: &mut Album) {
     let look = album.cx.update(|cx| Look::of(cx));
     let part = &look.part;
-    let dialog = size(part.window_dialog_width, part.window_dialog_height);
+    // as large as the desk opens them
+    let home = part.window_dialog_height + look.density.control_sm + look.density.row_gap;
+    let home = size(part.window_dialog_width, home);
+    let around = look.density.card_padding;
+    let dialog = size(part.dialog_width + around + around, part.window_page_height);
     let page_size = size(part.window_page_width, part.window_page_height);
+    let workshop = size(part.window_page_width / 3.0 * 4.0, part.window_page_height / 2.0 * 3.0);
     let desktop = View::of_monitor(&MONITOR, (0, 0)).bounds(DESKTOP).size;
     let studio = album.studio.clone();
     let system = album.cx.update(|cx| studio.read(cx).system().clone());
     let small = album.cx.new(|_| thumbs::Thumbs::new(system));
 
     let s = studio.clone();
-    album.take("01-home", dialog, |window, cx| cx.new(|cx| home::HomeScreen::new(s, window, cx)));
+    album.take("01-home", home, |window, cx| cx.new(|cx| home::HomeScreen::new(s, window, cx)));
     for (name, source, at) in [("02-pick", Source::Region, (420, 300)), ("12-monitors", Source::Monitor, (420, 300))] {
         let other = Monitor { id: 2, area: Area { left: 1280, ..DESKTOP }, primary: false, ..MONITOR };
         let picking = Picking {
@@ -195,7 +208,7 @@ fn draw_all(album: &mut Album) {
         };
         let s = studio.clone();
         album.take(name, desktop, |window, cx| {
-            let state = cx.new(|_| pick::PickState::new(s, picking, at, false));
+            let state = cx.new(|_| pick::PickState::new(s, picking, at, Vec::new()));
             cx.new(|cx| pick::PickScreen::new(state, MONITOR, window, cx))
         });
     }
@@ -204,7 +217,7 @@ fn draw_all(album: &mut Album) {
         cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::There(MONITOR), false, window, cx))
     });
     let s = studio.clone();
-    album.take("03-draw-window", page_size, |window, cx| {
+    album.take("03-draw-window", workshop, |window, cx| {
         cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx))
     });
     let s = studio.clone();
@@ -218,18 +231,18 @@ fn draw_all(album: &mut Album) {
         cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), cx))
     });
     let s = studio.clone();
-    album.take("07-join", page_size, |window, cx| {
+    album.take("07-join", workshop, |window, cx| {
         let mut work = work();
         work.add_picture(page());
         cx.new(|cx| draw::DrawScreen::new(s, work, draw::Place::Window, true, window, cx))
     });
     let s = studio.clone();
     album.take("13-choose-apps", page_size, |window, cx| {
-        cx.new(|cx| choose::ChooseScreen::new(s, Source::Window, window, cx))
+        cx.new(|cx| choose::ChooseScreen::new(s, Source::Window, None, window, cx))
     });
     let s = studio.clone();
     album.take("13-choose-screens", page_size, |window, cx| {
-        cx.new(|cx| choose::ChooseScreen::new(s, Source::Monitor, window, cx))
+        cx.new(|cx| choose::ChooseScreen::new(s, Source::Monitor, None, window, cx))
     });
     let s = studio.clone();
     album.take("14-camera", page_size, |_, cx| cx.new(|cx| camera::CameraScreen::new(s, cx)));
@@ -244,7 +257,7 @@ fn draw_all(album: &mut Album) {
     ];
     std::fs::write(folder.join(EVENTS), Event::write_all(&events)).unwrap();
     let s = studio.clone();
-    album.take("15-editor", page_size, |window, cx| cx.new(|cx| editor::EditorScreen::new(s, folder, window, cx)));
+    album.take("15-editor", workshop, |window, cx| cx.new(|cx| editor::EditorScreen::new(s, folder, window, cx)));
     let s = studio.clone();
     album.take("16-shortcuts", page_size, |window, cx| cx.new(|cx| shortcuts::ShortcutsScreen::new(s, window, cx)));
     let s = studio.clone();
@@ -266,7 +279,7 @@ fn draw_all(album: &mut Album) {
     let s = studio.clone();
     album.take("04-notice", page_size, |window, cx| {
         let told =
-            card::Told { title: "That did not work".into(), lines: vec!["clipboard: busy".into()], folder: true };
+            card::Told { title: "That did not work".into(), lines: vec!["The disk is full".into()], folder: true };
         let told = cx.new(|_| told);
         cx.new(|cx| card::NoticeCard::new(s, told, MONITOR, window, cx))
     });
@@ -278,9 +291,30 @@ fn draw_all(album: &mut Album) {
     album.take("11-settings", page_size, |window, cx| {
         cx.new(|cx| preferences::PreferencesScreen::new(s, preferences::Page::Recording, window, cx))
     });
+    let s = studio.clone();
+    album.take("04-video-card", page_size, |window, cx| {
+        cx.new(|cx| {
+            let mut card = card::ReplayCard::new(s, MONITOR, window, cx);
+            card.show("a.mp4".into(), card::Made::Recorded, cx);
+            card
+        })
+    });
+    let picking = Picking {
+        purpose: Purpose::Video,
+        source: Source::Window,
+        shot: Arc::new(Desktop::whole()),
+        monitors: vec![MONITOR],
+        windows: vec![REGION],
+    };
+    let s = studio.clone();
+    album.take("02-pick-app", desktop, |window, cx| {
+        let state = cx.new(|_| pick::PickState::new(s, picking, (420, 300), Desktop.programs()));
+        cx.new(|cx| pick::PickScreen::new(state, MONITOR, window, cx))
+    });
     // a region is chosen, and nothing records yet
     album.cx.update(|cx| {
         studio.update(cx, |studio, cx| {
+            studio.set_source(Source::Region, cx);
             studio.begin(Purpose::Video, cx);
             studio.picked(REGION, cx);
         });
@@ -295,6 +329,21 @@ fn draw_all(album: &mut Album) {
     album.take("19-face", page_size, |window, cx| cx.new(|cx| face::FaceScreen::new(s, MONITOR, window, cx)));
     let s = studio.clone();
     album.take("05-frame", desktop, |window, cx| cx.new(|cx| bar::RecordFrame::new(s, MONITOR, window, cx)));
+    album.cx.update(|cx| studio.update(cx, Studio::start_recording));
+    album.cx.run_until_parked();
+    let s = studio.clone();
+    album.take("05-runs", page_size, |window, cx| cx.new(|cx| bar::RecordBar::new(s, MONITOR, window, cx)));
+    let s = studio.clone();
+    album.take("05-menu", page_size, |window, cx| {
+        cx.new(|cx| {
+            let mut bar = bar::RecordBar::new(s, MONITOR, window, cx);
+            bar.open_menu(cx);
+            bar
+        })
+    });
+    album.cx.update(|cx| studio.update(cx, Studio::toggle_pause));
+    let s = studio.clone();
+    album.take("05-paused", page_size, |window, cx| cx.new(|cx| bar::RecordBar::new(s, MONITOR, window, cx)));
 }
 
 #[test]

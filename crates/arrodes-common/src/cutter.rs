@@ -8,16 +8,17 @@ use std::path::Path;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::project::{Cut, Edit, Event, Happening, EVENTS};
+use arrodes_core::project::{Cut, Edit, Event, Happening, VeilLook, EVENTS};
 use kurbo::Point;
 
-use crate::mixer::{lay, make_face, make_keys, ring};
+use crate::mixer::{draw_halo, lay, make_face, make_keys, ring};
 
-/// How long keys and clicks are seen after they happened, in milliseconds.
-const KEYS_STAY: u64 = 1500;
+/// How long a click is seen after it happened, in milliseconds.
 const CLICK_STAYS: u64 = 350;
 /// The blocks that hide something, in pixels of the recording.
 const BLOCK: u32 = 16;
+/// How far a blur reaches: far enough that no letter can be guessed.
+const BLUR: u32 = 14;
 /// How far the picture follows the pointer in one step of [`SMOOTH`] milliseconds.
 const FOLLOWS: f64 = 0.08;
 const SMOOTH: u64 = 16;
@@ -28,7 +29,9 @@ pub struct Events {
     keys: Vec<(u64, String)>,
     /// From the press to the release.
     clicks: Vec<(u64, u64, (i32, i32))>,
-    /// Where the pointer was, smoothed, so that a picture that follows it does not tremble.
+    /// Where the pointer was. The mark of a click goes along with it.
+    places: Vec<(u64, (i32, i32))>,
+    /// The same, smoothed, so that a picture that follows it does not tremble.
     pointer: Vec<(u64, (f64, f64))>,
     marks: Vec<u64>,
 }
@@ -48,9 +51,13 @@ impl Events {
         let mut places = Vec::new();
         for Event { at, what } in events {
             match what {
-                Happening::Pointer { x, y } => places.push((at, (f64::from(x), f64::from(y)))),
+                Happening::Pointer { x, y } => {
+                    places.push((at, (f64::from(x), f64::from(y))));
+                    all.places.push((at, (x, y)));
+                }
                 Happening::Press { x, y } => {
                     places.push((at, (f64::from(x), f64::from(y))));
+                    all.places.push((at, (x, y)));
                     all.clicks.push((at, at, (x, y)));
                 }
                 Happening::Release => {
@@ -86,16 +93,22 @@ impl Events {
         !self.pointer.is_empty()
     }
 
-    fn keys_at(&self, at: u64) -> Option<&str> {
+    fn keys_at(&self, at: u64, stay: u64) -> Option<&str> {
         let i = self.keys.partition_point(|(when, _)| *when <= at);
         let (when, shown) = self.keys.get(i.checked_sub(1)?)?;
-        (at - when < KEYS_STAY).then_some(shown)
+        (at - when < stay).then_some(shown)
     }
 
     fn click_at(&self, at: u64) -> Option<(i32, i32)> {
         let i = self.clicks.partition_point(|(from, ..)| *from <= at);
         let (_, to, place) = self.clicks.get(i.checked_sub(1)?)?;
-        (at < to + CLICK_STAYS).then_some(*place)
+        (at < to + CLICK_STAYS).then_some(self.place_at(at).unwrap_or(*place))
+    }
+
+    /// Where the pointer is, not smoothed.
+    fn place_at(&self, at: u64) -> Option<(i32, i32)> {
+        let i = self.places.partition_point(|(when, _)| *when <= at).checked_sub(1)?;
+        self.places.get(i).map(|(_, place)| *place)
     }
 
     fn pointer_at(&self, at: u64) -> Option<(f64, f64)> {
@@ -166,7 +179,12 @@ pub fn compose(
     let mut veiled = None;
     for veil in hidden {
         let place = Cut { left: veil.left, top: veil.top, width: veil.width, height: veil.height };
-        veiled.get_or_insert_with(|| screen.clone()).pixelate(kept(whole, Some(place)), BLOCK);
+        let picture = veiled.get_or_insert_with(|| screen.clone());
+        match veil.look {
+            VeilLook::Blocks => picture.pixelate(kept(whole, Some(place)), BLOCK),
+            VeilLook::Blur => picture.blur(kept(whole, Some(place)), BLUR),
+            VeilLook::Black => picture.cover(kept(whole, Some(place)), [0, 0, 0, 255]),
+        }
     }
     let screen = veiled.as_ref().unwrap_or(screen);
     let kept = kept(whole, edit.cut);
@@ -190,6 +208,10 @@ pub fn compose(
     // marks keep their size when the picture comes nearer
     let marks = f64::from(size.1) / 1080.0;
     let marks = marks.max(0.4);
+    if let Some((x, y)) = events.place_at(at).filter(|_| edit.halo) {
+        let place = Point::new(f64::from(x - seen.left) * larger, f64::from(y - seen.top) * larger);
+        draw_halo(&mut picture, place, marks);
+    }
     if let Some((x, y)) = events.click_at(at).filter(|_| edit.clicks) {
         let place = Point::new(f64::from(x - seen.left) * larger, f64::from(y - seen.top) * larger);
         ring(&mut picture, place, marks);
@@ -209,8 +231,8 @@ pub fn compose(
             lay(&mut picture, &laid.picture, laid.left, laid.top);
         }
     }
-    if let Some(keys) = events.keys_at(at).filter(|_| edit.keys) {
-        if let Some(laid) = make_keys(writer, keys, size, marks, (edit.keys_place, edit.keys_look)) {
+    if let Some(keys) = events.keys_at(at, edit.keys_seconds * 1000).filter(|_| edit.keys) {
+        if let Some(laid) = make_keys(writer, keys, size, marks, edit.keys_style()) {
             lay(&mut picture, &laid.picture, laid.left, laid.top);
         }
     }
@@ -269,7 +291,15 @@ mod tests {
 
     #[test]
     fn a_hidden_place_cannot_be_read() {
-        let veil = Veil { name: "phone".into(), when: ALWAYS, left: 0.45, top: 0.0, width: 0.1, height: 1.0 };
+        let veil = Veil {
+            name: "phone".into(),
+            when: ALWAYS,
+            look: VeilLook::Blocks,
+            left: 0.45,
+            top: 0.0,
+            width: 0.1,
+            height: 1.0,
+        };
         let edit = Edit { veils: vec![veil], ..Edit::default() };
         let picture = compose(&screen(), None, &Events::default(), &edit, 5, (400, 200), &Mute);
         assert!((60..200).contains(&pixel(&picture, 199, 100)), "both sides are mixed");
@@ -293,6 +323,17 @@ mod tests {
         let camera = Bitmap::filled(64, 48, [200, 200, 200, 255]);
         let picture = |at| compose(&screen(), Some(&camera), &Events::default(), &edit, at, (400, 200), &Mute);
         assert_eq!((pixel(&picture(500), 100, 100), pixel(&picture(2000), 100, 100)), (200, 0));
+    }
+
+    #[test]
+    fn the_mark_of_a_click_goes_along_with_the_pointer() {
+        let at = |at, what| Event { at, what };
+        let events = Events::new([
+            at(100, Happening::Press { x: 9, y: 9 }),
+            at(150, Happening::Pointer { x: 40, y: 20 }),
+            at(200, Happening::Release),
+        ]);
+        assert_eq!((events.click_at(120), events.click_at(160)), (Some((9, 9)), Some((40, 20))));
     }
 
     #[test]

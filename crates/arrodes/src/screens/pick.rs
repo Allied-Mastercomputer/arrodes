@@ -4,17 +4,17 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    shadows, Button, Icon, Look, ScreenNote, Segmented, SelectionFrame, Styling, Tone, ToolButton, Toolbar,
+    Button, ButtonSize, Chip, FloatingCard, Icon, Look, Loupe, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar,
     ToolbarSeparator,
 };
 use arrodes_core::area::Area;
 use arrodes_core::gesture::{Pick, Picked};
-use arrodes_core::port::Monitor;
-use arrodes_core::settings::Source;
+use arrodes_core::port::{Monitor, Program};
+use arrodes_core::settings::{Settings, Source};
 use gpui_kit::{
-    div, img, prelude::FluentBuilder, relative, App, AppContext, Context, CursorStyle, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, RenderImage, Styled, Window,
+    div, img, prelude::FluentBuilder, App, AppContext, Context, CursorStyle, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    RenderImage, Styled, Window,
 };
 
 use super::place::{round, View};
@@ -24,6 +24,9 @@ use crate::studio::{Picking, Purpose, Studio};
 /// How much the loupe enlarges.
 const LOUPE: f32 = 4.0;
 
+/// A setting that is on or off.
+type Flag = fn(&mut Settings) -> &mut bool;
+
 /// What the windows of all monitors share.
 pub struct PickState {
     studio: Entity<Studio>,
@@ -32,16 +35,14 @@ pub struct PickState {
     pick: Pick,
     /// The pointer, in desktop pixels.
     at: (i32, i32),
-    /// The monitor chosen in the bar; `None` for the one with the pointer.
-    monitor: Option<u64>,
-    /// The main window has asked what to take already, so nothing of it is asked again.
-    asked: bool,
+    /// The programs that can be recorded by themselves.
+    apps: Vec<Program>,
 }
 
 impl PickState {
-    pub fn new(studio: Entity<Studio>, picking: Picking, at: (i32, i32), asked: bool) -> Self {
+    pub fn new(studio: Entity<Studio>, picking: Picking, at: (i32, i32), apps: Vec<Program>) -> Self {
         let source = picking.source;
-        Self { studio, picking, source, pick: Pick::default(), at, monitor: None, asked }
+        Self { studio, picking, source, pick: Pick::default(), at, apps }
     }
 
     fn monitor_at(&self, place: (i32, i32)) -> Option<Monitor> {
@@ -49,22 +50,34 @@ impl PickState {
         self.picking.monitors.iter().find(|m| point.within(m.area).is_some()).copied()
     }
 
-    fn chosen_monitor(&self) -> Option<Monitor> {
-        let named = self.monitor.and_then(|id| self.picking.monitors.iter().find(|m| m.id == id).copied());
-        named.or_else(|| self.monitor_at(self.at))
+    /// The program that is recorded when its window is pressed.
+    fn app(&self) -> Option<(Program, Area)> {
+        if self.picking.purpose != Purpose::Video || self.source != Source::Window {
+            return None;
+        }
+        let (lit, monitor) = (self.lit()?, self.monitor_at(self.at)?);
+        let app = self.apps.iter().find(|app| app.area.within(monitor.area) == Some(lit))?;
+        Some((app.clone(), lit))
     }
 
     /// What a click would take now.
     fn lit(&self) -> Option<Area> {
         match self.source {
-            Source::Monitor | Source::Tab => self.chosen_monitor().map(|m| m.area),
+            Source::Monitor | Source::Tab => self.monitor_at(self.at).map(|m| m.area),
             Source::Window | Source::Region => self.picking.frame_at(self.at),
         }
     }
 
     fn finish(&mut self, area: Option<Area>, cx: &mut Context<'_, Self>) {
         if let Some(area) = area {
-            self.studio.update(cx, |studio, cx| studio.picked(area, cx));
+            let (video, source) = (self.picking.purpose == Purpose::Video, self.source);
+            self.studio.update(cx, |studio, cx| {
+                if video {
+                    // an app that was pressed is recorded as an app, and not as the place where it stands
+                    studio.set_source(source, cx);
+                }
+                studio.picked(area, cx);
+            });
         }
     }
 
@@ -76,12 +89,6 @@ impl PickState {
             Some(_) => self.lit(),
         };
         self.finish(picked, cx);
-    }
-
-    fn set_purpose(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
-        self.picking.purpose = purpose;
-        self.studio.update(cx, |studio, _| studio.set_purpose(purpose));
-        cx.notify();
     }
 }
 
@@ -123,99 +130,110 @@ impl PickScreen {
 
     fn tools(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let state = self.state.read(cx);
+        let settings = state.studio.read(cx).settings();
         let words = state.studio.read(cx).words();
-        let purpose = usize::from(state.picking.purpose == Purpose::Video);
-        let source = match state.source {
-            Source::Region => 0,
-            Source::Window => 1,
-            Source::Monitor | Source::Tab => 2,
-        };
-        let has_last = state.studio.read(cx).settings().last_region.is_some();
-        let cancel =
-            ToolButton::new("cancel", Icon::Close, words.cancel_key(), act(cx, |screen, _, cx| screen.cancel(cx)));
-        if state.asked {
-            return Toolbar::new().child(cancel.show_label());
-        }
-        // for the last moments only a place is chosen
-        let purposes = (state.picking.purpose != Purpose::Moments).then(|| {
-            Segmented::new(
-                "purpose",
-                [words.capture(), words.record()],
-                purpose,
-                change(cx, |screen, chosen: &usize, _, cx| {
-                    let purpose = if *chosen == 0 { Purpose::Picture } else { Purpose::Video };
-                    screen.tell(cx, |state, cx| state.set_purpose(purpose, cx));
-                }),
-            )
+        let (purpose, now) = (state.picking.purpose, state.source);
+        let kinds = [
+            ("screen", Icon::Screen, words.monitor(), Source::Monitor),
+            ("app", Icon::Window, words.app(), Source::Window),
+            ("region", Icon::Region, words.region(), Source::Region),
+        ];
+        let kinds = kinds.map(|(id, icon, label, source)| {
+            let choose = act(cx, move |screen: &mut Self, _, cx| screen.tell(cx, |state, _| state.source = source));
+            ToolButton::new(id, icon, label, choose).pressed(now == source)
         });
-        let between = purposes.is_some().then_some(ToolbarSeparator);
+        let same = settings.last_region.map(|last| {
+            let same = act(cx, move |screen: &mut Self, _, cx| {
+                screen.tell(cx, |state, cx| state.finish(Some(last.into()), cx));
+            });
+            ToolButton::new("same", Icon::RotateCcw, words.same_region(), same)
+        });
+        let later = (purpose == Purpose::Picture).then(|| {
+            let on = settings.delay > 0;
+            let flip = act(cx, move |screen: &mut Self, _, cx| {
+                let studio = screen.state.read(cx).studio.clone();
+                studio.update(cx, |studio, cx| studio.change_settings(|s| s.delay = if on { 0 } else { 3 }, cx));
+                cx.notify();
+            });
+            ToolButton::new("later", Icon::Timer, words.after_three_seconds(), flip).pressed(on)
+        });
+        let previews = (purpose == Purpose::Video && now != Source::Region).then(|| {
+            let see = act(cx, move |screen: &mut Self, _, cx| {
+                let studio = screen.state.read(cx).studio.clone();
+                studio.update(cx, |studio, cx| studio.see_previews(now, None, cx));
+            });
+            ToolButton::new("previews", Icon::Images, words.see_previews(), see)
+        });
+        let several = purpose == Purpose::Picture && now == Source::Monitor && state.picking.monitors.len() > 1;
+        let all = several.then(|| {
+            let all = act(cx, |screen: &mut Self, _, cx| {
+                let studio = screen.state.read(cx).studio.clone();
+                studio.update(cx, Studio::picked_everything);
+            });
+            ToolButton::new("everything", Icon::Maximize, words.all_monitors(), all)
+        });
+        let cancel = act(cx, |screen: &mut Self, _, cx| screen.cancel(cx));
         Toolbar::new()
-            .children(purposes)
-            .children(between)
-            .child(Segmented::new(
-                "source",
-                [words.region(), words.window(), words.monitor()],
-                source,
-                change(cx, |screen, chosen: &usize, _, cx| {
-                    let source = [Source::Region, Source::Window, Source::Monitor][*chosen];
-                    screen.tell(cx, |state, _| state.source = source);
-                }),
-            ))
+            .children(kinds)
             .child(ToolbarSeparator)
-            .child(Button::new("last-region", words.last_region()).tone(Tone::Ghost).disabled(!has_last).on_click(act(
-                cx,
-                |screen, _, cx| {
-                    let last = screen.state.read(cx).studio.read(cx).settings().last_region;
-                    screen.tell(cx, |state, cx| state.finish(last.map(Area::from), cx));
-                },
-            )))
-            .child(cancel.show_label())
+            .children(all)
+            .children(same)
+            .children(later)
+            .children(previews)
+            .child(ToolbarSeparator)
+            .child(ToolButton::new("cancel", Icon::Close, words.cancel(), cancel))
     }
 
-    /// The bar with which a monitor is chosen by name.
-    fn monitors(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let state = self.state.read(cx);
-        let words = state.studio.read(cx).words();
-        let ids: Vec<u64> = state.picking.monitors.iter().map(|m| m.id).collect();
-        let chosen = state.monitor.and_then(|id| ids.iter().position(|i| *i == id)).map_or(0, |i| i + 1);
-        let names = std::iter::once(words.monitor_with_pointer().to_owned())
-            .chain((1..=ids.len()).map(|n| words.monitor_number(n)));
-        let video = state.picking.purpose != Purpose::Picture;
-        Toolbar::new()
-            .child(Segmented::new(
-                "monitor",
-                names,
-                chosen,
-                change(cx, move |screen, chosen: &usize, _, cx| {
-                    let id = chosen.checked_sub(1).and_then(|i| ids.get(i).copied());
-                    screen.tell(cx, |state, _| state.monitor = id);
-                }),
-            ))
-            .when(!video, |bar| {
-                bar.child(Button::new("everything", words.all_monitors()).tone(Tone::Ghost).on_click(act(
-                    cx,
-                    |screen, _, cx| {
-                        let studio = screen.state.read(cx).studio.clone();
-                        studio.update(cx, Studio::picked_everything);
-                    },
-                )))
-            })
-            .child(ToolbarSeparator)
-            .child(Button::new("take", if video { words.record() } else { words.capture() }).on_click(act(
-                cx,
-                |screen, _, cx| {
-                    let area = screen.state.read(cx).chosen_monitor().map(|m| m.area);
-                    screen.tell(cx, |state, cx| state.finish(area, cx));
-                },
-            )))
+    /// What goes into the video of the app under the pointer, and whether the whole of it is recorded.
+    fn app_card(&self, app: &Program, area: Area, cx: &Context<'_, Self>) -> FloatingCard {
+        let look = Look::of(cx);
+        let studio = self.state.read(cx).studio.read(cx);
+        let (words, settings) = (studio.words(), studio.settings());
+        let takes: [(&'static str, Icon, &'static str, bool, Flag); 3] = [
+            ("camera", Icon::VideoCamera, words.webcam(), settings.webcam, |s| &mut s.webcam),
+            ("microphone", Icon::Microphone, words.microphone(), settings.microphone, |s| &mut s.microphone),
+            ("sound", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound),
+        ];
+        let takes = takes.map(|(id, icon, label, on, field)| {
+            let flip = change(cx, move |screen: &mut Self, on: &bool, _, cx| {
+                let (on, studio) = (*on, screen.state.read(cx).studio.clone());
+                studio.update(cx, |studio, cx| studio.change_settings(|s| *field(s) = on, cx));
+                cx.notify();
+            });
+            Chip::new(id, label, on, flip).icon(icon)
+        });
+        let record = act(cx, move |screen: &mut Self, _, cx| {
+            screen.tell(cx, |state, cx| state.finish(Some(area), cx));
+        });
+        let wanted = app.clone();
+        let part = act(cx, move |screen: &mut Self, _, cx| {
+            let (studio, wanted) = (screen.state.read(cx).studio.clone(), wanted.clone());
+            studio.update(cx, |studio, cx| studio.see_previews(Source::Window, Some(wanted), cx));
+        });
+        FloatingCard::new(app.title.clone(), words.size(app.area.width, app.area.height))
+            .child(div().flex().flex_wrap().gap(look.density.inline_gap).children(takes))
+            .action(
+                Button::new("record-app", words.record_this_app())
+                    .icon(Icon::Record)
+                    .tone(Tone::Danger)
+                    .size(ButtonSize::Large)
+                    .on_click(record),
+            )
+            .action(
+                Button::new("part", words.only_a_part())
+                    .icon(Icon::Crop)
+                    .tone(Tone::Secondary)
+                    .size(ButtonSize::Large)
+                    .on_click(part),
+            )
     }
 
     /// The pixels around the pointer, enlarged, and where they are.
     fn loupe(&self, at: (i32, i32), cx: &App) -> impl IntoElement {
         let look = Look::of(cx);
-        let (c, d, part) = (&look.color, &look.density, &look.part);
+        let (d, part) = (&look.density, &look.part);
         let large = View { zoom: self.view.zoom * LOUPE, ..self.view };
-        let whole = large.bounds(self.monitor.area);
+        let whole = large.bounds(self.monitor.area).size;
         #[allow(clippy::cast_precision_loss, reason = "a desktop is far smaller than what f32 holds exactly")]
         let place = (at.0 as f32, at.1 as f32);
         let (middle, here) = (large.to_window(place), self.view.to_window(place));
@@ -225,41 +243,18 @@ impl PickScreen {
         let left = if here.x + width + gap > room.width { here.x - width - gap } else { here.x + gap };
         let below = here.y + height + d.region_gap + gap;
         let top = if below > room.height { here.y - height - d.region_gap - gap } else { here.y + gap };
-        let cross = |line: gpui_kit::Div| line.absolute().bg(c.accent_default);
-        div()
-            .absolute()
-            .left(left)
-            .top(top)
-            .w(width)
-            .overflow_hidden()
-            .rounded(look.radius.card)
-            .bg(c.surface_overlay)
-            .shadow(shadows(look.elevation.menu))
-            .child(
-                div()
-                    .relative()
-                    .w(width)
-                    .h(height)
-                    .overflow_hidden()
-                    .child(
-                        img(self.picture.clone())
-                            .absolute()
-                            .left(width / 2.0 - middle.x)
-                            .top(height / 2.0 - middle.y)
-                            .w(whole.size.width)
-                            .h(whole.size.height),
-                    )
-                    .child(cross(div()).left(relative(0.5)).top_0().h_full().w(look.border.focus))
-                    .child(cross(div()).top(relative(0.5)).left_0().w_full().h(look.border.focus)),
-            )
-            .child(
-                div()
-                    .p(d.inset_tight)
-                    .text_center()
-                    .text(&look.text.label_12_mono)
-                    .text_color(c.text_primary)
-                    .child(format!("{}, {}", at.0 - self.monitor.area.left, at.1 - self.monitor.area.top)),
-            )
+        let picture = self.picture.clone();
+        let media = move |_| {
+            img(picture)
+                .absolute()
+                .left(width / 2.0 - middle.x)
+                .top(height / 2.0 - middle.y)
+                .w(whole.width)
+                .h(whole.height)
+                .into_any_element()
+        };
+        let reading = format!("{}, {}", at.0 - self.monitor.area.left, at.1 - self.monitor.area.top);
+        div().absolute().left(left).top(top).child(Loupe::new(media, reading))
     }
 }
 
@@ -273,12 +268,8 @@ impl Render for PickScreen {
         let here = state.monitor_at(at).is_some_and(|m| m.id == self.monitor.id);
         let dragged = state.pick.area().filter(|_| source == Source::Region);
         let seen = dragged.or_else(|| state.lit()).and_then(|area| area.within(self.monitor.area));
-        let many = state.picking.monitors.len() > 1;
+        let app = state.app().filter(|_| here);
         let size = dragged.map(|area| (area, format!("{} × {}", area.width, area.height)));
-        let line = look.border.default;
-        #[allow(clippy::cast_precision_loss, reason = "a desktop is far smaller than what f32 holds exactly")]
-        let pointer = self.view.to_window((at.0 as f32, at.1 as f32));
-        let hair = |hair: gpui_kit::Div| hair.absolute().bg(look.color.accent_default);
         let bounds = seen.map(|area| self.view.bounds(area));
         div()
             .id("pick")
@@ -289,6 +280,12 @@ impl Render for PickScreen {
             .cursor(if source == Source::Region { CursorStyle::Crosshair } else { CursorStyle::PointingHand })
             .on_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
                 "escape" => screen.cancel(cx),
+                "r" => {
+                    let last = screen.state.read(cx).studio.read(cx).settings().last_region;
+                    if last.is_some() && screen.state.read(cx).source == Source::Region {
+                        screen.tell(cx, |state, cx| state.finish(last.map(Area::from), cx));
+                    }
+                }
                 "enter" | "space" => {
                     let area = screen.state.read(cx).lit();
                     screen.tell(cx, |state, cx| state.finish(area, cx));
@@ -322,12 +319,7 @@ impl Render for PickScreen {
                 Some(bounds) => screen.child(SelectionFrame::new(bounds).shade()),
                 None => screen.child(div().absolute().top_0().left_0().size_full().bg(look.color.surface_scrim)),
             })
-            .when(here && source == Source::Region, |screen| {
-                screen
-                    .child(hair(div()).left_0().w_full().h(line).top(pointer.y))
-                    .child(hair(div()).top_0().h_full().w(line).left(pointer.x))
-                    .child(self.loupe(at, cx))
-            })
+            .when(here && source == Source::Region, |screen| screen.child(self.loupe(at, cx)))
             .children(size.and_then(|(area, text)| {
                 let bounds = self.view.bounds(area.within(self.monitor.area)?);
                 let above = bounds.origin.y - look.density.control_sm - look.density.inset;
@@ -347,35 +339,44 @@ impl Render for PickScreen {
                         .left_0()
                         .w_full()
                         .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(look.density.stack_gap)
-                        .child(self.tools(cx))
-                        .child(ScreenNote::new(match source {
+                        .justify_center()
+                        .child(div().occlude().child(self.tools(cx))),
+                )
+            })
+            // over the card the pointer is still on its app: the press goes to the card, and not through it
+            .children(app.map(|(app, area)| {
+                let bounds = self.view.bounds(area);
+                let card = div().occlude().child(self.app_card(&app, area, cx));
+                div()
+                    .absolute()
+                    .left(bounds.origin.x)
+                    .top(bounds.origin.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(card)
+            }))
+            .when(here && dragged.is_none(), |screen| {
+                screen.child(
+                    div().absolute().bottom(look.density.section_gap).left_0().w_full().flex().justify_center().child(
+                        ScreenNote::new(match source {
                             Source::Monitor | Source::Tab => words.monitor_hint(),
                             Source::Window => words.window_hint(),
                             Source::Region => words.pick_hint(),
-                        })),
-                )
-            })
-            .when(here && many && source == Source::Monitor, |screen| {
-                screen.child(
-                    div()
-                        .absolute()
-                        .bottom(look.density.region_gap)
-                        .left_0()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(self.monitors(cx)),
+                        }),
+                    ),
                 )
             })
     }
 }
 
 /// The shared state, made where the windows are opened.
-pub fn state(studio: &Entity<Studio>, picking: Picking, asked: bool, cx: &mut App) -> Entity<PickState> {
+pub fn state(studio: &Entity<Studio>, picking: Picking, cx: &mut App) -> Entity<PickState> {
     let at = studio.read(cx).system().screen.pointer();
+    let video = picking.purpose == Purpose::Video;
+    let apps = if video { studio.read(cx).system().screen.programs() } else { Vec::new() };
     let studio = studio.clone();
-    cx.new(|_| PickState::new(studio, picking, at, asked))
+    cx.new(|_| PickState::new(studio, picking, at, apps))
 }

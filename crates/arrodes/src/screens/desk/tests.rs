@@ -137,9 +137,9 @@ fn a_video_is_recorded_and_watched(cx: &mut TestAppContext) {
     let mut walk = Walk::new("walk-video", cx);
     walk.press_on_home(Purpose::Video);
     walk.studio(|studio, cx| studio.picked(REGION, cx));
-    walk.see(&["Frame", "Bar"]);
+    walk.see(&["Frame", "Bar", "Keys"]);
     walk.studio(Studio::start_recording);
-    walk.see(&["Frame", "Bar"]);
+    walk.see(&["Frame", "Bar", "Keys"]);
     walk.studio(Studio::stop_recording);
     walk.see(&["Done"]);
 }
@@ -159,7 +159,7 @@ fn a_video_with_a_delay_needs_no_other_press(cx: &mut TestAppContext) {
     walk.studio(|studio, cx| studio.change_settings(|settings| settings.delay = 3, cx));
     walk.press_on_home(Purpose::Video);
     walk.studio(|studio, cx| studio.picked(REGION, cx));
-    walk.see(&["Frame", "Bar"]);
+    walk.see(&["Frame", "Bar", "Keys"]);
     assert!(!walk.studio.read_with(walk.cx, |studio, _| studio.session().is_idle()));
 }
 

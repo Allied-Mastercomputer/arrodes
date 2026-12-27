@@ -1,13 +1,14 @@
 //! The first start: what is needed for a recording is looked at once, before it is needed.
 
 use allied_gpui::{
-    Badge, BadgeTone, Button, Icon, Look, OptionList, OptionRow, ShortcutList, ShortcutRow, Styling, Switch, Tone,
-    WindowBar, WindowFrame,
+    Badge, BadgeTone, Button, ButtonSize, Icon, Look, OptionList, OptionRow, Progress, ProgressTone, ShortcutList,
+    ShortcutRow, Styling, Switch, Tone, WindowBar, WindowFrame,
 };
+use arrodes_core::port::{Loudness, POLL};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
     div, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
-    StatefulInteractiveElement, Styled, Window,
+    StatefulInteractiveElement, Styled, Task, Window,
 };
 
 use super::support::{act, change, title_bar};
@@ -20,6 +21,9 @@ pub struct WelcomeScreen {
     studio: Entity<Studio>,
     /// The name of the first camera; `None` while it is looked for, and then when there is none.
     camera: Option<String>,
+    /// How loud the microphone is now; `None` when the system does not tell.
+    loud: Option<f32>,
+    _turn: Task<()>,
 }
 
 impl EventEmitter<Welcomed> for WelcomeScreen {}
@@ -38,7 +42,29 @@ impl WelcomeScreen {
             });
         })
         .detach();
-        Self { studio, camera: None }
+        let microphone = studio.read(cx).system().microphone.clone();
+        let chosen = Some(studio.read(cx).settings().microphone_id.clone()).filter(|id| !id.is_empty());
+        let turn = cx.spawn(async move |screen, cx| {
+            let ear = cx.background_executor().spawn(async move { microphone.listen(chosen.as_deref()) }).await;
+            let Some(ear): Option<Box<dyn Loudness>> = ear else { return };
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let now = ear.now();
+                let shown = screen.update(cx, |screen: &mut Self, cx| {
+                    // it falls slowly, so that a short word can be seen
+                    let last = screen.loud.unwrap_or_default();
+                    let next = now.max(last * 0.85);
+                    if (next - last).abs() > 0.002 || screen.loud.is_none() {
+                        screen.loud = Some(next);
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        });
+        Self { studio, camera: None, loud: None, _turn: turn }
     }
 }
 
@@ -60,16 +86,20 @@ impl Render for WelcomeScreen {
         let microphone = OptionRow::new(
             words.microphone(),
             if studio.is_mute() {
-                Badge::new(words.not_heard()).tone(BadgeTone::Warning)
+                Badge::new(words.not_heard()).tone(BadgeTone::Warning).into_any_element()
+            } else if let Some(loud) = self.loud {
+                // a voice is far from the loudest a microphone can take
+                let part = (loud * 3.0).min(1.0);
+                div().w(look.part.camera_small).child(Progress(part, ProgressTone::Success)).into_any_element()
             } else {
-                Badge::new(words.ready()).tone(BadgeTone::Success)
+                Badge::new(words.ready()).tone(BadgeTone::Success).into_any_element()
             },
         )
         .icon(Icon::Microphone);
         let microphone = if studio.is_mute() {
             microphone.warning(words.no_microphone())
         } else {
-            microphone.detail(words.default_microphone())
+            microphone.detail(if self.loud.is_some() { words.say_something() } else { words.default_microphone() })
         };
         let choose = act(cx, |_: &mut Self, _, cx| {
             let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
@@ -83,13 +113,16 @@ impl Render for WelcomeScreen {
             })
             .detach();
         });
-        let folder = Button::new("folder", words.change_it()).tone(Tone::Secondary).on_click(choose);
+        let folder =
+            Button::new("folder", words.change_it()).tone(Tone::Secondary).size(ButtonSize::Small).on_click(choose);
+        let camera_detail = match &self.camera {
+            Some(name) => words.you_will_see_yourself(name),
+            None => words.no_camera().to_owned(),
+        };
         let rows = [
-            OptionRow::new(words.webcam(), camera)
-                .icon(Icon::Webcam)
-                .detail(self.camera.clone().unwrap_or_else(|| words.no_camera().to_owned())),
+            OptionRow::new(words.webcam(), camera).icon(Icon::VideoCamera).detail(camera_detail),
             microphone,
-            OptionRow::new(words.video_folder(), folder)
+            OptionRow::new(words.save_to(), folder)
                 .icon(Icon::Folder)
                 .detail(studio.video_folder().to_string_lossy().into_owned()),
         ];
@@ -98,7 +131,7 @@ impl Render for WelcomeScreen {
             ShortcutRow::new(words.deed_long(deed)).keys(keys.split(" + ").map(str::to_owned).collect::<Vec<_>>())
         });
         WindowFrame::new()
-            .child(title_bar(words.welcome(), done(), cx))
+            .child(title_bar(words.welcome(), done(), cx).minimize(|window, _| window.minimize_window()))
             .child(
                 div()
                     .id("welcome")
@@ -109,14 +142,25 @@ impl Render for WelcomeScreen {
                     .overflow_y_scroll()
                     .gap(d.region_gap)
                     .p(d.card_padding)
-                    .child(div().text(&look.text.heading_20).child(words.check_once()))
+                    .child(div().text(&look.text.heading_24).child(words.check_once()))
                     .child(OptionList::new(rows))
                     .child(ShortcutList::new(words.two_keys(), keys)),
             )
             .child(
-                WindowBar::bottom().end(
-                    Button::new("all-good", words.all_good()).icon(Icon::Check).tone(Tone::Accent).on_click(done()),
-                ),
+                WindowBar::bottom()
+                    .child(
+                        Button::new("not-now", words.not_now())
+                            .tone(Tone::Ghost)
+                            .size(ButtonSize::Large)
+                            .on_click(done()),
+                    )
+                    .end(
+                        Button::new("all-good", words.all_good())
+                            .icon(Icon::Check)
+                            .tone(Tone::Accent)
+                            .size(ButtonSize::Large)
+                            .on_click(done()),
+                    ),
             )
     }
 }

@@ -1,6 +1,6 @@
 //! All keys and what the mouse does, on one sheet. F1 opens it from every window.
 
-use allied_gpui::{Button, Icon, Look, ShortcutList, ShortcutRow, Tone, WindowBar, WindowFrame};
+use allied_gpui::{Button, ButtonSize, Icon, Look, ShortcutList, ShortcutRow, Tone, WindowBar, WindowFrame};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
     div, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
@@ -70,13 +70,17 @@ impl Render for ShortcutsScreen {
         let d = &look.density;
         let words = self.studio.read(cx).words();
         let column = || div().flex().flex_1().flex_col().min_w_0().gap(d.region_gap);
-        let everywhere = [Deed::Picture, Deed::Video, Deed::Replay, Deed::LastRegion];
+        let everywhere = [Deed::Picture, Deed::Video, Deed::Replay, Deed::LastRegion, Deed::Steps];
         let recording = [Deed::Pause, Deed::Draw, Deed::Mark, Deed::HideKeys];
         let left = column()
             .child(self.deeds(words.everywhere(), &everywhere, words, cx))
-            .child(self.deeds(words.while_recording(), &recording, words, cx))
+            .child(Self::keys(
+                words.while_picking(),
+                &[(words.whole_screen(), &["Enter"]), (words.same_region(), &["R"]), (words.cancel(), &["Esc"])],
+            ))
             .child(Self::mouse(words));
         let right = column()
+            .child(self.deeds(words.while_recording(), &recording, words, cx))
             .child(Self::keys(
                 words.on_a_picture(),
                 &[
@@ -113,7 +117,7 @@ impl Render for ShortcutsScreen {
         let change = act(cx, |_: &mut Self, _, cx| cx.emit(ShortcutsEvent::Change));
         let close = act(cx, |_: &mut Self, _, cx| cx.emit(ShortcutsEvent::Closed));
         WindowFrame::new()
-            .child(title_bar(words.hotkeys(), close, cx))
+            .child(title_bar(words.hotkeys(), close, cx).minimize(|window, _| window.minimize_window()))
             .child(
                 div()
                     .id("shortcuts")
@@ -133,8 +137,14 @@ impl Render for ShortcutsScreen {
                     .child(left)
                     .child(right),
             )
-            .child(WindowBar::bottom().child(hint(words.press_f1(), cx)).end(
-                Button::new("change", words.change_shortcuts()).tone(Tone::Secondary).icon(Icon::Keys).on_click(change),
-            ))
+            .child(
+                WindowBar::bottom().child(hint(words.press_f1(), cx)).end(
+                    Button::new("change", words.change_shortcuts())
+                        .tone(Tone::Secondary)
+                        .size(ButtonSize::Large)
+                        .icon(Icon::Keys)
+                        .on_click(change),
+                ),
+            )
     }
 }

@@ -36,6 +36,8 @@ use crate::studio::Studio;
 /// A mark that fades stays so long as it was drawn, and is gone a moment later.
 const STAYS: Duration = Duration::from_secs(3);
 const FADES: Duration = POLL.saturating_mul(15);
+/// So many turns pass before it is looked again where the recorded app is.
+const FOLLOWS: u32 = 5;
 
 /// The bar, which also holds everything that is drawn.
 pub struct LiveBar {
@@ -53,6 +55,8 @@ pub struct LiveBar {
     fading: Vec<(Id, Instant)>,
     /// A picture of the drawing is being made; whether another one is wanted after it.
     making: Option<bool>,
+    /// Turns since it was looked where the recorded thing is.
+    turns: u32,
     floating: Rc<Floating>,
     focus: FocusHandle,
     _turn: Task<()>,
@@ -99,7 +103,11 @@ impl LiveBar {
             if let Some(front) = front {
                 own_windows.put_on_top(front);
             }
-            if bar.update(cx, Self::fade).is_err() {
+            let turned = bar.update(cx, |bar: &mut Self, cx| {
+                bar.fade(cx);
+                bar.follow(cx);
+            });
+            if turned.is_err() {
                 break;
             }
         });
@@ -119,6 +127,7 @@ impl LiveBar {
             few: false,
             fading: Vec::new(),
             making: None,
+            turns: 0,
             floating: Floating::new(&system, monitor),
             focus: cx.focus_handle(),
             _turn: turn,
@@ -146,13 +155,24 @@ impl LiveBar {
             return;
         }
         self.making = Some(false);
+        // the video keeps its size when the window of a recorded app gets another one
+        let studio = self.studio.read(cx);
+        let video = studio.plan().filter(|_| !studio.records_tab()).map(|plan| (plan.area.width, plan.area.height));
         let area = self.area;
         let job = cx.background_executor().spawn(async move {
             let way = Vec2::new(-f64::from(area.left), -f64::from(area.top));
             let paints: Vec<Paint> = paints.iter().map(|paint| paint.moved(way)).collect();
             let mut picture = Bitmap::filled(area.width, area.height, [0; 4]);
             paint(&mut picture, &paints);
-            Arc::new(picture)
+            let (width, height) = video.unwrap_or((area.width, area.height));
+            if (width, height) == (area.width, area.height) {
+                return Arc::new(picture);
+            }
+            let small = picture.fitted(width, height);
+            let middle = |all: u32, one: u32| (all - one.min(all)).cast_signed() / 2;
+            let mut whole = Bitmap::filled(width, height, [0; 4]);
+            whole.put(&small, middle(width, small.width()), middle(height, small.height()));
+            Arc::new(whole)
         });
         cx.spawn(async move |bar, cx| {
             let picture = job.await;
@@ -164,6 +184,32 @@ impl LiveBar {
             });
         })
         .detach();
+    }
+
+    /// What was drawn stays on the recorded thing when that is moved.
+    fn follow(&mut self, cx: &mut Context<'_, Self>) {
+        self.turns += 1;
+        if self.turns < FOLLOWS || self.hand.is_busy() || self.hand.typing().is_some() {
+            return;
+        }
+        self.turns = 0;
+        let Some((monitor, area)) = self.studio.read(cx).drawing_place() else { return };
+        if monitor.id != self.monitor.id {
+            // the drawing lies over one monitor only
+            self.studio.update(cx, |studio, cx| studio.set_drawing(false, cx));
+            return;
+        }
+        let area = Area { left: area.left - monitor.area.left, top: area.top - monitor.area.top, ..area };
+        if area == self.area {
+            return;
+        }
+        let way = Vec2::new(f64::from(area.left - self.area.left), f64::from(area.top - self.area.top));
+        self.area = area;
+        let ids: Vec<Id> = self.hand.sheet.items().iter().map(|item| item.id).collect();
+        for id in ids {
+            self.hand.sheet.change(id, |mark| mark.moved(way));
+        }
+        self.touched(cx);
     }
 
     /// Marks that were drawn long enough ago go by themselves.
@@ -237,13 +283,10 @@ impl LiveBar {
             bar.set_up = !bar.set_up;
             cx.notify();
         });
-        let close = act(cx, |bar: &mut Self, _, cx| {
-            bar.studio.update(cx, |studio, cx| studio.set_drawing(false, cx));
-        });
         let upright = self.upright;
         let turned = if upright { words.lay_it_flat() } else { words.stand_it_upright() };
         let tools: Vec<ToolButton> = kinds.iter().map(|kind| tools::tool(self, *kind, words, cx)).collect();
-        let bar = Toolbar::new()
+        Toolbar::new()
             .framed()
             .when(upright, Toolbar::upright)
             .child(ToolbarGrip::new(|_, _, _| {}))
@@ -255,8 +298,7 @@ impl LiveBar {
             .child(ToolButton::new("clear", Icon::Eraser, words.clear_all(), clear))
             .child(tools::rule(upright))
             .child(ToolButton::new("turn", Icon::RotateCw, turned, turn))
-            .child(ToolButton::new("set-up", Icon::Gear, words.set_up_this_bar(), set_up).pressed(self.set_up));
-        bar.child(ToolButton::new("end", Icon::Close, words.stop_drawing(), close))
+            .child(ToolButton::new("set-up", Icon::Gear, words.set_up_this_bar(), set_up).pressed(self.set_up))
     }
 
     fn ways(&self, words: crate::words::Words, cx: &Context<'_, Self>) -> Menu {
@@ -270,10 +312,15 @@ impl LiveBar {
             bar.fading.clear();
             cx.notify();
         });
+        let turn = act(cx, |bar: &mut Self, _, cx| {
+            bar.upright = !bar.upright;
+            cx.notify();
+        });
         Menu::new()
-            .child(MenuItem::new("few", words.only_pen_arrow_shape(), few).checked(self.few))
+            .child(MenuItem::new("upright", words.upright(), turn).icon(Icon::RotateCw).checked(self.upright))
+            .child(MenuItem::new("few", words.only_pen_arrow_shape(), few).icon(Icon::Pen).checked(self.few))
             .child(MenuSeparator)
-            .child(MenuItem::new("fade", words.marks_fade(), fade).checked(fades))
+            .child(MenuItem::new("fade", words.marks_fade(), fade).icon(Icon::Timer).checked(fades))
     }
 }
 

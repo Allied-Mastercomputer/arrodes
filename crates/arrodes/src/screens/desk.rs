@@ -12,7 +12,7 @@ use arrodes_common::easel::render;
 use arrodes_core::area::Area;
 use arrodes_core::drawing::work::Work;
 use arrodes_core::library::Kind;
-use arrodes_core::port::{Monitor, POLL};
+use arrodes_core::port::{Monitor, Program, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
 use gpui_kit::{
     size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, PathPromptOptions, Pixels, Render,
@@ -20,22 +20,25 @@ use gpui_kit::{
 };
 
 use super::applive::AppScreen;
+use super::ask::{Answered, Ask, AskScreen, Start};
 use super::bar::{RecordBar, RecordFrame};
 use super::camera::{CameraClosed, CameraScreen};
-use super::card::{CardEvent, CardPictures, NoticeCard, PictureCard, ReplayCard, Told};
+use super::card::{CardEvent, CardPictures, Made, NoticeCard, PictureCard, ReplayCard, Told};
 use super::choose::{ChooseEvent, ChooseScreen};
 use super::done::{DoneEvent, DoneScreen};
 use super::draw::{DrawEvent, DrawScreen, Place};
 use super::editor::{EditorEvent, EditorScreen};
 use super::face::FaceScreen;
 use super::fly::{FlyScreen, Landed};
+use super::halo::HaloScreen;
 use super::home::{HomeEvent, HomeScreen};
+use super::keys::KeysScreen;
 use super::library::{LibraryEvent, LibraryScreen};
 use super::live::{LiveBar, LiveScreen};
 use super::moments::{MomentsClosed, MomentsScreen};
 use super::pick::{self, PickScreen};
-use super::pin::{PinScreen, Unpinned};
-use super::preferences::{Page, PreferencesEvent, PreferencesScreen};
+use super::pin::{PinEvent, PinScreen};
+use super::preferences::{gigabytes, Page, PreferencesEvent, PreferencesScreen};
 use super::say::{Said, SayScreen};
 use super::shortcuts::{ShortcutsEvent, ShortcutsScreen};
 use super::steps::StepsScreen;
@@ -43,7 +46,7 @@ use super::support::{cover_monitor, floating, overlay};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
 use super::welcome::{WelcomeScreen, Welcomed};
-use crate::studio::{Answer, Next, Notice, Picking, PickingEnd, Purpose, Studio, StudioEvent};
+use crate::studio::{Answer, Choice, Export, Next, Notice, Picking, PickingEnd, Purpose, Studio, StudioEvent};
 
 /// After this long a new window has been drawn, also on a slow monitor.
 const DRAWN: Duration = POLL.saturating_mul(2);
@@ -70,6 +73,8 @@ enum Slot {
     /// The card for last moments that were saved.
     Replay,
     Notice,
+    /// A question before the app ends.
+    Ask,
     Wait,
     Frame,
     Bar,
@@ -78,6 +83,8 @@ enum Slot {
     Editor,
     /// The face, the app that is recorded, and what is drawn on the screen with its tools.
     Face,
+    Keys,
+    Halo,
     App,
     Live,
     LiveBar,
@@ -115,6 +122,8 @@ pub struct Desk {
     /// Whether the main window began what is going on.
     from_home: bool,
     quitting: bool,
+    /// The recording that was begun last, to try it once more.
+    last: Option<Start>,
     /// The picture on its way, and the card that waits for it.
     fly: Option<Entity<FlyScreen>>,
     card: Option<WeakEntity<PictureCard>>,
@@ -154,6 +163,7 @@ impl Desk {
             leaving: Vec::new(),
             from_home: false,
             quitting: false,
+            last: None,
             fly: None,
             card: None,
             told: cx.new(|_| Told::default()),
@@ -186,16 +196,27 @@ impl Desk {
             StudioEvent::PickingEnded(end) => self.end_picking(*end, cx),
             StudioEvent::WaitingChanged => self.follow_waiting(cx),
             StudioEvent::Captured { work, file, edit } => self.follow_picture(work, file.clone(), *edit, cx),
+            StudioEvent::NoTab(browser) => self.ask(Ask::NoTab(browser.clone()), cx),
+            StudioEvent::NotStarted(why) => {
+                self.from_home = false;
+                self.ask(Ask::NotStarted(why.clone()), cx);
+            }
+            StudioEvent::PreviewsWanted(source, part) => self.open_chooser(*source, part.clone(), cx),
             StudioEvent::RecordingChanged => self.follow_recording(cx),
             StudioEvent::Recorded(path) => {
                 self.from_home = false;
-                self.open_done(path.clone(), cx);
+                if self.studio.read(cx).settings().card_after_video {
+                    self.open_replay(path.clone(), Made::Recorded, cx);
+                } else {
+                    self.open_done(path.clone(), cx);
+                }
             }
             StudioEvent::RecordedToEdit(folder) => {
                 self.from_home = false;
                 self.open_editor(folder.clone(), cx);
             }
-            StudioEvent::ReplaySaved(path) => self.open_replay(path.clone(), cx),
+            StudioEvent::ReplaySaved(path) => self.open_replay(path.clone(), Made::Moments, cx),
+            StudioEvent::Rescued(path) => self.open_replay(path.clone(), Made::Rescued, cx),
             StudioEvent::SettingsChanged => self.follow_appearance(cx),
             StudioEvent::OpenRequested => self.open_home(cx),
             StudioEvent::ReplayWanted => self.open_moments(cx),
@@ -317,6 +338,8 @@ impl Desk {
             Slot::Pick(_) => studio.is_picking(),
             Slot::Frame | Slot::Bar | Slot::App => studio.plan().is_some(),
             Slot::Face => studio.face_place().is_some(),
+            Slot::Keys => studio.shows_keys(),
+            Slot::Halo => studio.shows_halo(),
             Slot::Live | Slot::LiveBar => studio.draws(),
             Slot::Wait => studio.waiting().is_some(),
             _ => true,
@@ -363,6 +386,13 @@ impl Desk {
         WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))), ..options }
     }
 
+    /// A window with a few questions: a dialog with its own space around it.
+    fn dialog(cx: &App) -> WindowOptions {
+        let look = Look::of(cx);
+        let around = look.density.card_padding;
+        Self::windowed(size(look.part.dialog_width + around + around, look.part.window_page_height), cx)
+    }
+
     fn page(cx: &App) -> WindowOptions {
         let look = Look::of(cx);
         Self::windowed(size(look.part.window_page_width, look.part.window_page_height), cx)
@@ -402,14 +432,16 @@ impl Desk {
 
     pub fn open_home(&mut self, cx: &mut Context<'_, Self>) {
         let look = Look::of(cx);
-        let options = Self::windowed(size(look.part.window_dialog_width, look.part.window_dialog_height), cx);
+        // one row more than a dialog: the pictures a second are chosen here too
+        let height = look.part.window_dialog_height + look.density.control_sm + look.density.row_gap;
+        let options = Self::windowed(size(look.part.window_dialog_width, height), cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Home, options, cx, move |window, cx| {
             let screen = cx.new(|cx| HomeScreen::new(studio, window, cx));
             cx.subscribe(&screen, move |_, event: &HomeEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
                     HomeEvent::Begin(purpose) => desk.begin_from_home(*purpose, cx),
-                    HomeEvent::Choose(source) => desk.open_chooser(*source, cx),
+                    HomeEvent::Choose(source) => desk.open_chooser(*source, None, cx),
                     HomeEvent::Camera => desk.open_camera(cx),
                     HomeEvent::Settings => desk.open_preferences(Page::General, cx),
                     HomeEvent::Library => desk.open_library(cx),
@@ -465,8 +497,7 @@ impl Desk {
             self.open_home(cx);
             return;
         }
-        let look = Look::of(cx);
-        let options = Self::windowed(size(look.part.window_dialog_width, look.part.window_dialog_height), cx);
+        let options = Self::dialog(cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Welcome, options, cx, move |_, cx| {
             let screen = cx.new(|cx| WelcomeScreen::new(studio, cx));
@@ -488,6 +519,7 @@ impl Desk {
             let screen = cx.new(|cx| LibraryScreen::new(studio, thumbs, window, cx));
             cx.subscribe(&screen, move |_, event: &LibraryEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
+                    LibraryEvent::Record => desk.studio.update(cx, |studio, cx| studio.begin(Purpose::Video, cx)),
                     LibraryEvent::Merge(paths) => desk.merge_files(paths.clone(), cx),
                     LibraryEvent::Open(kind, path) => desk.open_file(*kind, path.clone(), cx),
                 });
@@ -662,11 +694,16 @@ impl Desk {
         let picture = render(work, &*self.studio.read(cx).system().writer);
         let monitor = self.monitor_of(work, cx).or_else(|| self.monitor_here(cx));
         let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else { return };
-        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        let (studio, desk, work) = (self.studio.clone(), cx.weak_entity(), work.clone());
         self.open(slot, options, cx, move |_, cx| {
-            let screen = cx.new(|cx| PinScreen::new(studio, &picture, from, monitor, cx));
-            cx.subscribe(&screen, move |_, _: &Unpinned, cx| {
-                let _ = desk.update(cx, |desk, cx| desk.close(slot, cx));
+            let screen = cx.new(|cx| PinScreen::new(studio, work, &picture, from, monitor, cx));
+            cx.subscribe(&screen, move |_, event: &PinEvent, cx| {
+                let _ = desk.update(cx, |desk, cx| {
+                    desk.close(slot, cx);
+                    if let PinEvent::Draw(work) = event {
+                        desk.open_drawing(work.clone(), false, cx);
+                    }
+                });
             })
             .detach();
             screen
@@ -733,7 +770,7 @@ impl Desk {
 
     fn open_picking(&mut self, picking: &Picking, cx: &mut Context<'_, Self>) {
         self.close(Slot::Card, cx);
-        let state = pick::state(&self.studio, picking.clone(), self.from_home, cx);
+        let state = pick::state(&self.studio, picking.clone(), cx);
         for monitor in picking.monitors.clone() {
             let Some(options) = overlay(&monitor, cx) else { continue };
             let state = state.clone();
@@ -746,11 +783,98 @@ impl Desk {
     fn begin_from_home(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
         self.close(Slot::Home, cx);
         self.from_home = true;
-        self.studio.update(cx, |studio, cx| studio.begin(purpose, cx));
+        if purpose == Purpose::Video {
+            self.start(Start::Begin(purpose), false, cx);
+        } else {
+            self.studio.update(cx, |studio, cx| studio.begin(purpose, cx));
+        }
+    }
+
+    /// Asks first when something would be cut off by it.
+    fn quit(&mut self, cx: &mut Context<'_, Self>) {
+        let studio = self.studio.read(cx);
+        if studio.session().recorded(std::time::Instant::now()).is_some() {
+            self.ask(Ask::Recording, cx);
+        } else if matches!(studio.exporting(), Some(Export::Running { .. })) {
+            self.ask(Ask::Exporting, cx);
+        } else {
+            self.quit_now(cx);
+        }
+    }
+
+    fn ask(&mut self, ask: Ask, cx: &mut Context<'_, Self>) {
+        self.close(Slot::Ask, cx);
+        let monitor = self.monitor_here(cx);
+        let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else {
+            // nobody can be asked, and then it goes on
+            self.follow_answer(ask, true, cx);
+            return;
+        };
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Ask, WindowOptions { focus: true, ..options }, cx, move |window, cx| {
+            let screen = cx.new(|cx| AskScreen::new(studio, monitor, ask.clone(), window, cx));
+            cx.subscribe(&screen, move |_, Answered(goes_on): &Answered, cx| {
+                let (ask, goes_on) = (ask.clone(), *goes_on);
+                let _ = desk.update(cx, |desk: &mut Self, cx| {
+                    desk.close(Slot::Ask, cx);
+                    desk.follow_answer(ask, goes_on, cx);
+                });
+            })
+            .detach();
+            screen
+        });
+    }
+
+    fn follow_answer(&mut self, ask: Ask, goes_on: bool, cx: &mut Context<'_, Self>) {
+        match (ask, goes_on) {
+            (Ask::Recording | Ask::Exporting, true) => self.quit_now(cx),
+            (Ask::Recording | Ask::Exporting, false) => {}
+            (Ask::NoMicrophone(start), true) => self.start(start, true, cx),
+            (Ask::LittleRoom(start, ..), true) => self.start_now(start, cx),
+            (Ask::LittleRoom(..), false) => self.open_preferences(Page::Files, cx),
+            (Ask::AppGone(_), true) => self.open_chooser(Source::Window, None, cx),
+            (Ask::NoTab(browser), true) => self.start_now(Start::Record(Choice::Tab(browser)), cx),
+            (Ask::NotStarted(_), true) => match self.last.clone() {
+                Some(start) => self.start_now(start, cx),
+                None => self.open_home(cx),
+            },
+            (Ask::NotStarted(why), false) => {
+                self.studio.update(cx, |studio, cx| studio.copy_text(&why, cx));
+                self.open_home(cx);
+            }
+            (Ask::NoMicrophone(_) | Ask::AppGone(_) | Ask::NoTab(_), false) => self.open_home(cx),
+        }
+    }
+
+    /// Begins a recording, after asking about what it would miss. `heard`: about the microphone it was asked already.
+    fn start(&mut self, start: Start, heard: bool, cx: &mut Context<'_, Self>) {
+        let studio = self.studio.read(cx);
+        if let Start::Record(Choice::App { program, .. }) = &start {
+            if !studio.system().screen.programs().iter().any(|now| now.window == program.window) {
+                self.ask(Ask::AppGone(program.title.clone()), cx);
+                return;
+            }
+        }
+        if !heard && studio.is_mute() && studio.settings().asks_voice {
+            self.ask(Ask::NoMicrophone(start), cx);
+        } else if let Some((free, minutes)) = studio.little_room() {
+            self.ask(Ask::LittleRoom(start, gigabytes(free), minutes), cx);
+        } else {
+            self.start_now(start, cx);
+        }
+    }
+
+    fn start_now(&mut self, start: Start, cx: &mut Context<'_, Self>) {
+        self.last = Some(start.clone());
+        self.from_home = true;
+        self.studio.update(cx, |studio, cx| match start {
+            Start::Begin(purpose) => studio.begin(purpose, cx),
+            Start::Record(choice) => studio.record(choice, cx),
+        });
     }
 
     /// A recording is finished and saved first.
-    fn quit(&mut self, cx: &mut Context<'_, Self>) {
+    fn quit_now(&mut self, cx: &mut Context<'_, Self>) {
         self.quitting = true;
         self.studio.update(cx, |studio, _| studio.finish_leaving());
         if self.studio.read(cx).session().is_idle() {
@@ -763,6 +887,10 @@ impl Desk {
     /// Said once, the first time the window is closed.
     fn tell_of_tray(&mut self, cx: &mut Context<'_, Self>) {
         self.close(Slot::Home, cx);
+        if self.studio.read(cx).settings().close_quits {
+            self.quit(cx);
+            return;
+        }
         let studio = self.studio.read(cx);
         if studio.settings().knows_tray {
             return;
@@ -908,8 +1036,7 @@ impl Desk {
     }
 
     fn open_moments(&mut self, cx: &mut Context<'_, Self>) {
-        let look = Look::of(cx);
-        let options = Self::windowed(size(look.part.window_dialog_width, look.part.window_dialog_height), cx);
+        let options = Self::dialog(cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Moments, options, cx, move |_, cx| {
             let screen = cx.new(|cx| MomentsScreen::new(studio, cx));
@@ -921,16 +1048,15 @@ impl Desk {
         });
     }
 
-    fn open_replay(&mut self, saved: PathBuf, cx: &mut Context<'_, Self>) {
-        if self.raise(Slot::Replay, cx) {
-            return;
-        }
+    fn open_replay(&mut self, saved: PathBuf, made: Made, cx: &mut Context<'_, Self>) {
+        // the card of an earlier video would tell of the wrong one
+        self.close(Slot::Replay, cx);
         let monitor = self.monitor_here(cx);
         let Some((monitor, options)) = self.on_monitor(monitor, Self::small, cx) else { return };
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Replay, options, cx, move |window, cx| {
             let screen = cx.new(|cx| ReplayCard::new(studio, monitor, window, cx));
-            screen.update(cx, |screen, cx| screen.show(saved, cx));
+            screen.update(cx, |screen, cx| screen.show(saved, made, cx));
             cx.subscribe(&screen, move |_, event: &CardEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.follow_card(Slot::Replay, event, cx));
             })
@@ -941,6 +1067,7 @@ impl Desk {
 
     /// Says it in the card that is there, or in a new one. Two faults at once are both told.
     fn open_notice(&mut self, (title, text): (String, String), cx: &mut Context<'_, Self>) {
+        arrodes_core::log::note(format_args!("told: {text}"));
         let there = self.windows.contains_key(&Slot::Notice) || self.opening.contains(&Slot::Notice);
         self.told.update(cx, |told, cx| {
             if !there || told.title != title {
@@ -991,6 +1118,7 @@ impl Desk {
             CardEvent::Annotate(work) => self.open_drawing(work.clone(), false, cx),
             CardEvent::Merge(work) => self.join(work.clone(), cx),
             CardEvent::Watch(path) => self.open_done(path.clone(), cx),
+            CardEvent::Edit(path) => self.open_editor(path.clone(), cx),
             CardEvent::ChooseFolder => self.choose_folder(cx),
             CardEvent::Closed | CardEvent::Stands(_) => {}
         }
@@ -1001,7 +1129,9 @@ impl Desk {
         let studio = self.studio.read(cx);
         let studio_picks = studio.is_picking() || studio.waiting().is_some();
         let Some(plan) = studio.plan().cloned() else {
-            for slot in [Slot::Frame, Slot::Bar, Slot::Face, Slot::App, Slot::Live, Slot::LiveBar] {
+            for slot in
+                [Slot::Frame, Slot::Bar, Slot::Face, Slot::Keys, Slot::Halo, Slot::App, Slot::Live, Slot::LiveBar]
+            {
                 self.close(slot, cx);
             }
             if self.quitting {
@@ -1019,26 +1149,43 @@ impl Desk {
             if !self.windows.contains_key(&Slot::Bar) {
                 self.open_bar(cx);
             }
-            return;
+            self.follow_drawing_tools(draws, cx);
         }
-        if face {
+        if face && (!tab || self.studio.read(cx).can_draw()) {
             self.open_beside(Slot::Face, recorded, cx, |studio, monitor, window, cx| {
                 cx.new(|cx| FaceScreen::new(studio, monitor, window, cx))
             });
         } else {
             self.close(Slot::Face, cx);
         }
+        if tab {
+            if self.studio.read(cx).tab_window().is_some() {
+                self.open_beside(Slot::App, recorded, cx, |studio, monitor, window, cx| {
+                    cx.new(|cx| AppScreen::new(studio, monitor, window, cx))
+                });
+            }
+            return;
+        }
+        if self.studio.read(cx).shows_keys() {
+            self.open_beside(Slot::Keys, recorded, cx, |studio, monitor, window, cx| {
+                cx.new(|cx| KeysScreen::new(studio, monitor, window, cx))
+            });
+        } else {
+            self.close(Slot::Keys, cx);
+        }
+        if self.studio.read(cx).shows_halo() {
+            self.open_beside(Slot::Halo, recorded, cx, |studio, monitor, window, cx| {
+                cx.new(|cx| HaloScreen::new(studio, monitor, window, cx))
+            });
+        } else {
+            self.close(Slot::Halo, cx);
+        }
         if plan.app.is_some() && runs {
             self.open_beside(Slot::App, recorded, cx, |studio, monitor, window, cx| {
                 cx.new(|cx| AppScreen::new(studio, monitor, window, cx))
             });
         }
-        if draws {
-            self.open_live(plan.area, recorded, cx);
-        } else {
-            self.close(Slot::Live, cx);
-            self.close(Slot::LiveBar, cx);
-        }
+        self.follow_drawing_tools(draws, cx);
         if self.windows.contains_key(&Slot::Frame) {
             return;
         }
@@ -1067,6 +1214,17 @@ impl Desk {
         let Some((monitor, options)) = self.on_monitor(Some(monitor), Self::small, cx) else { return };
         let studio = self.studio.clone();
         self.open(slot, options, cx, move |window, cx| build(studio, monitor, window, cx));
+    }
+
+    fn follow_drawing_tools(&mut self, draws: bool, cx: &mut Context<'_, Self>) {
+        if !draws {
+            self.close(Slot::Live, cx);
+            self.close(Slot::LiveBar, cx);
+        } else if !self.windows.contains_key(&Slot::LiveBar) {
+            if let Some((monitor, area)) = self.studio.read(cx).drawing_place() {
+                self.open_live(area, monitor, cx);
+            }
+        }
     }
 
     /// The drawing comes first, and then its bar over it.
@@ -1122,12 +1280,13 @@ impl Desk {
 
     // ---- choosing what to record ----
 
-    fn open_chooser(&mut self, source: Source, cx: &mut Context<'_, Self>) {
+    /// `part`: the app of which only a part is wanted.
+    fn open_chooser(&mut self, source: Source, part: Option<Program>, cx: &mut Context<'_, Self>) {
         self.close(Slot::Home, cx);
         self.from_home = true;
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Choose, Self::page(cx), cx, move |window, cx| {
-            let screen = cx.new(|cx| ChooseScreen::new(studio, source, window, cx));
+            let screen = cx.new(|cx| ChooseScreen::new(studio, source, part, window, cx));
             cx.subscribe(&screen, move |_, event: &ChooseEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.follow_choice(event, cx));
             })
@@ -1139,7 +1298,7 @@ impl Desk {
     fn follow_choice(&mut self, event: &ChooseEvent, cx: &mut Context<'_, Self>) {
         self.close(Slot::Choose, cx);
         match event {
-            ChooseEvent::Record(choice) => self.studio.update(cx, |studio, cx| studio.record(choice.clone(), cx)),
+            ChooseEvent::Record(choice) => self.start(Start::Record(choice.clone()), false, cx),
             ChooseEvent::OnTheScreen(source) => self.studio.update(cx, |studio, cx| {
                 studio.set_source(*source, cx);
                 studio.begin(Purpose::Video, cx);

@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, SizePicker, SliderRow, Swatches, Tone,
-    ToolButton, Toolbar, ToolbarNote, ToolbarRule, ToolbarSeparator,
+    Button, ButtonSize, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, SizePicker, SliderRow,
+    Swatches, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarRule, ToolbarSeparator,
 };
 use arrodes_core::drawing::align::{Axis, Edge};
 use arrodes_core::drawing::hand::{Hand, PenTool, ShapeTool, SignTool, Tool};
@@ -23,9 +23,9 @@ use crate::words::Words;
 /// The colours that are offered; any other can be mixed.
 const COLOURS: [Colour; 9] = [
     Colour([0xf0, 0x56, 0x56]),
-    Colour([0xf5, 0xb8, 0x3d]),
-    Colour([0x3f, 0xb9, 0x50]),
-    Colour([0x4c, 0x8d, 0xff]),
+    Colour([0xff, 0xd2, 0x3f]),
+    Colour([0x3e, 0xcf, 0x6e]),
+    Colour([0x47, 0x85, 0xff]),
     Colour([0xff, 0xff, 0xff]),
     Colour([0x15, 0x19, 0x1c]),
     Colour([0xff, 0x8a, 0x3d]),
@@ -304,7 +304,7 @@ fn group(tool: Tool, words: Words) -> (Icon, &'static str) {
         Tool::Arrow => (Icon::MoveUpRight, words.arrow()),
         Tool::Pen => (Icon::Pen, words.pen_and_eraser()),
         Tool::Text => (Icon::Text, words.text()),
-        Tool::Sign => (Icon::Hash, words.number_bubble_emoji()),
+        Tool::Sign => (Icon::ListOrdered, words.number_bubble_emoji()),
         Tool::Hide => (Icon::Blur, words.hide_what_is_private()),
         Tool::Stress => (Icon::SunDim, words.point_it_out()),
         Tool::Fill => (Icon::PaintBucket, words.fill_a_shape()),
@@ -495,9 +495,9 @@ fn more<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Option<Menu> {
         });
         MenuItem::new(id, name, act).icon(icon)
     };
-    let flag = |id: &'static str, name: &'static str, on: bool, set: fn(&mut Style, bool)| {
+    let flag = |id: &'static str, name: &'static str, icon, on: bool, set: fn(&mut Style, bool)| {
         let act = act(cx, move |view: &mut T, _, cx| view.restyle(|style| set(style, !on), cx));
-        MenuItem::new(id, name, act).checked(on)
+        MenuItem::new(id, name, act).icon(icon).checked(on)
     };
     let lines = matches!(mark.kind, Kind::Shape { .. } | Kind::Line { .. } | Kind::Arrow { .. });
     let mut menu = Menu::new()
@@ -506,9 +506,11 @@ fn more<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Option<Menu> {
                 .keys(["Ctrl", "D"]),
         )
         .child(MenuSeparator)
-        .child(flag("shadow", words.shadow(), mark.style.shadow, |style, on| style.shadow = on));
+        .child(flag("shadow", words.shadow(), Icon::Square, mark.style.shadow, |style, on| style.shadow = on));
     if lines {
-        menu = menu.child(flag("dashed", words.dashed_line(), mark.style.dashed, |style, on| style.dashed = on));
+        menu = menu.child(flag("dashed", words.dashed_line(), Icon::Ellipsis, mark.style.dashed, |style, on| {
+            style.dashed = on
+        }));
     }
     Some(
         menu.child(MenuSeparator)
@@ -532,6 +534,7 @@ fn more<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Option<Menu> {
 fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> FloatingCard {
     let hand = view.hand();
     let style = hand.sheet.only_chosen().map_or(hand.style, |(_, mark)| mark.style);
+    let one = hand.sheet.only_chosen().is_some();
     let now = colour(style.colour, 1.0);
     let part = |id: &'static str, name: &'static str, value: f32, most: f32, set: fn(&mut Hsla, f32)| {
         let mix = change(cx, move |view: &mut T, to: &f32, _, cx| {
@@ -562,13 +565,19 @@ fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Floating
             .child(part("hue", words.colour(), now.h, 360.0, |colour, to| colour.h = to))
             .child(part("strength", words.strength(), now.s, 100.0, |colour, to| colour.s = to))
             .child(part("lightness", words.lightness(), now.l, 100.0, |colour, to| colour.l = to))
-            .child(SliderRow::new("through", words.see_through(), format!("{:.0} %", clear * 90.0), clear, through))
             .child(
-                Button::new("pipette", words.take_a_colour())
-                    .tone(Tone::Secondary)
-                    .icon(Icon::Pipette)
-                    .on_click(pipette),
-            ),
+                div().flex().child(
+                    Button::new("pipette", words.take_it_from_the_picture())
+                        .tone(Tone::Secondary)
+                        .size(ButtonSize::Large)
+                        .icon(Icon::Pipette)
+                        .wide()
+                        .on_click(pipette),
+                ),
+            )
+            .children(one.then(|| {
+                SliderRow::new("through", words.see_through(), format!("{:.0} %", clear * 90.0), clear, through)
+            })),
     )
 }
 

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use arrodes_core::port::Microphone;
+use arrodes_core::port::{Loudness, Microphone};
 use arrodes_core::sound::Flow;
 use wasapi::{AudioClient, Device, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
 use windows::core::w;
@@ -39,15 +39,28 @@ enum Origin {
     Process(u32),
 }
 
+/// The microphone that is wanted. It can be changed while it is listened to.
+#[derive(Default)]
+struct Wish {
+    id: Mutex<Option<String>>,
+    changed: AtomicBool,
+}
+
 /// One source of sound: its switch, and what it has heard and nobody has taken yet.
 struct Source {
     on: AtomicBool,
+    /// It is on, and cannot be listened to now.
+    lost: AtomicBool,
     heard: Mutex<Flow>,
 }
 
 impl Source {
     fn new(on: bool) -> Arc<Self> {
-        Arc::new(Self { on: AtomicBool::new(on), heard: Mutex::new(Flow::new(READY, MOST_AHEAD)) })
+        Arc::new(Self {
+            on: AtomicBool::new(on),
+            lost: AtomicBool::new(false),
+            heard: Mutex::new(Flow::new(READY, MOST_AHEAD)),
+        })
     }
 
     /// At most `samples` samples from -1 to 1.
@@ -64,6 +77,7 @@ impl Source {
 pub struct Sound {
     microphone: Arc<Source>,
     system: Arc<Source>,
+    wish: Arc<Wish>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -82,14 +96,15 @@ impl Sound {
         let stop = Arc::new(AtomicBool::new(false));
         let (microphone, system) = (Source::new(microphone), Source::new(system));
         let mut threads = Vec::new();
+        let wish = Arc::new(Wish { id: Mutex::new(chosen.clone()), ..Wish::default() });
         let machine = app.map_or(Origin::Device(Direction::Render, None), Origin::Process);
         for (source, from, name) in [
             (microphone.clone(), Origin::Device(Direction::Capture, chosen), "microphone"),
             (system.clone(), machine, "system sound"),
         ] {
-            let (stop, problem) = (stop.clone(), problem.clone());
+            let (stop, problem, wish) = (stop.clone(), problem.clone(), wish.clone());
             threads.push(std::thread::spawn(move || {
-                follow(&source, &from, &stop, |error| problem(format!("{name}: {error}")));
+                follow(&source, from, &wish, &stop, |error| problem(format!("{name}: {error}")));
             }));
         }
         let (voice, machine, stopped) = (microphone.clone(), system.clone(), stop.clone());
@@ -111,7 +126,18 @@ impl Sound {
                 sent += due;
             }
         }));
-        Self { microphone, system, stop, threads }
+        Self { microphone, system, wish, stop, threads }
+    }
+
+    /// Whether the microphone is wanted and gives nothing.
+    pub fn voice_lost(&self) -> bool {
+        self.microphone.on.load(Ordering::Relaxed) && self.microphone.lost.load(Ordering::Relaxed)
+    }
+
+    /// Goes on with another microphone, after a gap of a moment.
+    pub fn change_microphone(&self, id: Option<String>) {
+        *self.wish.id.lock().unwrap_or_else(PoisonError::into_inner) = id;
+        self.wish.changed.store(true, Ordering::Relaxed);
     }
 
     pub fn switch(&self, microphone: bool, system: bool) {
@@ -149,6 +175,33 @@ impl Microphone for DefaultMicrophone {
         };
         all().unwrap_or_default()
     }
+
+    fn listen(&self, id: Option<&str>) -> Option<Box<dyn Loudness>> {
+        let (source, stop) = (Source::new(true), Arc::new(AtomicBool::new(false)));
+        let from = Origin::Device(Direction::Capture, id.map(str::to_owned));
+        let (heard, ended) = (source.clone(), stop.clone());
+        // one that cannot be opened stays silent, and why is told elsewhere
+        std::thread::spawn(move || follow(&heard, from, &Wish::default(), &ended, |_| {}));
+        Some(Box::new(Listening { source, stop }))
+    }
+}
+
+/// A microphone that is only listened to. Dropping it closes the microphone.
+struct Listening {
+    source: Arc<Source>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Loudness for Listening {
+    fn now(&self) -> f32 {
+        self.source.take(READY).into_iter().map(f32::abs).fold(0.0, f32::max).min(1.0)
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The wanted device, else the one Windows uses, and whether it is the wanted one. One that was unplugged is no reason for silence.
@@ -178,13 +231,19 @@ fn problem(id: Option<&str>) -> Option<String> {
 
 /// Listens whenever the source is on. The device is closed while it is off, so Windows shows no microphone in use. When the
 /// device goes, as when a headset is unplugged, the one Windows uses then is taken.
-fn follow(source: &Source, from: &Origin, stop: &AtomicBool, problem: impl Fn(WasapiError)) {
+fn follow(source: &Source, mut from: Origin, wish: &Wish, stop: &AtomicBool, problem: impl Fn(WasapiError)) {
     let _ = wasapi::initialize_mta();
     prefer_sound();
     while !stop.load(Ordering::Relaxed) {
+        if let Origin::Device(Direction::Capture, id) = &mut from {
+            if wish.changed.swap(false, Ordering::Relaxed) {
+                id.clone_from(&wish.id.lock().unwrap_or_else(PoisonError::into_inner));
+            }
+        }
         if !source.on.load(Ordering::Relaxed) {
             std::thread::sleep(REST);
-        } else if let Err(error) = listen(source, from, stop) {
+        } else if let Err(error) = listen(source, &from, wish, stop) {
+            source.lost.store(true, Ordering::Relaxed);
             problem(error);
             for _ in 0..AGAIN {
                 if !stop.load(Ordering::Relaxed) {
@@ -202,7 +261,7 @@ fn prefer_sound() {
     let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &raw mut task) };
 }
 
-fn listen(source: &Source, from: &Origin, stop: &AtomicBool) -> Result<(), WasapiError> {
+fn listen(source: &Source, from: &Origin, wish: &Wish, stop: &AtomicBool) -> Result<(), WasapiError> {
     let (mut client, period, device) = match from {
         Origin::Device(direction, id) => {
             let (device, wanted) = device(*direction, id.as_deref())?;
@@ -220,8 +279,11 @@ fn listen(source: &Source, from: &Origin, stop: &AtomicBool) -> Result<(), Wasap
     let event = client.set_get_eventhandle()?;
     let reader = client.get_audiocaptureclient()?;
     client.start_stream()?;
+    source.lost.store(false, Ordering::Relaxed);
     let (mut new, mut asked) = (VecDeque::new(), Instant::now());
-    while source.on.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+    let voice = matches!(from, Origin::Device(Direction::Capture, _));
+    let other = || voice && wish.changed.load(Ordering::Relaxed);
+    while !other() && source.on.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         // a machine that plays nothing sends no event; that is silence, not a fault
         if event.wait_for_event(200).is_ok() {
             reader.read_from_device_to_deque(&mut new)?;

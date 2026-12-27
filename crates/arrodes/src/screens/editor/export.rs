@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, ButtonSize, ChipGroup, FloatingCard, Icon, Look, Progress, ProgressTone, Select, Styling, Tone, WindowBar,
+    Button, ButtonSize, ChipGroup, FloatingCard, Icon, Look, Progress, ProgressTone, Styling, Tone, WindowBar,
 };
 use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
 use gpui_kit::{div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled};
@@ -82,6 +82,7 @@ impl EditorScreen {
         let export = Button::new("export", words.export())
             .icon(Icon::Download)
             .tone(Tone::Accent)
+            .size(ButtonSize::Large)
             .disabled(busy || self.film.is_none());
         WindowBar::bottom().child(hint(words.saved_as_you_go(), cx)).end(export.on_click(open))
     }
@@ -124,7 +125,7 @@ impl EditorScreen {
         let size = self.plan(wanted).map(|plan| plan.quality.size(arrodes_core::project::time(self.length())));
         let formats = ChipGroup::new(
             "format",
-            ["MP4", words.gif_no_sound()],
+            [words.video_mp4(), words.gif_no_sound()],
             usize::from(wanted.gif),
             pick(|w, to| w.gif = to == 1),
         );
@@ -135,7 +136,7 @@ impl EditorScreen {
             pick(|w, to| w.size = to),
         );
         let rates = ChipGroup::new("rate", RATES.map(|rate| rate.to_string()), wanted.rate, pick(|w, to| w.rate = to));
-        let quality = Select::new(
+        let quality = ChipGroup::new(
             "quality",
             [words.smaller_file(), words.good(), words.best()],
             wanted.quality,
@@ -146,6 +147,7 @@ impl EditorScreen {
             let project = screen.film.as_ref().map(|film| film.project.clone());
             if let Some((plan, project)) = plan.zip(project) {
                 let folder = screen.folder.clone();
+                screen.sent = true;
                 screen.studio.update(cx, |studio, cx| studio.export_edited(folder, project, plan, cx));
             }
             cx.notify();
@@ -161,22 +163,34 @@ impl EditorScreen {
             .gap(look.density.section_gap)
             .child(row(words.format(), formats.into_any_element()))
             .child(row(words.size_of_it(), sizes.into_any_element()))
-            .child(row(words.pictures_a_second(), rates.into_any_element()));
+            .child(row(words.frames_per_second(), rates.into_any_element()));
         if !wanted.gif {
             // how large a GIF becomes depends on what is seen in it, so no number is told
-            content = content
-                .child(row(words.picture_quality(), quality.into_any_element()))
-                .children(size.map(|size| hint(words.about_size(size), cx)));
+            content =
+                content.child(row(words.picture_quality(), quality.into_any_element())).children(size.map(|size| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(hint(words.file_size_about(), cx))
+                        .child(div().text(&look.text.heading_20).child(megabytes(size)))
+                }));
         }
         let buttons = div()
             .flex()
             .justify_end()
             .gap(look.density.row_gap)
-            .child(Button::new("export-cancel", words.cancel()).tone(Tone::Secondary).on_click(cancel))
+            .child(
+                Button::new("export-cancel", words.cancel())
+                    .tone(Tone::Secondary)
+                    .size(ButtonSize::Large)
+                    .on_click(cancel),
+            )
             .child(
                 Button::new("export-begin", words.make_the_video())
                     .icon(Icon::Download)
                     .tone(Tone::Accent)
+                    .size(ButtonSize::Large)
                     .on_click(begin),
             );
         FloatingCard::new(words.export_the_video(), "").action(content.child(buttons))

@@ -13,6 +13,9 @@ use gpui_kit::Context;
 
 use super::{Purpose, Studio, StudioEvent};
 
+/// How the page is called that asks for a tab in the browser; its window is not the recorded one.
+const TAB_PAGE: &str = "Arrodes: record a tab";
+
 /// What was chosen in the window for it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Choice {
@@ -84,6 +87,11 @@ impl Studio {
                 })
             }
             Choice::Tab(browser) => {
+                arrodes_core::log::note(format_args!(
+                    "record a tab of {}, {} windows open",
+                    browser.name,
+                    browser.windows.len()
+                ));
                 self.recording.browser = Some(browser);
                 main.map(|monitor| self.plan_for(monitor, monitor.area, 0))
             }
@@ -105,6 +113,12 @@ impl Studio {
     #[must_use]
     pub fn records_tab(&self) -> bool {
         self.recording.browser.is_some()
+    }
+
+    /// The name of the browser whose tab is recorded.
+    #[must_use]
+    pub fn tab_browser(&self) -> Option<&'static str> {
+        self.recording.browser.as_ref().map(|browser| browser.name)
     }
 
     /// Whether the person still has to choose the tab in the browser.
@@ -150,16 +164,77 @@ impl Studio {
         self.recording.draws
     }
 
+    /// Whether something can be drawn on the screen for the video now. An app that is out of sight has no place to draw on, and a
+    /// tab only once it was chosen.
+    #[must_use]
+    pub fn can_draw(&self) -> bool {
+        let recording = &self.recording;
+        let tab = || recording.take.as_ref().is_some_and(|take| take.health().tab.is_some());
+        self.system.capabilities.screen_drawing.is_ready()
+            && recording.plan.is_some()
+            && !recording.hidden
+            && (recording.browser.is_none() || tab())
+    }
+
     /// Shows or takes away the tools for drawing on the screen while it is recorded.
     pub fn set_drawing(&mut self, on: bool, cx: &mut Context<'_, Self>) {
-        let can = self.system.capabilities.screen_drawing.is_ready() && self.recording.plan.is_some();
-        // an app or a tab is not where it stands on the screen, so nothing drawn there would fit
-        let screen = self.recording.browser.is_none() && self.recording.plan.as_ref().is_some_and(|p| p.app.is_none());
-        self.recording.draws = on && can && screen;
+        self.recording.draws = on && self.can_draw() && self.drawing_place().is_some();
+        arrodes_core::log::note(format_args!("draw on the screen: asked {on}, open {}", self.recording.draws));
         if !self.recording.draws {
             self.draw_over(None);
         }
         cx.emit(StudioEvent::RecordingChanged);
+    }
+
+    /// The window of a browser that was used last, apart from the one with our own page.
+    fn window_of(&self, browser: &Browser) -> Option<Program> {
+        let titles = self.system.browsers.all().into_iter().find(|b| b.program == browser.program)?.windows;
+        let theirs = |program: &Program| titles.contains(&program.title) && !program.title.starts_with(TAB_PAGE);
+        self.system.screen.programs().into_iter().find(theirs)
+    }
+
+    /// The window with the tab that is recorded, once one was chosen.
+    #[must_use]
+    pub fn tab_window(&self) -> Option<Program> {
+        let browser = self.recording.browser.as_ref().filter(|_| !self.chooses_tab())?;
+        self.recording.take.as_ref()?;
+        self.window_of(browser)
+    }
+
+    pub fn show_tab(&self) {
+        if let Some(window) = self.tab_window() {
+            self.system.screen.bring_forward(window.window);
+        }
+    }
+
+    /// Whether the microphone is wanted and gives nothing, while something is recorded.
+    #[must_use]
+    pub fn voice_lost(&self) -> bool {
+        self.recording.take.as_ref().is_some_and(|take| take.health().voice_lost)
+    }
+
+    /// Where on the desktop the recorded thing is seen now, and on which monitor. An app and a browser can be moved.
+    #[must_use]
+    pub fn drawing_place(&self) -> Option<(Monitor, Area)> {
+        let plan = self.recording.plan.as_ref()?;
+        let screen = &self.system.screen;
+        let area = if let Some(browser) = &self.recording.browser {
+            let (width, height) = self.recording.take.as_ref()?.health().tab?;
+            let window = self.window_of(browser)?.area;
+            // the page fills the window from side to side and down to its lower edge
+            let height = u64::from(height) * u64::from(window.width) / u64::from(width.max(1));
+            let height = u32::try_from(height).unwrap_or(window.height).min(window.height);
+            Area { top: window.top.saturating_add_unsigned(window.height - height), height, ..window }
+        } else if let Some(app) = &plan.app {
+            let window = screen.programs().into_iter().find(|p| p.window == app.window)?.area;
+            let part = app.part.in_window((window.width, window.height));
+            Area { left: window.left + part.left, top: window.top + part.top, ..part }
+        } else {
+            return Some((plan.monitor, plan.area));
+        };
+        let seen = |m: &Monitor| area.within(m.area).map_or(0, |part| u64::from(part.width) * u64::from(part.height));
+        let monitor = screen.monitors().into_iter().max_by_key(seen).unwrap_or(plan.monitor);
+        Some((monitor, area))
     }
 
     /// What is drawn on the screen now, as large as the video.
@@ -335,6 +410,41 @@ impl Studio {
             place(&mut self.settings);
         }
         self.follow_face(cx);
+    }
+
+    /// Whether pressed keys are shown over the screen. Those of a tab cannot be told from others.
+    #[must_use]
+    pub fn shows_keys(&self) -> bool {
+        let can = &self.system.capabilities;
+        can.own_windows.is_ready()
+            && can.input_overlay.is_ready()
+            && self.settings.keys
+            && self.recording.plan.is_some()
+            && self.recording.browser.is_none()
+    }
+
+    /// Whether the system tells where the pointer is, and lets a window go along with it.
+    #[must_use]
+    pub fn can_halo(&self) -> bool {
+        let can = &self.system.capabilities;
+        can.pointer_places.is_ready() && can.own_windows.is_ready()
+    }
+
+    /// Whether a ring goes along with the pointer over the screen.
+    #[must_use]
+    pub fn shows_halo(&self) -> bool {
+        self.can_halo() && self.settings.halo && self.recording.plan.is_some() && self.recording.browser.is_none()
+    }
+
+    /// The keys that are in the video now.
+    #[must_use]
+    pub fn keys_now(&self) -> Option<String> {
+        self.recording.take.as_ref()?.keys()
+    }
+
+    /// The keys were dragged: `middle` in thousandths of the video.
+    pub fn move_keys(&mut self, middle: (u32, u32), cx: &mut Context<'_, Self>) {
+        self.change_settings(|settings| settings.keys_at = Some(middle), cx);
     }
 
     /// Changes how the face looks, also while it is recorded.

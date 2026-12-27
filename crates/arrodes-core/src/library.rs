@@ -56,7 +56,9 @@ pub struct Filter {
 impl Filter {
     #[must_use]
     pub fn takes(&self, entry: &Entry) -> bool {
-        self.kind.is_none_or(|kind| kind == entry.kind)
+        // a recording that is still to be edited is a video to whoever looks for it
+        let kind = if entry.kind == Kind::Project { Kind::Video } else { entry.kind };
+        self.kind.is_none_or(|wanted| wanted == kind)
             && entry.name.to_lowercase().contains(&self.text.trim().to_lowercase())
     }
 }

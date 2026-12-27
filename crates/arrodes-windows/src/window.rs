@@ -1,5 +1,7 @@
 //! What the app asks for its own windows.
 
+use std::sync::{Mutex, PoisonError};
+
 use arrodes_core::area::Area;
 use arrodes_core::port::OwnWindows;
 use windows::core::BOOL;
@@ -8,11 +10,12 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FOR
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, PostMessageW, SetLayeredWindowAttributes,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, HTCAPTION,
-    HWND_TOPMOST, LWA_ALPHA, SC_MOVE, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_SYSCOMMAND, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    GetClientRect, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
+    PostMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    SystemParametersInfoW, GWL_EXSTYLE, GW_HWNDPREV, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE, SM_REMOTESESSION,
+    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_SYSCOMMAND,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 /// A place left of and above the window: -1, -1 as the two halves of the number.
@@ -35,6 +38,32 @@ fn window_and_content(window: HWND) -> Option<(Area, Area)> {
 /// The place of the whole window when its content is to fill `area`.
 fn around(window: HWND, area: Area) -> Area {
     window_and_content(window).map_or(area, |(outer, content)| area.with_border(outer, content))
+}
+
+/// The windows that are kept on top. They never lift themselves over one another.
+static FRONT: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+/// Whether a window that is not kept on top itself lies over a part of this one.
+fn is_covered(window: isize) -> bool {
+    let mut front = FRONT.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: the call only reads.
+    front.retain(|other| unsafe { IsWindow(Some(HWND(*other as *mut _))) }.as_bool());
+    if !front.contains(&window) {
+        front.push(window);
+        return true;
+    }
+    let mut above = HWND(window as *mut _);
+    let Some((place, _)) = window_and_content(above) else { return false };
+    // SAFETY: the calls only read, and a window that is gone ends the walk.
+    while let Ok(next) = unsafe { GetWindow(above, GW_HWNDPREV) } {
+        above = next;
+        let over = || window_and_content(next).is_some_and(|(other, _)| other.within(place).is_some());
+        // SAFETY: the call only reads.
+        if !front.contains(&(next.0 as isize)) && unsafe { IsWindowVisible(next) }.as_bool() && over() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The windows of this process.
@@ -122,6 +151,10 @@ impl OwnWindows for AppWindows {
     }
 
     fn put_on_top(&self, window: isize) {
+        // asked again and again: two windows that both want it would else lift themselves over each other, and flicker
+        if !is_covered(window) {
+            return;
+        }
         let how = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOSENDCHANGING;
         // SAFETY: a wrong handle only makes the call fail.
         let _ = unsafe { SetWindowPos(HWND(window as *mut _), Some(HWND_TOPMOST), 0, 0, 0, 0, how) };

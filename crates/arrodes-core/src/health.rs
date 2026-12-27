@@ -26,6 +26,10 @@ pub struct Health {
     pub hidden: bool,
     /// The person has not chosen a tab in the browser yet.
     pub choosing: bool,
+    /// How large the pictures of the recorded tab are, when something can be drawn over them.
+    pub tab: Option<(u32, u32)>,
+    /// The microphone is wanted and gives nothing, as after it was unplugged.
+    pub voice_lost: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

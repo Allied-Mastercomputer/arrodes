@@ -3,8 +3,8 @@
 use allied_gpui::{Icon, Look, NoteTone, PanelSide, Timeline, TimelineBlock, TimelineRow, TimelineWave, WindowPanel};
 use arrodes_core::project::{Edit, Happening, Stretch};
 use gpui_kit::{
-    canvas, div, img, App, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement, Pixels, Styled, StyledImage, Window,
+    canvas, div, img, prelude::FluentBuilder, App, Bounds, Context, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ObjectFit, ParentElement, Pixels, Styled, StyledImage, Window,
 };
 
 use super::{Chosen, EditorScreen, Hold};
@@ -15,6 +15,8 @@ use crate::words::Words;
 const LEAST: u64 = 200;
 /// So long keys and clicks are shown on the timeline, in milliseconds.
 const SHOWN: u64 = 1200;
+/// In a video that is more than so many times as long, their blocks are too narrow for words.
+const NARROW: u64 = 14;
 
 #[allow(clippy::cast_precision_loss, reason = "milliseconds of a video")]
 fn along(at: u64, length: u64) -> f32 {
@@ -159,25 +161,32 @@ impl EditorScreen {
                 block
             } else {
                 block.media(move |corner| {
-                    let pictures = pictures.into_iter().map(|picture| {
-                        div().flex_1().min_w_0().h_full().child(img(picture).size_full().object_fit(ObjectFit::Cover))
+                    let last = pictures.len() - 1;
+                    let pictures = pictures.into_iter().enumerate().map(|(i, picture)| {
+                        let picture = img(picture).size_full().object_fit(ObjectFit::Cover);
+                        // the frame around the clip has round corners, and a picture keeps to its own only
+                        let picture =
+                            picture.when(i == 0, |s| s.rounded_l(corner)).when(i == last, |s| s.rounded_r(corner));
+                        div().flex_1().min_w_0().h_full().child(picture)
                     });
-                    div().flex().size_full().overflow_hidden().rounded(corner).children(pictures).into_any_element()
+                    div().flex().size_full().children(pictures).into_any_element()
                 })
             })
         });
         let zooms = edit.zooms.iter().enumerate().map(|(i, z)| (z.when, format!("{}×", z.scale), Chosen::Zoom(i)));
         let veils = edit.veils.iter().enumerate().map(|(i, veil)| (veil.when, veil.name.clone(), Chosen::Veil(i)));
         let faces = edit.faces.iter().enumerate().map(|(i, face)| {
-            let name = if face.shown { words.webcam() } else { words.off() };
+            let name = if face.shown { words.nine_places()[super::side::stands(face.middle)] } else { words.off() };
             (face.when, name.to_owned(), Chosen::Face(i))
         });
-        let mut rows = vec![
-            TimelineRow::new(Icon::Screen, words.monitor()).tall().children(clips),
-            TimelineRow::new(Icon::Zoom, words.zoom()).children(self.blocks(edit, NoteTone::Info, zooms, cx)),
-        ];
+        let mut rows = vec![TimelineRow::new(Icon::Screen, words.monitor()).tall().children(clips)];
+        // a row with nothing on it would only take the room of the picture
+        let zooms = self.blocks(edit, NoteTone::Info, zooms, cx);
+        if !zooms.is_empty() {
+            rows.push(TimelineRow::new(Icon::Zoom, words.zoom()).children(zooms));
+        }
         if film.has_camera {
-            rows.push(TimelineRow::new(Icon::Webcam, words.webcam()).children(self.blocks(
+            rows.push(TimelineRow::new(Icon::VideoCamera, words.webcam()).children(self.blocks(
                 edit,
                 NoteTone::Success,
                 faces,
@@ -190,23 +199,35 @@ impl EditorScreen {
             let span = (along(from, length), along((from + SHOWN).min(length), length));
             Some(TimelineBlock::new(gpui_kit::SharedString::from(id), label, span, seek).tone(tone))
         };
+        // a narrow one has no room for words
+        let named = SHOWN * NARROW >= length;
         let pressed = film.events.iter().enumerate().filter_map(|(i, event)| {
             let label = match &event.what {
                 Happening::Keys { shown } if edit.keys => shown.clone(),
                 Happening::Press { .. } if edit.clicks => words.click().to_owned(),
                 _ => return None,
             };
+            let label = if named { label } else { String::new() };
             point(event.at, label, format!("event-{i}"), NoteTone::Warning)
         });
-        rows.push(TimelineRow::new(Icon::Keys, words.keys_and_clicks()).children(pressed));
-        rows.push(TimelineRow::new(Icon::Blur, words.hidden()).children(self.blocks(edit, NoteTone::Info, veils, cx)));
+        let pressed: Vec<TimelineBlock> = pressed.collect();
+        if !pressed.is_empty() {
+            rows.push(TimelineRow::new(Icon::Keys, words.keys_and_clicks()).children(pressed));
+        }
+        let veils = self.blocks(edit, NoteTone::Info, veils, cx);
+        if !veils.is_empty() {
+            rows.push(TimelineRow::new(Icon::Blur, words.hidden()).children(veils));
+        }
         let marks = film.events.iter().filter(|event| event.what == Happening::Mark).enumerate();
         let marks = marks
             .filter_map(|(i, event)| point(event.at, words.mark_number(i + 1), format!("mark-{i}"), NoteTone::Success));
-        rows.push(TimelineRow::new(Icon::Flag, words.marks()).children(marks));
+        let marks: Vec<TimelineBlock> = marks.collect();
+        if !marks.is_empty() {
+            rows.push(TimelineRow::new(Icon::Flag, words.marks()).children(marks));
+        }
         for (icon, name, levels, volume) in [
             (Icon::Microphone, words.microphone(), &film.microphone, edit.microphone),
-            (Icon::Sound, words.system_sound(), &film.system, edit.system),
+            (Icon::Sound, words.system_short(), &film.system, edit.system),
         ] {
             if !levels.is_empty() {
                 let wave = TimelineWave::new(self.levels(edit, levels, film.project.length)).muted(volume == 0);

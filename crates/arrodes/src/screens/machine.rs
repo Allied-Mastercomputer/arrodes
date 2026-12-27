@@ -120,6 +120,7 @@ impl Machine {
         System {
             capabilities: Capabilities {
                 window_capture: ready,
+                app_menus: ready,
                 system_audio: ready,
                 global_hotkeys: ready,
                 input_overlay: ready,
@@ -426,6 +427,11 @@ impl LibraryRepository for Parts {
 
     fn remove(&self, path: &Path) -> PortResult<()> {
         Folders.remove(path)
+    }
+
+    fn rename(&self, path: &Path, name: &str) -> PortResult<PathBuf> {
+        self.0.note("rename");
+        Folders.rename(path, name)
     }
 
     fn size(&self, path: &Path) -> u64 {

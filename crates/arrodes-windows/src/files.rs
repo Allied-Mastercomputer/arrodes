@@ -119,11 +119,21 @@ pub struct Explorer;
 
 impl Files for Explorer {
     fn save_picture(&self, picture: &Bitmap, path: &Path) -> PortResult<()> {
-        let kind = image::ExtendedColorType::Rgba8;
+        // a JPEG knows no clear places
+        let jpeg = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("jpg"));
+        let (pixels, kind) = if jpeg {
+            let rgba = picture.rgba();
+            (
+                rgba.chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect(),
+                image::ExtendedColorType::Rgb8,
+            )
+        } else {
+            (picture.rgba(), image::ExtendedColorType::Rgba8)
+        };
         path.parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .map_err(image::ImageError::from)
-            .and_then(|()| image::save_buffer(path, &picture.rgba(), picture.width(), picture.height(), kind))
+            .and_then(|()| image::save_buffer(path, &pixels, picture.width(), picture.height(), kind))
             .map_err(|e| PortError::failed("picture file", e))
     }
 
@@ -135,6 +145,10 @@ impl Files for Explorer {
             pixel.swap(0, 2);
         }
         Bitmap::new(width, height, pixels).ok_or(PortError::EmptyArea)
+    }
+
+    fn open_camera_privacy(&self) -> PortResult<()> {
+        self.show(Path::new("ms-settings:privacy-webcam"))
     }
 
     /// Opens a file with its program, a folder in the file explorer.

@@ -20,7 +20,7 @@ mod windows_check {
     use arrodes_core::area::Area;
     use arrodes_core::export::{Choice, Format};
     use arrodes_core::port::{Extras, Monitor, RecordPlan, System};
-    use arrodes_core::settings::{KeysLook, KeysPlace};
+    use arrodes_core::settings::{Appearance, KeysLook, KeysPlace};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
         KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
@@ -100,7 +100,8 @@ mod windows_check {
     }
 
     fn plan(monitor: Monitor, area: Area, path: &Path) -> RecordPlan {
-        let extras = Extras { microphone: true, system_sound: true, keys: true, clicks: true, webcam: false };
+        let extras =
+            Extras { microphone: true, system_sound: true, keys: true, clicks: true, webcam: false, halo: false };
         RecordPlan {
             app: None,
             monitor,
@@ -112,6 +113,8 @@ mod windows_check {
             keys_place: KeysPlace::Center,
             keys_look: KeysLook::Filled,
             microphone: None,
+            theme: String::new(),
+            appearance: Appearance::Dark,
         }
     }
 

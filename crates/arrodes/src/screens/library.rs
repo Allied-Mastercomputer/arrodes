@@ -2,13 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
 use allied_gpui::{
-    Badge, BadgeTone, Button, EmptyState, Field, Icon, Look, MediaTile, Segmented, SelectionFrame, Styling, Tone,
-    WindowBar, WindowFrame,
+    Badge, BadgeTone, Button, ButtonSize, ChipGroup, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem,
+    MenuSeparator, NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar, WindowFrame,
 };
 use arrodes_core::library::{Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -18,8 +18,9 @@ use gpui_kit::{
     ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Window,
 };
 
+use super::preferences::gigabytes;
 use super::support::{act, change, cover, hint, title_bar};
-use super::thumbs::Thumbs;
+use super::thumbs::{Thumb, Thumbs};
 use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
 
@@ -29,6 +30,8 @@ const COLUMNS: u16 = 4;
 const PAGE: usize = 60;
 
 pub enum LibraryEvent {
+    /// There is nothing yet: a first video.
+    Record,
     Merge(Vec<PathBuf>),
     /// The marks for a picture, the strip for a video, the folder for steps.
     Open(Kind, PathBuf),
@@ -47,6 +50,12 @@ pub struct LibraryScreen {
     /// Where the room for the tiles stands in the window.
     room: Rc<Cell<Bounds<Pixels>>>,
     hold: Option<Hold>,
+    /// The menu of a file, and where in the window it was asked for.
+    menu: Option<(PathBuf, Point<Pixels>)>,
+    /// The file that gets a new name, and the field for it.
+    naming: Option<(PathBuf, Entity<InputState>)>,
+    /// Several files are to go, and it is asked first.
+    deleting: bool,
     focus: FocusHandle,
 }
 
@@ -96,6 +105,9 @@ impl LibraryScreen {
             places: Rc::default(),
             room: Rc::default(),
             hold: None,
+            menu: None,
+            naming: None,
+            deleting: false,
             focus: cx.focus_handle(),
         };
         window.focus(&screen.focus, cx);
@@ -130,6 +142,7 @@ impl LibraryScreen {
     fn tile(&self, entry: &Entry, words: Words, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let thumb = self.thumbs.read(cx).get(entry).cloned();
         let picture = thumb.as_ref().and_then(|thumb| thumb.image.clone());
+        let rescued = self.studio.read(cx).is_rescued(&entry.path);
         let (path, dragged) = (entry.path.clone(), entry.path.clone());
         let id = gpui_kit::SharedString::from(entry.path.to_string_lossy().into_owned());
         let tile = MediaTile::new(
@@ -144,14 +157,17 @@ impl LibraryScreen {
                 cx.notify();
             }),
         )
-        .detail(when(entry.changed, words))
+        .detail(about(entry, thumb.as_ref(), rescued, words))
         .selected(self.chosen.contains(&entry.path));
+        let unexported = thumb.as_ref().is_some_and(|thumb| thumb.unexported);
         let tile = match thumb {
             Some(thumb) if entry.kind == Kind::Steps => tile.tag(words.step_count(&thumb.tag)),
             Some(thumb) => tile.tag(thumb.tag),
             None => tile,
         };
-        let tile = if entry.kind == Kind::Project {
+        let tile = if rescued {
+            tile.badge(Badge::new(words.rescued()).tone(BadgeTone::Warning))
+        } else if unexported {
             tile.badge(Badge::new(words.not_exported()).tone(BadgeTone::Info))
         } else {
             tile
@@ -164,6 +180,7 @@ impl LibraryScreen {
             },
             |_, (), _, _| {},
         );
+        let asked = entry.path.clone();
         div()
             .id(gpui_kit::SharedString::from(format!("drag-{id}")))
             .relative()
@@ -180,6 +197,17 @@ impl LibraryScreen {
                     }
                     // the room behind it is not what was pressed
                     cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |screen, event: &MouseDownEvent, _, cx| {
+                    if !screen.chosen.contains(&asked) {
+                        screen.chosen = vec![asked.clone()];
+                    }
+                    screen.menu = Some((asked.clone(), event.position));
+                    cx.stop_propagation();
+                    cx.notify();
                 }),
             )
             .child(measure.absolute().top_0().left_0().size_full())
@@ -225,8 +253,40 @@ impl LibraryScreen {
         self.studio.update(cx, |studio, cx| studio.drag_out(paths, small, cx));
     }
 
-    /// It can be taken back for a while.
+    /// Several at once are asked about first.
     fn discard(&mut self, cx: &mut Context<'_, Self>) {
+        if self.chosen.len() > 1 && !std::mem::replace(&mut self.deleting, true) {
+            cx.notify();
+            return;
+        }
+        self.deleting = false;
+        self.discard_now(cx);
+    }
+
+    fn delete_question(&self, words: Words, cx: &Context<'_, Self>) -> Option<Question> {
+        let count = self.chosen.len();
+        if !self.deleting || count == 0 {
+            return None;
+        }
+        let keep = act(cx, |screen: &mut Self, window, cx| {
+            screen.deleting = false;
+            window.focus(&screen.focus, cx);
+            cx.notify();
+        });
+        let delete = act(cx, |screen: &mut Self, window, cx| {
+            screen.discard(cx);
+            window.focus(&screen.focus, cx);
+        });
+        Some(
+            Question::new(Icon::Trash, words.delete_files(count), words.they_go_to_the_bin())
+                .tone(NoteTone::Danger)
+                .answer(Button::new("keep-files", words.cancel()).tone(Tone::Secondary).on_click(keep))
+                .answer(Button::new("delete-files", words.delete()).tone(Tone::Danger).on_click(delete)),
+        )
+    }
+
+    /// It can be taken back for a while.
+    fn discard_now(&mut self, cx: &mut Context<'_, Self>) {
         let paths = std::mem::take(&mut self.chosen);
         if !paths.is_empty() {
             self.studio.update(cx, |studio, cx| studio.discard(paths, cx));
@@ -240,7 +300,93 @@ impl LibraryScreen {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Asks for a new name; the field begins with the old one.
+    fn ask_name(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let entries = self.studio.read(cx).entries();
+        let Some(name) = entries.iter().find(|entry| entry.path == path).map(|entry| entry.name.clone()) else {
+            return;
+        };
+        let field = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        cx.subscribe_in(&field, window, |screen: &mut Self, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                screen.take_name(window, cx);
+            }
+        })
+        .detach();
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.naming = Some((path, field));
+        cx.notify();
+    }
+
+    fn take_name(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some((path, field)) = self.naming.take() {
+            let name = field.read(cx).value().to_string();
+            self.studio.update(cx, |studio, cx| studio.rename(path, name, cx));
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn menu_of(&self, path: &Path, words: Words, cx: &Context<'_, Self>) -> Option<Menu> {
+        let entry = self.studio.read(cx).entries().iter().find(|entry| entry.path == *path)?.clone();
+        let (kind, opened, shown, named) = (entry.kind, path.to_owned(), path.to_owned(), path.to_owned());
+        let open = act(cx, move |screen: &mut Self, _, cx| {
+            screen.menu = None;
+            cx.emit(LibraryEvent::Open(kind, opened.clone()));
+            cx.notify();
+        });
+        let copy = act(cx, |screen: &mut Self, _, cx| {
+            screen.menu = None;
+            screen.copy(cx);
+            cx.notify();
+        });
+        let rename = act(cx, move |screen: &mut Self, window, cx| {
+            screen.menu = None;
+            screen.ask_name(named.clone(), window, cx);
+        });
+        let show = act(cx, move |screen: &mut Self, _, cx| {
+            screen.menu = None;
+            screen.studio.update(cx, |studio, cx| studio.reveal(&shown, cx));
+            cx.notify();
+        });
+        let bin = act(cx, |screen: &mut Self, _, cx| {
+            screen.menu = None;
+            screen.discard(cx);
+            cx.notify();
+        });
+        Some(
+            Menu::new()
+                .child(MenuItem::new("menu-open", words.open_it(), open).icon(Icon::Play))
+                .child(MenuItem::new("menu-copy", words.copy(), copy).icon(Icon::Copy).keys(["Ctrl", "C"]))
+                .child(MenuItem::new("menu-rename", words.rename(), rename).icon(Icon::Pen).keys(["F2"]))
+                .child(MenuItem::new("menu-show", words.show_in_folder(), show).icon(Icon::Folder))
+                .child(MenuSeparator)
+                .child(MenuItem::new("menu-bin", words.discard(), bin).icon(Icon::Trash).keys(["Del"]).danger()),
+        )
+    }
+
+    /// The question for a new name.
+    fn name_question(&self, words: Words, cx: &Context<'_, Self>) -> Option<Question> {
+        let (_, field) = self.naming.as_ref()?;
+        let keep = act(cx, |screen: &mut Self, window, cx| {
+            screen.naming = None;
+            window.focus(&screen.focus, cx);
+            cx.notify();
+        });
+        let take = act(cx, |screen: &mut Self, window, cx| screen.take_name(window, cx));
+        Some(
+            Question::new(Icon::Pen, words.rename(), words.new_name())
+                .child(Field::new(field, words.new_name()))
+                .answer(Button::new("keep-name", words.cancel()).tone(Tone::Secondary).on_click(keep))
+                .answer(Button::new("take-name", words.rename()).tone(Tone::Accent).on_click(take)),
+        )
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // what is typed into the field is meant for the name, and not for the files behind it
+        if self.naming.is_some() && event.keystroke.key != "escape" {
+            return;
+        }
         match event.keystroke.key.as_str() {
             "a" if event.keystroke.modifiers.control => {
                 let entries = self.studio.read(cx).entries();
@@ -253,6 +399,18 @@ impl LibraryScreen {
             }
             "c" if event.keystroke.modifiers.control => self.copy(cx),
             "delete" => self.discard(cx),
+            "f2" => {
+                if let [entry] = self.chosen_entries(cx).as_slice() {
+                    let path = entry.path.clone();
+                    self.ask_name(path, window, cx);
+                }
+            }
+            "escape" if self.naming.is_some() => {
+                self.naming = None;
+                window.focus(&self.focus, cx);
+            }
+            "escape" if self.deleting => self.deleting = false,
+            "escape" if self.menu.is_some() => self.menu = None,
             "escape" => self.chosen.clear(),
             _ => return,
         }
@@ -285,17 +443,15 @@ fn day(time: SystemTime, words: Words) -> String {
     }
 }
 
-/// When a file was made, with its day.
-fn when(time: SystemTime, words: Words) -> String {
-    let Ok(time) = jiff::Zoned::try_from(time) else { return String::new() };
-    let (day, today) = (time.date(), jiff::Zoned::now().date());
+/// What is said of a file under its name; its day stands above.
+fn about(entry: &Entry, thumb: Option<&Thumb>, rescued: bool, words: Words) -> String {
+    let Ok(time) = jiff::Zoned::try_from(entry.changed) else { return String::new() };
     let clock = time.strftime("%H:%M");
-    if day == today {
-        format!("{}, {clock}", words.today())
-    } else if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
-        format!("{}, {clock}", words.yesterday())
-    } else {
-        format!("{}, {clock}", time.strftime("%Y-%m-%d"))
+    match thumb {
+        _ if rescued => format!("{clock}, {}", words.cut_off_by_a_crash()),
+        Some(thumb) if thumb.bytes > 0 => format!("{clock}, {}", gigabytes(thumb.bytes)),
+        Some(thumb) if thumb.unexported => format!("{clock}, {}", words.open_to_edit()),
+        _ => clock.to_string(),
     }
 }
 
@@ -308,12 +464,13 @@ impl Render for LibraryScreen {
         let words = studio.words();
         let shown = self.page(cx);
         let more = studio.entries().iter().filter(|entry| self.filter.takes(entry)).count() > shown.len();
-        let kinds = [None, Some(Kind::Picture), Some(Kind::Video), Some(Kind::Project), Some(Kind::Steps)];
+        let kinds = [None, Some(Kind::Picture), Some(Kind::Video), Some(Kind::Steps)];
         let shown_kind = kinds.iter().position(|kind| *kind == self.filter.kind).unwrap_or_default();
         self.places.borrow_mut().clear();
         let room = self.room.clone();
         let measure = canvas(move |bounds, _, _| room.set(bounds), |_, (), _, _| {});
         let none = shown.is_empty();
+        let first = studio.entries().is_empty();
         // one group for each day, as people look for things: what was today, what was yesterday
         let mut days: Vec<(String, Vec<gpui_kit::AnyElement>)> = Vec::new();
         for entry in &shown {
@@ -329,7 +486,7 @@ impl Render for LibraryScreen {
                 .flex()
                 .flex_col()
                 .gap(d.row_gap)
-                .pb(d.region_gap)
+                .pb(d.section_gap)
                 .child(div().text(&look.text.label_13_strong).child(day))
                 .child(div().grid().grid_cols(COLUMNS).gap(d.section_gap).children(tiles))
         });
@@ -337,13 +494,10 @@ impl Render for LibraryScreen {
         let chosen = self.chosen_entries(cx);
         let count = chosen.len();
         let pictures = count > 1 && chosen.iter().all(|entry| entry.kind == Kind::Picture);
-        let video = chosen.first().filter(|entry| count == 1 && entry.kind == Kind::Video).map(|e| e.path.clone());
-        let project = chosen.first().filter(|entry| count == 1 && entry.kind == Kind::Project).map(|e| e.path.clone());
-        let picture = chosen.first().filter(|entry| count == 1 && entry.kind == Kind::Picture).map(|e| e.path.clone());
         let top = WindowBar::top()
-            .child(Segmented::new(
+            .child(ChipGroup::new(
                 "kind",
-                [words.everything(), words.pictures(), words.videos(), words.to_edit(), words.steps()],
+                [words.everything(), words.pictures(), words.videos(), words.steps()],
                 shown_kind,
                 change(cx, move |screen: &mut Self, chosen: &usize, window, cx| {
                     window.focus(&screen.focus, cx);
@@ -359,45 +513,61 @@ impl Render for LibraryScreen {
                     .w(look.part.field_width)
                     .child(Field::new(&self.search, words.find())),
             );
-        let tip = if count > 0 { words.chosen(count) } else { words.library_hint().to_owned() };
-        let bottom = WindowBar::bottom().child(hint(tip, cx)).when(count > 0, |bar| {
-            bar.end(Button::new("discard", words.discard()).tone(Tone::Ghost).on_click(act(
-                cx,
-                |screen: &mut Self, window, cx| {
-                    screen.discard(cx);
-                    // the button goes, and the keys would go with it
-                    window.focus(&screen.focus, cx);
-                },
-            )))
-            .when(pictures, |bar| {
-                let merge = act(cx, |screen: &mut Self, _, cx| cx.emit(LibraryEvent::Merge(screen.chosen.clone())));
-                let button = Button::new("merge", words.merge()).icon(Icon::Merge).tone(Tone::Secondary);
-                bar.end(button.on_click(merge))
-            })
-            .when_some(picture, |bar, path| {
-                let annotate =
-                    act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Open(Kind::Picture, path.clone())));
-                let button = Button::new("annotate", words.annotate()).icon(Icon::Arrow).tone(Tone::Secondary);
-                bar.end(button.on_click(annotate))
-            })
-            .when_some(project, |bar, path| {
-                let open = act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Open(Kind::Project, path.clone())));
-                bar.end(Button::new("edit", words.edit_it()).icon(Icon::Cut).tone(Tone::Secondary).on_click(open))
-            })
-            .when_some(video, |bar, path| {
-                let watch = act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Open(Kind::Video, path.clone())));
-                let button = Button::new("watch", words.watch_and_trim()).icon(Icon::Play).tone(Tone::Secondary);
-                bar.end(button.on_click(watch))
-            })
-            .end(Button::new("copy", words.copy()).icon(Icon::Copy).on_click(act(
-                cx,
-                |screen: &mut Self, window, cx| {
-                    screen.copy(cx);
-                    window.focus(&screen.focus, cx);
-                },
-            )))
+        let tip = if count > 0 {
+            div().text(&look.text.label_13_strong).child(words.chosen(count)).into_any_element()
+        } else {
+            hint(words.library_hint(), cx).into_any_element()
+        };
+        let bottom = WindowBar::bottom().child(tip).when(count > 0, |bar| {
+            let discard = act(cx, |screen: &mut Self, window, cx| {
+                screen.discard(cx);
+                // the button goes, and the keys would go with it
+                window.focus(&screen.focus, cx);
+            });
+            let first = chosen.first().map(|entry| entry.path.clone());
+            let show = act(cx, move |screen: &mut Self, _, cx| {
+                if let Some(path) = &first {
+                    screen.studio.update(cx, |studio, cx| studio.reveal(path, cx));
+                }
+            });
+            let copy = act(cx, |screen: &mut Self, window, cx| {
+                screen.copy(cx);
+                window.focus(&screen.focus, cx);
+            });
+            let button = |id: &'static str, label: &'static str, icon, tone| {
+                Button::new(id, label).icon(icon).tone(tone).size(ButtonSize::Large)
+            };
+            bar.end(button("discard", words.delete(), Icon::Trash, Tone::Ghost).on_click(discard))
+                .when(pictures, |bar| {
+                    let merge = act(cx, |screen: &mut Self, _, cx| cx.emit(LibraryEvent::Merge(screen.chosen.clone())));
+                    bar.end(button("merge", words.merge(), Icon::Merge, Tone::Secondary).on_click(merge))
+                })
+                .end(button("folder", words.folder(), Icon::Folder, Tone::Secondary).on_click(show))
+                .end(button("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy))
         });
-        let title = title_bar(words.library(), |window, _| window.remove_window(), cx);
+        let room = self.room.get();
+        let menu =
+            self.menu.as_ref().and_then(|(path, at)| Some((self.menu_of(path, words, cx)?, *at))).map(|(menu, at)| {
+                // near an edge it opens to the other side, so that all of it is seen
+                let place = at - room.origin;
+                let shell = div().absolute().occlude().w(look.part.popover_width).child(menu);
+                let shell = if place.x > room.size.width - look.part.popover_width {
+                    shell.right(room.size.width - place.x)
+                } else {
+                    shell.left(place.x)
+                };
+                if place.y > room.size.height / 2.0 {
+                    shell.bottom(room.size.height - place.y)
+                } else {
+                    shell.top(place.y)
+                }
+            });
+        let question = self.name_question(words, cx).or_else(|| self.delete_question(words, cx)).map(|question| {
+            let shell = div().absolute().top_0().left_0().size_full().occlude().flex().items_center().justify_center();
+            shell.bg(look.color.surface_scrim).child(question)
+        });
+        let title = title_bar(words.library(), |window, _| window.remove_window(), cx)
+            .minimize(|window, _| window.minimize_window());
         WindowFrame::new()
             .child(title)
             .child(top)
@@ -412,6 +582,10 @@ impl Render for LibraryScreen {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|screen, event: &MouseDownEvent, window, cx| {
+                            if screen.naming.is_some() || screen.deleting {
+                                return;
+                            }
+                            screen.menu = None;
                             window.focus(&screen.focus, cx);
                             if !event.modifiers.control {
                                 screen.chosen.clear();
@@ -436,7 +610,7 @@ impl Render for LibraryScreen {
                             .flex_1()
                             .min_w_0()
                             .overflow_y_scroll()
-                            .p(d.panel_padding)
+                            .p(d.card_padding)
                             .children(groups)
                             .when(more, |tiles| {
                                 let show = act(cx, |screen: &mut Self, _, cx| {
@@ -449,13 +623,22 @@ impl Render for LibraryScreen {
                                 tiles.child(div().flex().justify_center().pt(d.section_gap).child(button))
                             })
                             .when(none, |tiles| {
-                                tiles.child(EmptyState {
-                                    title: words.nothing_found().into(),
-                                    hint: words.nothing_found_hint().into(),
-                                })
+                                let (title, hint) = if first {
+                                    (words.nothing_here_yet(), words.nothing_here_hint())
+                                } else {
+                                    (words.nothing_found(), words.nothing_found_hint())
+                                };
+                                let record = first.then(|| {
+                                    let record = act(cx, |_: &mut Self, _, cx| cx.emit(LibraryEvent::Record));
+                                    let button = Button::new("record", words.record_something()).icon(Icon::Record);
+                                    div().flex().justify_center().child(button.tone(Tone::Danger).on_click(record))
+                                });
+                                tiles.child(EmptyState { title: title.into(), hint: hint.into() }).children(record)
                             }),
                     )
-                    .children(self.frame().map(SelectionFrame::new)),
+                    .children(self.frame().map(SelectionFrame::new))
+                    .children(menu)
+                    .children(question),
             )
             .child(bottom)
     }
@@ -469,8 +652,8 @@ mod tests {
     fn a_time_is_told_the_way_people_say_it() {
         let (now, day) = (SystemTime::now(), std::time::Duration::from_hours(24));
         let words = Words(arrodes_core::settings::Language::English);
-        assert!(when(now, words).starts_with("Today, "));
-        assert!(when(now - day, words).starts_with("Yesterday, "));
-        assert!(when(now - 9 * day, words).starts_with("20"));
+        assert_eq!(super::day(now, words), "Today");
+        assert_eq!(super::day(now - day, words), "Yesterday");
+        assert!(super::day(now - 9 * day, words).starts_with("20"));
     }
 }

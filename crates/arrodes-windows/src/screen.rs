@@ -18,8 +18,8 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON,
-    ICONINFO, MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, CURSORINFO,
+    CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO, MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT, SW_RESTORE,
 };
 
 /// A window smaller than this is a helper of some program, not something a person picks.
@@ -66,6 +66,17 @@ impl Screen for Desktop {
             Some((canvas.read(seen), (seen.left, seen.top)))
         });
         Ok(Shot { area, picture, pointer })
+    }
+
+    fn bring_forward(&self, window: u64) {
+        let window = HWND(window as *mut _);
+        // SAFETY: a wrong handle only makes the calls fail.
+        unsafe {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(window);
+        }
     }
 
     fn preview(&self, what: Seen, size: (u32, u32)) -> Option<Bitmap> {

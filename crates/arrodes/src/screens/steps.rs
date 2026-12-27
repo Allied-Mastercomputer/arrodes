@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, Chip, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar, WindowFrame,
-    WindowPanel, WindowStage,
+    Button, ButtonSize, Chip, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar,
+    WindowFrame, WindowPanel, WindowStage,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -144,7 +144,7 @@ impl Render for StepsScreen {
                 .when(empty, |list| {
                     list.child(EmptyState { title: words.no_steps().into(), hint: words.no_steps_hint().into() })
                 })
-                .child(div().p(d.inset).child(hint(words.steps_hint(), cx))),
+                .children((empty || recording).then(|| div().p(d.inset).child(hint(words.steps_hint(), cx)))),
         );
         let picture = match self.shown.clone() {
             Some((_, image)) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
@@ -156,16 +156,18 @@ impl Render for StepsScreen {
         } else {
             Button::new("record", if empty { words.begin() } else { words.keep_recording_steps() }).icon(Icon::Record)
         };
+        // the first press is what the window is for; more steps are only an offer
+        let tone = if recording || empty { Tone::Danger } else { Tone::Secondary };
+        let record = record.tone(tone).size(ButtonSize::Large).on_click(act(cx, move |screen: &mut Self, _, cx| {
+            screen.studio.update(cx, |studio, cx| {
+                if recording {
+                    studio.stop_steps(cx);
+                } else {
+                    studio.record_steps(cx);
+                }
+            });
+        }));
         let bar = WindowBar::bottom()
-            .child(record.tone(Tone::Danger).on_click(act(cx, move |screen: &mut Self, _, cx| {
-                screen.studio.update(cx, |studio, cx| {
-                    if recording {
-                        studio.stop_steps(cx);
-                    } else {
-                        studio.record_steps(cx);
-                    }
-                });
-            })))
             .child(
                 Chip::new(
                     "machine",
@@ -178,16 +180,12 @@ impl Render for StepsScreen {
                 )
                 .icon(Icon::Info),
             )
-            .end(Button::new("clear", words.clear_steps()).tone(Tone::Ghost).disabled(empty || recording).on_click(
-                act(cx, |screen: &mut Self, _, cx| {
-                    screen.rows.clear();
-                    screen.studio.update(cx, Studio::clear_steps);
-                }),
-            ))
+            .end(record)
             .end(
-                Button::new("save", words.save_folder())
+                Button::new("save", words.save())
                     .icon(Icon::Download)
                     .tone(Tone::Secondary)
+                    .size(ButtonSize::Large)
                     .disabled(empty)
                     .on_click(act(cx, |screen: &mut Self, _, cx| {
                         let machine = screen.machine;
@@ -198,6 +196,7 @@ impl Render for StepsScreen {
                 Button::new("copy", if self.copied { words.copied() } else { words.copy_markdown() })
                     .icon(Icon::Copy)
                     .tone(Tone::Accent)
+                    .size(ButtonSize::Large)
                     .disabled(empty)
                     .on_click(act(cx, |screen: &mut Self, _, cx| {
                         let machine = screen.machine;
@@ -212,7 +211,17 @@ impl Render for StepsScreen {
                         });
                     })),
             );
-        let title = title_bar(words.record_steps(), |window, _| window.remove_window(), cx);
+        let clear = Button::new("clear", words.clear_steps())
+            .icon_only(Icon::Trash)
+            .tone(Tone::Ghost)
+            .disabled(empty || recording)
+            .on_click(act(cx, |screen: &mut Self, _, cx| {
+                screen.rows.clear();
+                screen.studio.update(cx, Studio::clear_steps);
+            }));
+        let title = title_bar(words.record_steps(), |window, _| window.remove_window(), cx)
+            .action(clear)
+            .minimize(|window, _| window.minimize_window());
         WindowFrame::new().child(title).child(div().flex().flex_1().min_h_0().child(list).child(shown)).child(bar)
     }
 }

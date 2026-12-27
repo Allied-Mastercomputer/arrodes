@@ -106,6 +106,7 @@ pub fn system() -> System {
     System {
         capabilities: Capabilities {
             window_capture: Support::Ready,
+            app_menus: if record::shows_menus() { Support::Ready } else { Support::Unavailable },
             system_audio: Support::Ready,
             global_hotkeys: Support::Ready,
             input_overlay: Support::Ready,

@@ -1,8 +1,8 @@
 //! The drawing itself: the picture, the marks over it, their handles, and the two ways it stands on the screen.
 
 use allied_gpui::{
-    EmptyState, Guide, Icon, Look, MarkHandles, NoteTone, Ruler, ScreenNote, SelectionFrame, SheetClear, SheetGrid,
-    WindowFrame, WindowStage,
+    Button, ButtonSize, FloatingCard, Guide, Icon, Look, MarkHandles, NoteTone, Ruler, ScreenNote, SelectionFrame,
+    SheetClear, SheetGrid, Tone, WindowFrame, WindowStage,
 };
 use arrodes_core::drawing::align;
 use arrodes_core::drawing::hand::{Handle, Tool};
@@ -18,7 +18,7 @@ use gpui_kit::{
 use kurbo::{Rect, Vec2};
 
 use super::bars::RATIOS;
-use super::{Drag, DrawScreen, Place};
+use super::{Drag, DrawEvent, DrawScreen, Place};
 use crate::screens::ink;
 use crate::screens::support::{act, everywhere, title_bar};
 use crate::words::Words;
@@ -278,6 +278,40 @@ impl DrawScreen {
         })
     }
 
+    /// Seen while files are held over the window.
+    fn drop_note(words: Words, cx: &App) -> impl IntoElement {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(Look::of(cx).color.surface_scrim)
+            .invisible()
+            .group_drag_over::<ExternalPaths>("drop", |note| note.visible())
+            .child(ScreenNote::new(words.let_go_to_add()).mark(Icon::Plus, NoteTone::Success))
+    }
+
+    /// The picture with which the one in the hand would change places.
+    fn landing(&self, words: Words, cx: &App) -> Option<impl IntoElement> {
+        let (id, _) = self.work.hand.sheet.only_chosen().filter(|_| self.work.hand.is_busy())?;
+        let bounds = ink::bounds(self.view, self.work.lands_on(id)?);
+        let note = ScreenNote::new(words.changes_places()).mark(Icon::RotateCcw, NoteTone::Info);
+        let foot = div()
+            .absolute()
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .flex()
+            .items_end()
+            .p(Look::of(cx).density.inset_wide)
+            .child(note);
+        Some(div().absolute().top_0().left_0().size_full().child(SelectionFrame::new(bounds)).child(foot))
+    }
+
     /// In a window: tools at the left, what is in hand above, the panel at the right.
     fn windowed(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let look = Look::of(cx).clone();
@@ -290,7 +324,15 @@ impl DrawScreen {
         let (level, upright) = rulers.map_or((None, None), |(level, upright)| (Some(level), Some(upright)));
         let empty = self.work.is_sheet() && self.work.hand.sheet.items().is_empty();
         let empty = empty.then(|| {
-            let state = EmptyState { title: words.put_pictures_here().into(), hint: words.put_pictures_hint().into() };
+            let small = |id: &'static str, label: &'static str, icon| {
+                Button::new(id, label).icon(icon).tone(Tone::Secondary).size(ButtonSize::Small)
+            };
+            let add = act(cx, |screen: &mut Self, _, cx| screen.choose_files(cx));
+            let take = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::TakeOne));
+            let state = FloatingCard::new(words.put_pictures_here(), words.put_pictures_hint())
+                .action(small("add-first", words.add_picture(), Icon::Plus).on_click(add))
+                .action(small("take-first", words.take_one(), Icon::Camera).on_click(take));
+            let state = div().occlude().child(state);
             div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(state)
         });
         let warned = self.warned.then(|| ScreenNote::new(words.drop_changes()).mark(Icon::Alert, NoteTone::Warning));
@@ -306,6 +348,8 @@ impl DrawScreen {
             .child(Self::measured(cx))
             .child(self.drawing(cx))
             .children(empty)
+            .children(self.landing(words, cx))
+            .children((self.place == Place::Window).then(|| Self::drop_note(words, cx)))
             .children(warned);
         let middle = div().flex().flex_1().min_h_0().children(upright).child(room);
         let seen = div()
@@ -324,7 +368,11 @@ impl DrawScreen {
             .gap(d.row_gap)
             .child(upper)
             .child(div().flex().flex_1().min_h_0().items_start().gap(d.row_gap).child(tools).child(seen));
-        let title = if self.panel { words.join_pictures() } else { words.picture() };
+        let title = if self.work.is_sheet() {
+            words.join_pictures().to_owned()
+        } else {
+            format!("{} {}", words.picture(), self.since)
+        };
         let title = title_bar(title, act(cx, |screen: &mut Self, _, cx| screen.close(cx)), cx)
             .minimize(|window, _| window.minimize_window())
             .maximize(|window, _| window.zoom_window());
@@ -399,6 +447,7 @@ impl Render for DrawScreen {
         let (moves, ends) = (screen.clone(), screen);
         div()
             .size_full()
+            .group("drop")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|screen: &mut Self, event: &KeyDownEvent, window, cx| {
                 screen.key_down(event, window, cx);

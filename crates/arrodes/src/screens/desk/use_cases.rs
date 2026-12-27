@@ -140,22 +140,11 @@ fn give_up_while_picking_in_every_way(cx: &mut TestAppContext) {
     user.types(PICK, "escape");
     user.sees(&["Home"]);
     user.takes_a_picture();
-    user.presses(PICK, "Cancel (Esc)");
+    user.presses(PICK, "Cancel");
     user.sees(&["Home"]);
     user.records();
-    user.presses(PICK, "Cancel (Esc)");
+    user.presses(PICK, "Cancel");
     user.sees(&["Home"]);
-}
-
-#[gpui_kit::test]
-fn switch_from_picture_to_video_after_the_hotkey(cx: &mut TestAppContext) {
-    let mut user = User::starts("uc-pick-bar", cx, nothing_wrong);
-    user.desk.update(user.cx, |desk, cx| desk.close(Slot::Home, cx));
-    user.calls(Call::Deed(Deed::Picture));
-    user.presses(PICK, "Record");
-    user.presses(PICK, "Window");
-    user.clicks(PICK, (400.0, 300.0));
-    user.sees(&["Bar", "Frame"]);
 }
 
 // ---- marks ----
@@ -180,9 +169,7 @@ fn go_on_from_the_card(cx: &mut TestAppContext) {
     user.presses(Slot::Card, "Copy");
     user.got(&["copy picture"]);
     user.waits(4);
-    user.presses(Slot::Card, "Folder");
-    user.got(&["reveal png"]);
-    user.presses(Slot::Card, "Annotate");
+    user.presses(Slot::Card, "Draw");
     user.sees(&["Drawing(1)"]);
     user.presses(Slot::Drawing(1), "window-close");
     user.has_a_picture();
@@ -209,7 +196,7 @@ fn record_pause_and_stop(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Microphone");
     user.got(&["switch microphone false"]);
     user.presses(Slot::Bar, "Pause");
-    user.presses(Slot::Bar, "Resume");
+    user.presses(Slot::Bar, "Go on");
     user.got(&["pause", "go on"]);
     user.presses(Slot::Bar, "Stop");
     user.sees(&["Done"]);
@@ -244,6 +231,10 @@ fn record_with_a_delay(cx: &mut TestAppContext) {
     assert!(user.can_press(Slot::Bar, "Stop the count"));
     user.presses(Slot::Bar, "Stop the count");
     user.sees(&["Home"]);
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start now");
+    user.got(&["record 400x300"]);
 }
 
 #[gpui_kit::test]
@@ -279,7 +270,7 @@ fn trim_and_send_a_video(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "Copy and save");
     user.got(&["export 720p 15 fps"]);
     user.lets_the_answer_go(Slot::Done);
-    user.presses(Slot::Done, "GIF picture");
+    user.presses(Slot::Done, "GIF");
     user.presses(Slot::Done, "Copy and save");
     user.got(&["copy files gif"]);
     user.lets_the_answer_go(Slot::Done);
@@ -296,6 +287,8 @@ fn quit_from_the_tray_while_recording(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.calls(Call::Quit);
+    user.got_nothing_like("finish");
+    user.presses(Slot::Ask, "Stop, keep and quit");
     user.got(&["finish"]);
 }
 
@@ -310,12 +303,12 @@ fn keep_and_save_the_last_moments(cx: &mut TestAppContext) {
     user.got(&["keep 30 s"]);
     user.presses(Slot::Moments, "60 s");
     user.got(&["keep 60 s"]);
-    user.presses(Slot::Moments, "Save the last 60 s");
+    user.presses(Slot::Moments, "Save the last 60 seconds");
     user.got(&["save the last 60 s"]);
-    user.presses(Slot::Replay, "View and trim");
+    user.presses(Slot::Replay, "Watch and trim");
     user.sees(&["Done", "Home", "Moments"]);
     user.presses(Slot::Home, "Last moments");
-    user.presses(Slot::Moments, "Save the last 60 s");
+    user.presses(Slot::Moments, "Save the last 60 seconds");
     user.got(&["save the last 60 s"]);
     user.sees(&["Done", "Home", "Moments", "Replay"]);
 }
@@ -335,8 +328,8 @@ fn record_steps_and_send_them(cx: &mut TestAppContext) {
     user.presses(Slot::Steps, "remove step 2");
     user.presses(Slot::Steps, "Copy as Markdown");
     user.got(&["Order"]);
-    user.presses(Slot::Steps, "Save as a folder");
-    user.presses(Slot::Steps, "Go on recording");
+    user.presses(Slot::Steps, "Save");
+    user.presses(Slot::Steps, "Record more");
     user.presses(Slot::Steps, "Stop");
     user.presses(Slot::Steps, "Remove all steps");
     assert!(user.can_press(Slot::Steps, "Start"));
@@ -356,7 +349,12 @@ fn find_choose_and_use_what_was_made(cx: &mut TestAppContext) {
     user.machine.did();
     user.presses(Slot::Library, "Copy");
     user.got(&["copy picture"]);
-    user.presses(Slot::Library, "Annotate");
+    user.types(Slot::Library, "f2");
+    user.presses(Slot::Library, "Rename");
+    let name = newest(&mut user);
+    user.presses(Slot::Library, &name);
+    user.presses(Slot::Library, &name);
+    user.types(Slot::Library, "enter");
     user.presses(Slot::Drawing(1), "window-close");
     user.double_presses(Slot::Library, &name);
     user.sees(&["Drawing(2)", "Home", "Library"]);
@@ -365,7 +363,7 @@ fn find_choose_and_use_what_was_made(cx: &mut TestAppContext) {
     assert!(!user.can_press(Slot::Library, &name));
     user.presses(Slot::Library, "All");
     user.types(Slot::Library, "escape ctrl-a");
-    user.presses(Slot::Library, "Move to the bin");
+    user.presses(Slot::Library, "Delete");
     assert_eq!(count(&mut user), 0);
     user.got_nothing_like("bin");
     user.waits(13);
@@ -400,23 +398,22 @@ fn open_a_recent_thing_from_the_main_window(cx: &mut TestAppContext) {
 fn change_the_settings(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-settings", cx, nothing_wrong);
     user.presses(Slot::Home, "Settings");
-    user.presses(Slot::Preferences, "Hotkeys");
+    user.presses(Slot::Preferences, "Shortcuts");
     user.presses(Slot::Preferences, "Ctrl + Shift + 1");
     user.types(Slot::Preferences, "ctrl-alt-k");
     assert!(user.can_press(Slot::Preferences, "Ctrl + Alt + K"));
-    user.presses(Slot::Preferences, "Recording and export");
-    user.presses(Slot::Preferences, "limit");
+    user.presses(Slot::Preferences, "Recording");
     user.presses(Slot::Preferences, "50 MB");
     user.presses(Slot::Preferences, "Files");
-    user.presses(Slot::Preferences, "keep");
+    user.presses(Slot::Preferences, "Look at it");
     user.presses(Slot::Preferences, "After 30 days");
     user.presses(Slot::Preferences, "General");
     user.presses(Slot::Preferences, "open-at-login");
     user.presses(Slot::Preferences, "Look");
-    user.presses(Slot::Preferences, "appearance");
     user.presses(Slot::Preferences, "Light");
     user.presses(Slot::Preferences, "General");
-    user.presses(Slot::Preferences, "language");
+    // what was said about the new keys lies over the first row for a moment
+    user.lets_the_answer_go(Slot::Preferences);
     user.presses(Slot::Preferences, "Tiếng Việt");
     assert!(user.can_press(Slot::Home, "Chụp ảnh"), "the other windows change their language too");
     let settings = user.studio.read_with(user.cx, |studio, _| studio.settings().clone());
@@ -477,7 +474,11 @@ fn a_recording_that_cannot_start_leads_back(cx: &mut TestAppContext) {
     user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
-    user.sees(&["Home", "Notice"]);
+    user.sees(&["Ask"]);
+    assert!(user.can_press(Slot::Ask, "Copy the details"));
+    user.machine.faults.no_recording.store(false, Ordering::Relaxed);
+    user.presses(Slot::Ask, "Try again");
+    assert!(user.windows().contains("Bar") || user.windows().contains("Pick(1)"));
 }
 
 #[gpui_kit::test]
@@ -586,7 +587,7 @@ const EVERYTHING: &[&str] = &[
     "Capture",
     "Record",
     "Screen",
-    "Window",
+    "App",
     "Region",
     "target",
     "delay",
@@ -596,7 +597,7 @@ const EVERYTHING: &[&str] = &[
     "Pick when capturing",
     "Drag when capturing",
     "The window in use",
-    "Last region",
+    "Same region as last time",
     "All screens",
     "mic",
     "sound",
@@ -609,7 +610,6 @@ const EVERYTHING: &[&str] = &[
     "Keep the last moments",
     "Save the last moments",
     "Open the library",
-    "Cancel (Esc)",
     "Cancel",
     "Done",
     "Select",
@@ -626,23 +626,23 @@ const EVERYTHING: &[&str] = &[
     "Undo (Ctrl Z)",
     "Redo (Ctrl Y)",
     "Pick again",
-    "Annotate",
+    "Draw",
     "Join",
     "Folder",
     "Close the card",
     "Start",
     "Stop",
     "Pause",
-    "Resume",
+    "Go on",
     "Stop the count",
     "Microphone",
     "System sound",
     "Keys",
     "Clicks",
-    "Webcam",
+    "Camera",
     "Play",
-    "GIF picture",
-    "MP4 video",
+    "GIF",
+    "MP4",
     "fit",
     "1080p",
     "720p",
@@ -659,11 +659,11 @@ const EVERYTHING: &[&str] = &[
     "Wide",
     "numbered",
     "Remove this picture",
-    "Go on recording",
+    "Record more",
     "machine",
     "Add details of this machine",
     "Remove all steps",
-    "Save as a folder",
+    "Save",
     "Copy as Markdown",
     "remove step 1",
     "Turn on",
@@ -671,17 +671,18 @@ const EVERYTHING: &[&str] = &[
     "15 s",
     "30 s",
     "60 s",
-    "Save the last 30 s",
-    "View and trim",
+    "Save the last 30 seconds",
+    "Watch and trim",
     "All",
     "Pictures",
     "Videos",
     "Steps",
     "Copy",
     "Move to the bin",
+    "Delete",
     "Join pictures",
-    "Hotkeys",
-    "Recording and export",
+    "Shortcuts",
+    "Recording",
     "Files",
     "General",
     "limit",
@@ -780,7 +781,7 @@ fn drag_the_picture_from_the_card_into_a_chat(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-drag-card", cx, nothing_wrong);
     user.has_a_picture();
     user.machine.did();
-    user.drags_onto(Slot::Card, "the picture", "Folder");
+    user.drags_onto(Slot::Card, "the picture", "Join");
     user.got(&["drag png with picture true"]);
 }
 
@@ -809,10 +810,10 @@ fn drag_the_card_and_the_bar_out_of_the_way(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-move", cx, nothing_wrong);
     user.has_a_picture();
     user.machine.did();
-    user.drags_onto(Slot::Card, "Folder", "Annotate");
+    user.drags_onto(Slot::Card, "Copy", "Draw");
     user.got(&["move the window"]);
-    user.presses(Slot::Card, "Folder");
-    user.got(&["reveal png"]);
+    user.presses(Slot::Card, "Copy");
+    user.got(&["copy picture"]);
     user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.drags_onto(Slot::Bar, "Keys", "Clicks");
@@ -827,7 +828,7 @@ fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
     user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.drags(Slot::Frame, (700.0, 350.0), (800.0, 350.0));
-    for switch in ["Microphone", "System sound", "Keys", "Clicks", "Webcam"] {
+    for switch in ["Microphone", "System sound", "Keys", "Clicks", "Camera"] {
         user.presses(Slot::Bar, switch);
     }
     user.presses(Slot::Bar, "60 fps");
@@ -836,8 +837,8 @@ fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Stop");
     user.calls(Call::Deed(Deed::Video));
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
-    user.presses(Slot::Bar, "15 fps");
-    user.presses(Slot::Bar, "30 fps");
+    user.presses(Slot::Bar, "15");
+    user.presses(Slot::Bar, "30");
 }
 
 // ---- the rest of the settings, the library and the steps ----
@@ -855,7 +856,7 @@ fn put_a_step_into_other_words(cx: &mut TestAppContext) {
     user.writes(Slot::Steps, "Order twice");
     user.presses(Slot::Steps, "Copy as Markdown");
     user.got(&["Order twice"]);
-    user.presses(Slot::Steps, "Save as a folder");
+    user.presses(Slot::Steps, "Save");
     user.presses(Slot::Steps, "window-close");
     user.presses(Slot::Home, "Library");
     let name = newest(&mut user);
@@ -885,7 +886,7 @@ fn open_a_video_from_the_library(cx: &mut TestAppContext) {
 fn a_hotkey_that_is_taken_is_told(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-taken", cx, |_, tray| tray.refused.borrow_mut().push(Deed::Video));
     user.presses(Slot::Home, "Settings");
-    user.presses(Slot::Preferences, "Hotkeys");
+    user.presses(Slot::Preferences, "Shortcuts");
     // the keys of the video for the picture: refused, and nothing is lost
     user.presses(Slot::Preferences, "Ctrl + Shift + 1");
     user.types(Slot::Preferences, "ctrl-shift-2");
@@ -963,21 +964,19 @@ fn everything_in_the_bar_of_the_picking_screen(cx: &mut TestAppContext) {
     user.presses(Slot::Card, "Close the card");
     user.machine.did();
     user.calls(Call::Deed(Deed::Picture));
-    user.presses(PICK, "Last region");
+    user.presses(PICK, "Same region as last time");
     user.presses(Slot::Edit, "Copy");
     user.got(&["copy picture 400x300"]);
     user.calls(Call::Deed(Deed::Picture));
     user.presses(PICK, "Screen");
-    user.presses(PICK, "Screen 2");
-    user.presses(PICK, "With the mouse");
     user.presses(PICK, "All screens");
     user.presses(Slot::Edit, "Copy");
     user.waits(4);
     user.got(&["copy picture 2560x800"]);
     user.calls(Call::Deed(Deed::Picture));
     user.presses(PICK, "Region");
-    user.presses(PICK, "Record");
-    user.presses(PICK, "Capture");
+    user.presses(PICK, "After 3 seconds");
+    user.presses(PICK, "After 3 seconds");
     user.drags(PICK, (300.0, 200.0), (500.0, 300.0));
     user.sees(&["Edit", "Home"]);
 }
@@ -1057,8 +1056,8 @@ fn a_video_that_is_too_long_for_the_limit(cx: &mut TestAppContext) {
     user.drags_onto(Slot::Done, "trim-from", "Play");
     assert!(!user.can_press(Slot::Done, "Copy and save"), "it cannot fit, and the button says so");
     // the end to the start leaves a short piece, and that fits
-    user.presses(Slot::Done, "GIF picture");
-    user.presses(Slot::Done, "MP4 video");
+    user.presses(Slot::Done, "GIF");
+    user.presses(Slot::Done, "MP4");
     user.presses(Slot::Done, "fit");
     user.presses(Slot::Done, "1080p");
     user.presses(Slot::Done, "30");
@@ -1088,7 +1087,7 @@ fn an_export_that_fails_can_be_tried_again(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
-    user.presses(Slot::Done, "GIF picture");
+    user.presses(Slot::Done, "GIF");
     user.machine.faults.disk_full.store(true, Ordering::Relaxed);
     user.presses(Slot::Done, "Copy and save");
     user.sees(&["Done", "Notice"]);
@@ -1173,18 +1172,17 @@ fn every_choice_of_the_settings(cx: &mut TestAppContext) {
         *machine.front.lock().unwrap() = Some("Cart".into());
     });
     user.presses(Slot::Home, "Settings");
-    let pages: [(&str, &[(&str, &str)]); 5] = [
-        ("Recording and export", &[("limit", "10 MB")]),
-        ("Camera and keys", &[("keys-place", "Bottom, right")]),
-        ("Files", &[("naming", "Window name + time"), ("keep", "After 90 days"), ("keep", "Never")]),
-        ("General", &[("card", "Until closed"), ("after-picture", "Only copy it")]),
-        ("Look", &[("appearance", "As Windows"), ("appearance", "Dark"), ("theme", "Nord")]),
+    let pages: [(&str, &[&str]); 5] = [
+        ("Recording", &["10 MB"]),
+        ("Camera and keys", &["Bottom, right"]),
+        ("Files", &["Window name + time", "Look at it", "After 90 days", "Never"]),
+        ("General", &["Until closed", "Only copy", "Card"]),
+        ("Look", &["As Windows", "Dark", "Nord"]),
     ];
     for (page, choices) in pages {
         user.presses(Slot::Preferences, page);
-        for (select, option) in choices {
-            user.presses(Slot::Preferences, select);
-            user.presses(Slot::Preferences, option);
+        for choice in choices {
+            user.presses(Slot::Preferences, choice);
         }
     }
     let s = settings(&mut user);
@@ -1250,7 +1248,7 @@ fn steps_stop_when_their_window_is_closed(cx: &mut TestAppContext) {
     user.presses(Slot::Steps, "Copy as Markdown");
     user.got(&["Type the text"]);
     user.machine.faults.disk_full.store(true, Ordering::Relaxed);
-    user.presses(Slot::Steps, "Save as a folder");
+    user.presses(Slot::Steps, "Save");
     assert!(user.windows().contains("Notice"));
 }
 
@@ -1360,7 +1358,7 @@ fn the_last_region_as_the_choice_of_the_main_window(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn take_the_named_screen_with_its_button(cx: &mut TestAppContext) {
+fn take_the_screen_that_is_pressed(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-take", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
     user.presses(Slot::Home, "Take picture");
     user.presses(Slot::Home, "Screen");
@@ -1368,13 +1366,12 @@ fn take_the_named_screen_with_its_button(cx: &mut TestAppContext) {
     user.types(PICK, "x");
     user.lets_go(PICK, (400.0, 300.0));
     user.sees(&["Pick(1)"]);
-    user.presses(PICK, "Screen 1");
-    user.presses(PICK, "Capture");
+    user.clicks(PICK, (400.0, 300.0));
     user.presses(Slot::Edit, "Copy");
     user.got(&["copy picture 1280x800"]);
     user.waits(4);
     user.calls(Call::Deed(Deed::Video));
-    user.presses(PICK, "Record");
+    user.clicks(PICK, (400.0, 300.0));
     user.sees(&["Bar", "Frame"]);
 }
 
@@ -1382,7 +1379,7 @@ fn take_the_named_screen_with_its_button(cx: &mut TestAppContext) {
 fn every_hotkey_gets_new_keys(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-all-keys", cx, nothing_wrong);
     user.presses(Slot::Home, "Settings");
-    user.presses(Slot::Preferences, "Hotkeys");
+    user.presses(Slot::Preferences, "Shortcuts");
     let old: Vec<String> = user.studio.read_with(user.cx, |studio, _| {
         Deed::ALL[..5].iter().map(|deed| hotkey_text(studio.settings().hotkeys.get(*deed))).collect()
     });
@@ -1406,7 +1403,6 @@ fn the_rest_of_the_choices(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("arrodes-videos-{}", std::process::id()));
     user.presses(Slot::Home, "Settings");
     user.presses(Slot::Preferences, "Camera and keys");
-    user.presses(Slot::Preferences, "keys-place");
     user.presses(Slot::Preferences, "Bottom, left");
     user.presses(Slot::Preferences, "Files");
     user.presses(Slot::Preferences, "videos");
@@ -1416,6 +1412,7 @@ fn the_rest_of_the_choices(cx: &mut TestAppContext) {
     user.presses(Slot::Preferences, "window-close");
     // the microphone cannot be heard: said in the frame, and the video is made all the same
     user.records();
+    user.presses(Slot::Ask, "Record without it");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1428,7 +1425,7 @@ fn the_rest_of_the_choices(cx: &mut TestAppContext) {
     user.presses(Slot::Library, &name);
     user.presses(Slot::Library, "Copy");
     user.got(&["copy files mp4"]);
-    user.presses(Slot::Library, "View and trim");
+    user.types(Slot::Library, "enter");
     assert!(user.windows().contains("Done"));
 }
 
@@ -1437,7 +1434,7 @@ fn put_the_card_of_the_saved_moments_away(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-hide", cx, nothing_wrong);
     user.settings(|settings| settings.replay = true);
     user.presses(Slot::Home, "Last moments");
-    user.presses(Slot::Moments, "Save the last 30 s");
+    user.presses(Slot::Moments, "Save the last 30 seconds");
     user.presses(Slot::Replay, "Hide this card");
     user.sees(&["Home", "Moments"]);
 }
@@ -1497,7 +1494,7 @@ fn a_monitor_that_the_interface_does_not_know(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "window-close");
     user.takes_a_picture();
     user.sees(&["Card"]);
-    user.presses(Slot::Card, "Annotate");
+    user.presses(Slot::Card, "Draw");
     user.presses(Slot::Drawing(1), "Save");
     user.sees(&["Drawing(1)"]);
 }
@@ -1538,7 +1535,7 @@ fn every_copy_is_answered(cx: &mut TestAppContext) {
     broken(&user, false);
     user.presses(Slot::Steps, "Copy as Markdown");
     assert!(user.can_press(Slot::Steps, "Copied") && user.is_answered(Slot::Steps));
-    user.presses(Slot::Steps, "Save as a folder");
+    user.presses(Slot::Steps, "Save");
     user.presses(Slot::Steps, "Open the folder");
     user.got(&["show pictures"]);
 }
@@ -1552,7 +1549,9 @@ fn take_back_what_was_thrown_away(cx: &mut TestAppContext) {
     }
     user.presses(Slot::Home, "Library");
     user.types(Slot::Library, "ctrl-a");
-    user.presses(Slot::Library, "Move to the bin");
+    user.presses(Slot::Library, "Delete");
+    assert_eq!(count(&mut user), 2, "several are asked for once more");
+    user.presses(Slot::Library, "Delete");
     assert_eq!(count(&mut user), 0);
     user.presses(Slot::Library, "Undo");
     assert_eq!(count(&mut user), 2);
@@ -1562,7 +1561,7 @@ fn take_back_what_was_thrown_away(cx: &mut TestAppContext) {
     let name = newest(&mut user);
     user.types(Slot::Library, "escape");
     user.presses(Slot::Library, &name);
-    user.presses(Slot::Library, "Move to the bin");
+    user.presses(Slot::Library, "Delete");
     user.calls(Call::Quit);
     user.got(&["bin"]);
 }
@@ -1571,10 +1570,10 @@ fn take_back_what_was_thrown_away(cx: &mut TestAppContext) {
 fn a_card_goes_when_its_picture_was_taken(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-taken-card", cx, nothing_wrong);
     user.has_a_picture();
-    user.drags_onto(Slot::Card, "the picture", "Folder");
+    user.drags_onto(Slot::Card, "the picture", "Join");
     user.sees(&["Card", "Home"]);
     user.machine.taken.store(true, Ordering::Relaxed);
-    user.drags_onto(Slot::Card, "the picture", "Folder");
+    user.drags_onto(Slot::Card, "the picture", "Join");
     user.sees(&["Home"]);
 }
 
@@ -1598,12 +1597,12 @@ fn a_changed_video_is_not_closed_by_accident(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
-    user.presses(Slot::Done, "GIF picture");
+    user.presses(Slot::Done, "GIF");
     user.presses(Slot::Done, "window-close");
     user.sees(&["Done"]);
     user.presses(Slot::Done, "Copy and save");
     user.presses(Slot::Done, "Folder");
-    user.presses(Slot::Done, "MP4 video");
+    user.presses(Slot::Done, "MP4");
     user.presses(Slot::Done, "window-close");
     user.presses(Slot::Done, "Close");
     user.sees(&[]);
@@ -1774,7 +1773,7 @@ fn a_long_gif_is_warned_of(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
-    user.presses(Slot::Done, "GIF picture");
+    user.presses(Slot::Done, "GIF");
     user.presses(Slot::Done, "Copy and save");
     user.got(&["copy files gif"]);
 }
@@ -1787,7 +1786,7 @@ fn a_video_is_copied_only_when_asked(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
-    assert!(user.can_press(Slot::Done, "Copy") && !user.can_press(Slot::Done, "Copied"));
+    assert!(user.can_press(Slot::Done, "Copy the video") && !user.can_press(Slot::Done, "Copied"));
     user.got_nothing_like("copy");
     user.presses(Slot::Done, "window-close");
     user.calls(Call::Open);
@@ -1796,7 +1795,7 @@ fn a_video_is_copied_only_when_asked(cx: &mut TestAppContext) {
     user.opens(&name);
     assert!(!user.can_press(Slot::Done, "Copied"));
     user.got_nothing_like("copy");
-    user.presses(Slot::Done, "Copy");
+    user.presses(Slot::Done, "Copy the video");
     let did = user.machine.did();
     assert!(did.iter().any(|did| did == "copy files mp4") && !did.iter().any(|did| did.contains("export")), "{did:?}");
     assert!(user.can_press(Slot::Done, "Copied"));
@@ -1849,7 +1848,7 @@ fn the_keys_everybody_knows(cx: &mut TestAppContext) {
     user.presses(Slot::Home, "Library");
     user.types(Slot::Library, "delete");
     assert_eq!(count(&mut user), 2, "nothing was chosen");
-    user.types(Slot::Library, "ctrl-a delete");
+    user.types(Slot::Library, "ctrl-a delete delete");
     assert_eq!(count(&mut user), 0);
     user.presses(Slot::Library, "Undo");
     assert_eq!(count(&mut user), 2);
@@ -1875,7 +1874,7 @@ fn the_bar_says_that_the_video_is_being_saved(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     assert!(user.can_press(Slot::Bar, "Start"));
     user.presses(Slot::Bar, "Start");
-    assert!(!user.can_press(Slot::Bar, "30 fps"), "it cannot be changed any more");
+    assert!(!user.can_press(Slot::Bar, "30"), "it cannot be changed any more");
     // the moment in between, before anything else may go on
     user.studio.update(user.cx, |studio, cx| studio.stop_recording(cx));
     let bar = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Bar]);
@@ -2019,7 +2018,7 @@ fn record_an_app_out_of_the_window_with_all_of_them(cx: &mut TestAppContext) {
     user.sees(&["Choose"]);
     // nothing is chosen, so nothing can be recorded
     assert!(!user.can_press(Slot::Choose, "Start recording"));
-    user.presses(Slot::Choose, "App");
+    user.double_presses(Slot::Choose, "App");
     user.presses(Slot::Choose, "Hide the app");
     user.presses(Slot::Choose, "Start recording");
     user.got(&["app 7 part Area { left: 0, top: 0, width: 800, height: 420 } own sound true", "hide the app"]);
@@ -2047,7 +2046,7 @@ fn record_a_tab_of_a_browser(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-choose-tab", cx, nothing_wrong);
     user.presses(Slot::Home, "Tab");
     user.presses(Slot::Choose, "Chrome");
-    user.presses(Slot::Choose, "Start recording");
+    user.presses(Slot::Choose, "Go to the browser");
     user.got(&["record a tab of Chrome"]);
     // it has no place on the screen: only the bar is there
     user.sees(&["Bar"]);
@@ -2072,6 +2071,55 @@ fn choose_in_every_way_and_give_up(cx: &mut TestAppContext) {
     user.sees(&["Home"]);
 }
 
+#[gpui_kit::test]
+fn record_an_app_that_is_pointed_at(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-point-app", cx, nothing_wrong);
+    user.presses(Slot::Home, "App");
+    user.presses(Slot::Choose, "Pick it on the screen");
+    user.presses(PICK, "See them as previews");
+    user.sees(&["Choose"]);
+    user.presses(Slot::Choose, "Pick it on the screen");
+    user.presses(PICK, "Only a part");
+    user.sees(&["Choose"]);
+    user.presses(Slot::Choose, "All apps");
+    user.presses(Slot::Choose, "Pick it on the screen");
+    user.presses(PICK, "Camera");
+    user.presses(PICK, "Record this app");
+    user.sees(&["Bar", "Face", "Frame"]);
+}
+
+#[gpui_kit::test]
+fn record_something_else_after_all(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-other-kind", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Region");
+    user.sees(&["Pick(1)"]);
+    user.drags(PICK, (300.0, 200.0), (500.0, 400.0));
+    user.presses(Slot::Bar, "Same as last time");
+    user.presses(Slot::Bar, "The whole screen");
+    // a whole screen has no size to be typed; the region of before is one press further
+    user.presses(Slot::Bar, "Region");
+    user.presses(PICK, "Same region as last time");
+    user.presses(Slot::Bar, "Start");
+    user.got(&["record 200x200"]);
+}
+
+#[gpui_kit::test]
+fn change_what_is_seldom_changed_while_recording(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-bar-menu", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "More choices");
+    user.presses(Slot::Bar, "60 fps");
+    assert_eq!(settings(&mut user).fps, 60);
+    user.presses(Slot::Bar, "More choices");
+    user.presses(Slot::Bar, "Clicks");
+    user.got(&["switch microphone"]);
+    assert!(!settings(&mut user).clicks);
+}
+
 // ---- while it is recorded ----
 
 #[gpui_kit::test]
@@ -2091,18 +2139,51 @@ fn draw_mark_and_make_the_bar_small_while_recording(cx: &mut TestAppContext) {
     user.got(&["draw nothing"]);
     user.presses(Slot::LiveBar, "Stand it upright");
     user.presses(Slot::LiveBar, "Set up this bar");
+    user.presses(Slot::LiveBar, "Upright");
     user.presses(Slot::LiveBar, "Marks fade after 3 seconds");
     user.presses(Slot::LiveBar, "Set up this bar");
     user.drags(Slot::Live, (400.0, 300.0), (600.0, 400.0));
     user.got(&["draw over"]);
     user.waits(5);
     user.got(&["draw nothing"]);
-    user.presses(Slot::LiveBar, "Stop drawing");
+    user.presses(Slot::Bar, "Draw on the screen");
     user.sees(&["Bar", "Frame"]);
+    user.presses(Slot::Bar, "More choices");
     user.presses(Slot::Bar, "Smaller bar");
     assert!(!user.can_press(Slot::Bar, "Microphone"));
     user.presses(Slot::Bar, "More");
     assert!(user.can_press(Slot::Bar, "Microphone"));
+}
+
+#[gpui_kit::test]
+fn show_a_ring_around_the_pointer_while_recording(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-halo", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Ring around the pointer");
+    assert!(user.windows().contains("Halo"));
+    user.presses(Slot::Bar, "Ring around the pointer");
+    assert!(!user.windows().contains("Halo"));
+}
+
+#[gpui_kit::test]
+fn begin_the_same_recording_again(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-again", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "More choices");
+    user.presses(Slot::Bar, "USB headset");
+    user.presses(Slot::Bar, "More choices");
+    user.presses(Slot::Bar, "Start again");
+    user.presses(Slot::Bar, "Keep recording");
+    user.got_nothing_like("bin");
+    user.presses(Slot::Bar, "More choices");
+    user.presses(Slot::Bar, "Start again");
+    user.presses(Slot::Bar, "Start again");
+    user.got(&["finish", "bin"]);
+    assert!(user.can_press(Slot::Bar, "Stop"));
 }
 
 #[gpui_kit::test]
@@ -2113,7 +2194,7 @@ fn throw_a_recording_away(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Move to the bin");
     user.got_nothing_like("bin");
-    user.presses(Slot::Bar, "Move to the bin");
+    user.presses(Slot::Bar, "Throw away");
     user.got(&["finish", "bin"]);
     assert_eq!(count(&mut user), 0);
     assert!(!user.windows().contains("Done"));
@@ -2128,7 +2209,7 @@ fn see_ones_own_face_while_recording(cx: &mut TestAppContext) {
     user.sees(&["Bar", "Face", "Frame"]);
     user.presses(Slot::Bar, "Start");
     user.got(&["show the face"]);
-    user.presses(Slot::Bar, "Webcam");
+    user.presses(Slot::Bar, "Camera");
     user.sees(&["Bar", "Frame"]);
     user.got(&["no face"]);
 }
@@ -2136,12 +2217,48 @@ fn see_ones_own_face_while_recording(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn record_with_another_microphone(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-microphone", cx, nothing_wrong);
-    user.presses(Slot::Home, "microphone");
-    user.presses(Slot::Home, "USB headset");
+    user.presses(Slot::Home, "Settings");
+    user.presses(Slot::Preferences, "Camera and keys");
+    user.presses(Slot::Preferences, "USB headset");
+    user.presses(Slot::Preferences, "window-close");
     user.records();
     user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
     user.presses(Slot::Bar, "Start");
     user.got(&["with two"]);
+}
+
+// ---- the settings, what the boards added ----
+
+#[gpui_kit::test]
+fn give_the_keys_back_and_make_room(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-keys-room", cx, nothing_wrong);
+    user.has_a_picture();
+    user.presses(Slot::Card, "Close the card");
+    user.presses(Slot::Home, "Settings");
+    user.presses(Slot::Preferences, "Shortcuts");
+    user.presses(Slot::Preferences, "Ctrl + Shift + 1");
+    user.types(Slot::Preferences, "delete");
+    assert!(!user.can_press(Slot::Preferences, "Ctrl + Shift + 1"));
+    user.presses(Slot::Preferences, "As at first");
+    assert!(user.can_press(Slot::Preferences, "Ctrl + Shift + 1"));
+    user.presses(Slot::Preferences, "Files");
+    assert!(user.can_press(Slot::Preferences, "Change"));
+    user.presses(Slot::Preferences, "Look at it");
+    user.presses(Slot::Preferences, "Show");
+    user.got(&["show pictures"]);
+    // there is nothing old, so nothing of it can be thrown away
+    assert!(!user.can_press(Slot::Preferences, "Delete"));
+}
+
+#[gpui_kit::test]
+fn a_recording_that_was_cut_off_is_told_of(cx: &mut TestAppContext) {
+    let places = crate::studio::tests::places("uc-rescued");
+    std::fs::create_dir_all(&places.videos).unwrap();
+    std::fs::write(places.videos.join(".unfinished 2026-12-26 09.05.00.mp4"), "whole").unwrap();
+    let mut user = User::starts_in(places, cx, nothing_wrong);
+    assert!(user.windows().contains("Replay"));
+    user.presses(Slot::Replay, "Watch");
+    user.sees(&["Done", "Home"]);
 }
 
 // ---- the camera ----
@@ -2151,7 +2268,6 @@ fn set_the_camera_up(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-camera", cx, nothing_wrong);
     user.presses(Slot::Home, "Set the camera up");
     user.sees(&["Camera", "Home"]);
-    user.presses(Slot::Camera, "size");
     user.presses(Slot::Camera, "1920 × 1080");
     let mode = user.studio.read_with(user.cx, |studio, _| studio.tuning().mode);
     assert_eq!(mode.map(|mode| (mode.width, mode.fps)), Some((1920, 30)));
@@ -2210,12 +2326,12 @@ fn cut_zoom_and_export_a_recording(cx: &mut TestAppContext) {
     // it stands in the library, to go on with it another day
     user.calls(Call::Open);
     user.presses(Slot::Home, "Library");
-    user.presses(Slot::Library, "To edit");
+    user.presses(Slot::Library, "Videos");
     let name = user.studio.read_with(user.cx, |studio, _| {
         studio.entries().iter().find(|entry| entry.kind == Kind::Project).unwrap().name.clone()
     });
     user.presses(Slot::Library, &name);
-    user.presses(Slot::Library, "Edit");
+    user.types(Slot::Library, "enter");
     assert!(user.can_press(Slot::Editor, "Part 2"), "what was done is still there");
 }
 
@@ -2281,6 +2397,10 @@ fn keep_a_picture_on_top_and_go_on_in_a_window(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Edit, "Keep on top");
     user.sees(&["Home", "Pinned(1)"]);
+    user.presses(Slot::Pinned(1), "See through");
+    user.presses(Slot::Pinned(1), "Copy");
+    user.got(&["copy picture 400x300"]);
+    user.waits(4);
     user.types(Slot::Pinned(1), "escape");
     user.sees(&["Home", "Pinned(1)"]);
     user.calls(Call::Deed(Deed::Picture));
@@ -2306,7 +2426,7 @@ fn all_keys_are_seen_with_f1(cx: &mut TestAppContext) {
     user.sees(&["Home", "Shortcuts"]);
     user.presses(Slot::Shortcuts, "Change the shortcuts");
     user.sees(&["Home", "Preferences"]);
-    assert!(user.can_press(Slot::Preferences, "Not set"));
+    assert!(user.can_press(Slot::Preferences, "Pause, or go on"), "one without keys has its name to press");
 }
 
 /// The very first start looks at what a recording needs, and only that one does.

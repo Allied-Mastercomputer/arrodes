@@ -30,6 +30,7 @@ fn main() {
         }
         let (settings, pictures, videos) = arrodes_windows::folders();
         arrodes_core::log::start(&settings);
+        arrodes_core::log::note(concat!("Arrodes ", env!("CARGO_PKG_VERSION")));
         arrodes_windows::stand_firm();
         arrodes_windows::log_memory();
         let places = studio::Places { settings, pictures, videos, machine: arrodes_windows::machine() };

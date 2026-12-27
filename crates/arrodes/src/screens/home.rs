@@ -2,7 +2,7 @@
 
 use allied_gpui::{
     Button, ButtonSize, Chip, ChipGroup, ChoiceTile, Icon, Look, Note, NoteTone, OptionList, OptionRow, Segmented,
-    Select, Styling, Switch, Tone, WindowBar, WindowFrame,
+    Styling, Switch, Tone, WindowBar, WindowFrame,
 };
 use arrodes_core::settings::{hotkey_text, Deed, Settings, Source};
 use gpui_kit::{
@@ -10,7 +10,8 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window,
 };
 
-use super::support::{act, change, hint, keep_out, title_bar};
+use super::bar::RATES;
+use super::support::{act, change, keep_out, title_bar};
 use crate::studio::{Purpose, Studio};
 use crate::words::Words;
 
@@ -47,8 +48,8 @@ pub struct HomeScreen {
     apps: usize,
     /// The name of the camera that is used; `None` when there is none.
     camera: Option<String>,
-    /// The microphones: each with its name in the system and the one a person reads.
-    microphones: Vec<(String, String)>,
+    /// The name of the microphone that was chosen; `None` for the one of the system.
+    microphone: Option<String>,
 }
 
 impl EventEmitter<HomeEvent> for HomeScreen {}
@@ -65,7 +66,7 @@ impl HomeScreen {
             }
         })
         .detach();
-        let mut screen = Self { studio, purpose: Purpose::Video, apps: 0, camera: None, microphones: Vec::new() };
+        let mut screen = Self { studio, purpose: Purpose::Video, apps: 0, camera: None, microphone: None };
         screen.look_around(cx);
         screen.studio.update(cx, Studio::check_microphone);
         screen
@@ -75,13 +76,13 @@ impl HomeScreen {
         let studio = self.studio.read(cx);
         self.apps = studio.system().screen.programs().len();
         let (cameras, chosen) = (studio.system().cameras.clone(), studio.settings().camera.clone());
-        let microphone = studio.system().microphone.clone();
+        let (microphone, own) = (studio.system().microphone.clone(), studio.settings().microphone_id.clone());
         // asking for the cameras may take a moment
         let job = cx.background_executor().spawn(async move { (cameras.all(), microphone.all()) });
         cx.spawn(async move |screen, cx| {
             let (cameras, microphones) = job.await;
             let _ = screen.update(cx, |screen: &mut Self, cx| {
-                screen.microphones = microphones;
+                screen.microphone = microphones.into_iter().find(|(id, _)| *id == own).map(|(_, name)| name);
                 let used = cameras.iter().find(|camera| camera.id == chosen).or(cameras.first());
                 screen.camera = used.map(|camera| camera.name.clone());
                 cx.notify();
@@ -110,7 +111,7 @@ impl HomeScreen {
             tiles.push((Source::Window, Icon::Window, words.app(), words.open_apps(self.apps)));
         }
         if self.purpose == Purpose::Video && can.tab_capture.is_ready() {
-            tiles.push((Source::Tab, Icon::Globe, words.tab(), words.a_browser_tab().to_owned()));
+            tiles.push((Source::Tab, Icon::PanelTop, words.tab(), words.in_a_browser().to_owned()));
         }
         tiles.push((Source::Region, Icon::Region, words.region(), words.drag_a_box().to_owned()));
         let (video, screens) = (self.purpose == Purpose::Video, monitors.len());
@@ -150,29 +151,11 @@ impl HomeScreen {
         let studio = self.studio.read(cx);
         let s = studio.settings();
         let switch = Self::switch("mic", s.microphone, |s| &mut s.microphone, cx);
-        // one is not worth a choice
-        let choice = (self.microphones.len() > 1).then(|| {
-            let ids: Vec<String> =
-                std::iter::once(String::new()).chain(self.microphones.iter().map(|(id, _)| id.clone())).collect();
-            let names: Vec<String> = std::iter::once(words.default_microphone().to_owned())
-                .chain(self.microphones.iter().map(|(_, name)| name.clone()))
-                .collect();
-            let chosen = ids.iter().position(|id| *id == s.microphone_id).unwrap_or_default();
-            let choose = change(cx, move |screen: &mut Self, to: &usize, _, cx| {
-                let id = ids[*to].clone();
-                screen.studio.update(cx, |studio, cx| studio.choose_microphone(id, cx));
-            });
-            div().w(look.part.column_label).child(Select::new("microphone", names, chosen, choose))
-        });
-        let several = choice.is_some();
-        let control = div().flex().items_center().gap(look.density.inline_gap).children(choice).child(switch);
-        let microphone = OptionRow::new(words.microphone(), control).icon(Icon::Microphone);
+        let microphone = OptionRow::new(words.microphone(), switch).icon(Icon::Microphone);
         let microphone = if studio.is_mute() {
             microphone.warning(words.no_microphone())
-        } else if several {
-            microphone
         } else {
-            microphone.detail(words.default_microphone())
+            microphone.detail(self.microphone.clone().unwrap_or_else(|| words.default_microphone().to_owned()))
         };
         let gear = Button::new("camera", words.set_up_camera())
             .icon_only(Icon::Gear)
@@ -186,12 +169,21 @@ impl HomeScreen {
             cx,
         ));
         let rows = [
-            OptionRow::new(words.webcam(), camera).icon(Icon::Webcam).detail(self.camera_name(words)),
+            OptionRow::new(words.webcam(), camera).icon(Icon::VideoCamera).detail(self.camera_name(words)),
             microphone,
             OptionRow::new(words.system_sound(), Self::switch("sound", s.system_sound, |s| &mut s.system_sound, cx))
                 .icon(Icon::Sound)
                 .detail(words.default_speaker()),
         ];
+        let rates = ChipGroup::new(
+            "fps",
+            RATES.map(|rate| format!("{rate} fps")),
+            RATES.iter().position(|rate| *rate == s.fps).unwrap_or(1),
+            change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
+                let fps = RATES[*chosen];
+                screen.set(|settings| settings.fps = fps, cx);
+            }),
+        );
         let count = change(cx, |screen: &mut Self, on: &bool, _, cx| {
             let delay = if *on { COUNT } else { 0 };
             screen.set(|settings| settings.delay = delay, cx);
@@ -206,26 +198,25 @@ impl HomeScreen {
             .flex()
             .flex_col()
             .gap(look.density.row_gap)
-            .child(self.manner(words, cx))
             .child(div().text(&look.text.label_13_strong).child(words.record_with()))
             .child(OptionList::new(rows))
             .child(div().flex().flex_wrap().gap(look.density.inline_gap).children(chips))
+            .child(rates)
     }
 
     /// A video at once, or its parts to be edited first.
     fn manner(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
-        let edit = self.studio.read(cx).settings().edit_first;
-        let choose = change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
-            let edit = *chosen == 1;
-            screen.set(|settings| settings.edit_first = edit, cx);
-        });
-        let look = Look::of(cx);
-        div()
-            .flex()
-            .items_center()
-            .gap(look.density.row_gap)
-            .child(ChipGroup::new("manner", [words.quick_video(), words.edit_first()], usize::from(edit), choose))
-            .child(hint(if edit { words.edit_first_hint() } else { words.quick_video_hint() }, cx))
+        let now = self.studio.read(cx).settings().edit_first;
+        let ways = [
+            (false, Icon::Send, words.quick_video(), words.quick_video_hint()),
+            (true, Icon::Cut, words.edit_first(), words.edit_first_hint()),
+        ];
+        div().flex().gap(Look::of(cx).density.row_gap).children(ways.map(|(edit, icon, label, detail)| {
+            let choose = act(cx, move |screen: &mut Self, _, cx| {
+                screen.set(|settings| settings.edit_first = edit, cx);
+            });
+            ChoiceTile::new(label, icon, label, detail, choose).in_a_row().selected(edit == now)
+        }))
     }
 
     /// The camera that is used.
@@ -354,7 +345,17 @@ impl Render for HomeScreen {
                     .children(self.troubles(words, cx)),
             )
             // outside of what is scrolled: the one button that matters is always seen
-            .child(div().px(d.card_padding).pb(d.card_padding).child(begin))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(d.row_gap)
+                    .px(d.card_padding)
+                    .pb(d.card_padding)
+                    .children((!picture).then(|| self.manner(words, cx)))
+                    .child(begin),
+            )
             .child(Self::foot(words, cx))
     }
 }

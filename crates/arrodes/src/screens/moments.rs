@@ -4,7 +4,6 @@ use allied_gpui::{
     Button, ButtonSize, ChipGroup, Icon, Look, OptionList, OptionRow, Switch, TimelineBlock, TimelineRow, Tone,
     WindowFrame,
 };
-use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
     div, prelude::FluentBuilder, AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window,
@@ -55,7 +54,7 @@ impl MomentsScreen {
         } else {
             words.keeping_moments(seconds)
         };
-        let row = TimelineRow::new(Icon::History, words.seconds(seconds)).tall();
+        let row = TimelineRow::new(Icon::History, words.last_so_long(seconds)).tall();
         row.when(on, |row| row.child(TimelineBlock::new("kept", label, (begin.min(0.95), 1.0), |_, _| {})))
     }
 }
@@ -66,7 +65,6 @@ impl Render for MomentsScreen {
         let d = &look.density;
         let studio = self.studio.read(cx);
         let (words, on, seconds) = (studio.words(), studio.settings().replay, studio.settings().replay_seconds);
-        let hotkey = hotkey_text(studio.settings().hotkeys.get(Deed::Replay));
         let keep = Switch::new(
             "keep-moments",
             on,
@@ -75,7 +73,7 @@ impl Render for MomentsScreen {
                 screen.studio.update(cx, |studio, cx| studio.change_settings(|s| s.replay = on, cx));
             }),
         );
-        let keep = OptionRow::new(words.always_keep(), keep).icon(Icon::History).detail(words.replay_hint(&hotkey));
+        let keep = OptionRow::new(words.always_keep(), keep).icon(Icon::History).detail(words.always_keep_hint());
         let lengths = ChipGroup::new(
             "length",
             LENGTHS.map(|length| words.seconds(length)),
@@ -118,7 +116,7 @@ impl Render for MomentsScreen {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .gap(d.region_gap)
+                    .gap(d.section_gap)
                     .p(d.card_padding)
                     .child(OptionList::new([keep]))
                     .child(self.strip(cx))

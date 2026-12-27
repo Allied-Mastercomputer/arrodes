@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide, PlacePicker,
-    ScreenNote, Segmented, Select, SliderRow, Styling, Switch, Tone, WindowBar, WindowFrame, WindowPanel, WindowStage,
+    Button, ButtonSize, Chip, ChipGroup, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide,
+    PlacePicker, ScreenNote, Segmented, SliderRow, Styling, Switch, Tone, WindowBar, WindowFrame, WindowPanel,
+    WindowStage,
 };
 use arrodes_common::mixer::face_picture;
 use arrodes_core::area::Area;
 use arrodes_core::camera::{Camera, CameraInfo, CameraMode, CameraState, Control, ControlRange, FaceShape, Flicker};
-use arrodes_core::port::{Seen, POLL};
+use arrodes_core::port::{Seen, GLANCE};
 use arrodes_core::settings::FaceSettings;
 use gpui_kit::{
     div, img, AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ObjectFit, ParentElement,
@@ -22,7 +23,7 @@ use super::support::{act, change, hint, title_bar, to_clear_image, to_image};
 use crate::studio::{face_in, Studio, StudioEvent};
 use crate::words::Words;
 
-const TURN: Duration = POLL;
+const TURN: Duration = GLANCE;
 /// The picture of the desktop behind the face.
 const DESKTOP: (u32, u32) = (1280, 800);
 /// The face is between a twentieth and half of the width of the video.
@@ -52,6 +53,9 @@ pub struct CameraScreen {
     /// The number of the picture of the camera that is shown, and what is shown of it.
     shown: Option<(u64, Arc<RenderImage>)>,
     desktop: Option<Arc<RenderImage>>,
+    /// The picture is made again, and the old one stays until then.
+    stale: bool,
+    told: Option<std::mem::Discriminant<CameraState>>,
     gone: Vec<Arc<RenderImage>>,
     _turn: Task<()>,
 }
@@ -63,8 +67,12 @@ impl CameraScreen {
         cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
             if matches!(event, StudioEvent::CameraChanged | StudioEvent::SettingsChanged) {
                 screen.camera = screen.studio.update(cx, |studio, _| studio.camera());
-                screen.shown = None;
-                screen.ask(cx);
+                screen.stale = true;
+                // the rate it sends with changes all the time, and is no reason to ask for everything again
+                let state = std::mem::discriminant(&screen.camera.state());
+                if screen.told.replace(state) != Some(state) || matches!(event, StudioEvent::SettingsChanged) {
+                    screen.ask(cx);
+                }
                 cx.notify();
             }
         })
@@ -89,6 +97,8 @@ impl CameraScreen {
             controls: Vec::new(),
             shown: None,
             desktop: None,
+            stale: false,
+            told: None,
             gone: Vec::new(),
             _turn: turn,
         };
@@ -129,7 +139,7 @@ impl CameraScreen {
             }
             return;
         };
-        if self.shown.as_ref().is_some_and(|(shown, _)| *shown == number) {
+        if !std::mem::take(&mut self.stale) && self.shown.as_ref().is_some_and(|(shown, _)| *shown == number) {
             return;
         }
         if self.controls.is_empty() {
@@ -156,15 +166,15 @@ impl CameraScreen {
         match self.camera.state() {
             CameraState::Running { mode, arriving } => {
                 let text = words.camera_runs(mode.width, mode.height, arriving);
-                ScreenNote::new(text).mark(Icon::Webcam, NoteTone::Success)
+                ScreenNote::new(text).mark(Icon::VideoCamera, NoteTone::Success)
             }
-            CameraState::Starting => ScreenNote::new(words.starting_camera()).mark(Icon::Clock, NoteTone::Info),
-            CameraState::Missing => ScreenNote::new(words.no_camera()).mark(Icon::Webcam, NoteTone::Warning),
-            CameraState::Busy => ScreenNote::new(words.camera_is_busy()).mark(Icon::Webcam, NoteTone::Warning),
+            CameraState::Starting => ScreenNote::new(words.starting_camera()).mark(Icon::Timer, NoteTone::Info),
+            CameraState::Missing => ScreenNote::new(words.no_camera()).mark(Icon::VideoCamera, NoteTone::Warning),
+            CameraState::Busy => ScreenNote::new(words.camera_is_busy()).mark(Icon::VideoCamera, NoteTone::Warning),
             CameraState::Forbidden => {
-                ScreenNote::new(words.camera_is_forbidden()).mark(Icon::Webcam, NoteTone::Warning)
+                ScreenNote::new(words.camera_is_forbidden()).mark(Icon::VideoCamera, NoteTone::Warning)
             }
-            CameraState::Failed => ScreenNote::new(words.camera_failed()).mark(Icon::Webcam, NoteTone::Warning),
+            CameraState::Failed => ScreenNote::new(words.camera_failed()).mark(Icon::VideoCamera, NoteTone::Warning),
         }
     }
 
@@ -175,7 +185,7 @@ impl CameraScreen {
         let content: AnyElement = if matches!(self.page, Page::Camera | Page::Picture) {
             match shown {
                 Some(image) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
-                None => MediaPlaceholder(Icon::Webcam).into_any_element(),
+                None => MediaPlaceholder(Icon::VideoCamera).into_any_element(),
             }
         } else {
             let place = face_in(DESKTOP, &self.studio.read(cx).settings().face);
@@ -232,7 +242,7 @@ impl CameraScreen {
         let which: AnyElement = if names.is_empty() {
             hint(words.no_camera(), cx).into_any_element()
         } else {
-            Select::new("camera", names, at, pick).into_any_element()
+            ChipGroup::new("camera", names, at, pick).into_any_element()
         };
         let mut sizes: Vec<(u32, u32)> = self.modes.iter().map(|mode| (mode.width, mode.height)).collect();
         sizes.sort_unstable_by(|a, b| b.cmp(a));
@@ -274,12 +284,12 @@ impl CameraScreen {
             Self::section(words.webcam(), which, cx),
             Self::section(
                 words.resolution(),
-                Select::new("size", size_names, size_at.map_or(0, |at| at + 1), pick_size),
+                ChipGroup::new("size", size_names, size_at.map_or(0, |at| at + 1), pick_size),
                 cx,
             ),
             Self::section(
                 words.pictures_a_second(),
-                Select::new("rate", rate_names, rate_at.map_or(0, |at| at + 1), pick_rate),
+                ChipGroup::new("rate", rate_names, rate_at.map_or(0, |at| at + 1), pick_rate),
                 cx,
             ),
             hint(words.camera_offers(), cx).into_any_element(),
@@ -466,7 +476,11 @@ impl Render for CameraScreen {
                 .gap(look.density.region_gap)
                 .children(rows),
         );
-        let done = Button::new("done", words.done()).icon(Icon::Check).tone(Tone::Accent).on_click(close());
+        let done = Button::new("done", words.done())
+            .icon(Icon::Check)
+            .tone(Tone::Accent)
+            .size(ButtonSize::Large)
+            .on_click(close());
         WindowFrame::new()
             .child(title_bar(words.webcam(), close(), cx).minimize(|window, _| window.minimize_window()))
             .child(div().flex().flex_1().min_h_0().child(self.stage(words, cx)).child(panel))

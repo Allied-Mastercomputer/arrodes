@@ -114,9 +114,11 @@ impl Encoder {
         // SAFETY: the types live for the calls.
         let (picture, sound) = unsafe {
             let picture = writer.0.AddStream(&picture_type(format, true)?)?;
-            let sound = writer.0.AddStream(&sound_type(true)?)?;
+            let sound = if format.sound { Some(writer.0.AddStream(&sound_type(true)?)?) } else { None };
             writer.0.SetInputMediaType(picture, &picture_type(format, false)?, None)?;
-            writer.0.SetInputMediaType(sound, &sound_type(false)?, None)?;
+            if let Some(sound) = sound {
+                writer.0.SetInputMediaType(sound, &sound_type(false)?, None)?;
+            }
             writer.0.BeginWriting()?;
             (picture, sound)
         };
@@ -132,7 +134,7 @@ impl Encoder {
                 let hearing = both.spawn(|| {
                     // the whole of it, and not its field alone, may go to another thread
                     let beside = beside;
-                    beside.drain(sound, &all_sounds, give_up)
+                    sound.map_or(Ok(()), |sound| beside.drain(sound, &all_sounds, give_up))
                 });
                 (writer.drain(picture, &all_frames, give_up), hearing.join())
             });

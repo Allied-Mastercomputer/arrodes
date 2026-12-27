@@ -10,13 +10,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use allied_gpui::{
-    Button, ChipGroup, Icon, Look, MarkHandles, SelectionFrame, Styling, Tone, ToolButton, Toolbar, ToolbarSeparator,
-    ToolbarStatus, WindowBar, WindowFrame, WindowStage,
+    Button, ButtonSize, ChipGroup, Icon, Look, MarkHandles, SelectionFrame, Styling, Tone, ToolButton, Toolbar,
+    ToolbarSeparator, ToolbarStatus, WindowBar, WindowFrame, WindowStage,
 };
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::port::POLL;
 use arrodes_core::project::{
-    Cut, Edit, Event, FacePart, Happening, Project, Stretch, Veil, CAMERA, EVENTS, MICROPHONE, SYSTEM,
+    Cut, Edit, Event, FacePart, Happening, Project, Stretch, Veil, VeilLook, CAMERA, EVENTS, MICROPHONE, SYSTEM,
 };
 use gpui_kit::{
     canvas, div, img, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
@@ -29,7 +29,7 @@ use super::draw::pull_frame;
 use super::ink;
 use super::place::View;
 use super::support::{act, change, everywhere, hint, title_bar, to_image};
-use crate::studio::{Studio, StudioEvent};
+use crate::studio::{Export, Studio, StudioEvent};
 use crate::words::Words;
 
 /// How high the picture in the window is made, in pixels.
@@ -123,6 +123,12 @@ pub struct EditorScreen {
     room: Bounds<Pixels>,
     lanes: Bounds<Pixels>,
     exporting: Option<export::Wanted>,
+    /// The running export is one of this recording.
+    sent: bool,
+    /// What is changed about the face holds for the whole video.
+    whole: bool,
+    /// How the next hidden place looks.
+    veil: VeilLook,
     save: Option<Task<()>>,
     focus: FocusHandle,
     _turn: Task<()>,
@@ -136,8 +142,9 @@ fn part(at: f64, whole: f64) -> f64 {
 
 impl EditorScreen {
     pub fn new(studio: Entity<Studio>, folder: PathBuf, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
-        cx.subscribe(&studio, |_, _, event: &StudioEvent, cx| {
+        cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
             if matches!(event, StudioEvent::ExportChanged | StudioEvent::SettingsChanged) {
+                screen.follow_export(cx);
                 cx.notify();
             }
         })
@@ -171,6 +178,9 @@ impl EditorScreen {
             room: Bounds::default(),
             lanes: Bounds::default(),
             exporting: None,
+            sent: false,
+            whole: false,
+            veil: VeilLook::default(),
             save: None,
             focus,
             _turn: turn,
@@ -185,16 +195,22 @@ impl EditorScreen {
         let (library, films) = (studio.system().library.clone(), studio.system().films.clone());
         let settings = studio.settings().clone();
         let (face, keys, clicks) = (settings.face, settings.keys, settings.clicks);
+        let stands = (settings.keys_look, settings.keys_place, settings.keys_at);
         let folder = self.folder.clone();
         let job = cx.background_executor().spawn(async move {
             let text = library.read_text(&Project::file(&folder)).ok()?;
             let mut project = Project::from_text(&text)?;
             let has_camera = library.size(&folder.join(CAMERA)) > 0;
+            let untouched = Edit { clips: project.edit.clips.clone(), ..Edit::default() };
+            if project.edit == untouched {
+                // the first time: keys and clicks as they were set while it was recorded
+                (project.edit.keys, project.edit.clicks) = (keys, clicks);
+                (project.edit.keys_look, project.edit.keys_place, project.edit.keys_at) = stands;
+            }
             if has_camera && project.edit.faces.is_empty() {
                 // the first time: the face stands where it stood while it was recorded
                 let along = |thousandths: u32| f64::from(thousandths) / 1000.0;
                 project.edit.face_look = face.look;
-                (project.edit.keys, project.edit.clicks) = (keys, clicks);
                 project.edit.faces.push(FacePart {
                     when: Stretch { from: 0, to: project.length },
                     shown: true,
@@ -260,7 +276,12 @@ impl EditorScreen {
             let _ = screen.update(cx, |screen: &mut Self, cx| {
                 match picture {
                     Ok(picture) => screen.gone.extend(screen.picture.replace(to_image(&picture))),
-                    Err(error) => arrodes_core::log::note(format_args!("a picture of the editor: {error}")),
+                    Err(error) => {
+                        // asked again at every turn it would only keep the machine busy
+                        arrodes_core::log::note(format_args!("a picture of the editor: {error}"));
+                        (screen.playing, screen.sound, screen.broken) = (None, None, true);
+                        screen.making = None;
+                    }
                 }
                 if screen.making.take() == Some(true) {
                     screen.show(cx);
@@ -363,6 +384,20 @@ impl EditorScreen {
             let _ = screen.update(cx, |screen: &mut Self, cx| screen.write(cx));
         }));
         cx.notify();
+    }
+
+    /// Notes in the recording that a video was made of it.
+    fn follow_export(&mut self, cx: &mut Context<'_, Self>) {
+        let state = self.studio.read(cx).exporting();
+        if !self.sent || matches!(state, Some(Export::Running { .. })) {
+            return;
+        }
+        let done = matches!(state, Some(Export::Done { .. }));
+        self.sent = false;
+        if let Some(film) = self.film.as_mut().filter(|_| done) {
+            film.project.exported = true;
+            self.write(cx);
+        }
     }
 
     fn write(&mut self, cx: &mut Context<'_, Self>) {
@@ -495,6 +530,7 @@ impl EditorScreen {
             let veil = Veil {
                 name: words.hidden_place().to_owned(),
                 when,
+                look: self.veil,
                 left: from.0,
                 top: from.1,
                 width: 0.0,
@@ -691,16 +727,24 @@ impl EditorScreen {
             cx.notify();
         });
         let below = WindowBar::bottom()
-            .child(Button::new("whole", words.whole_picture()).icon(Icon::RotateCcw).tone(Tone::Ghost).on_click(whole))
+            .child(
+                Button::new("whole", words.whole_picture())
+                    .icon(Icon::RotateCcw)
+                    .tone(Tone::Ghost)
+                    .size(ButtonSize::Large)
+                    .on_click(whole),
+            )
             .end(
                 Button::new("cancel", words.cancel())
                     .tone(Tone::Secondary)
+                    .size(ButtonSize::Large)
                     .on_click(act(cx, |s: &mut Self, _, cx| s.end_crop(false, cx))),
             )
             .end(
                 Button::new("agree", words.crop())
                     .icon(Icon::Check)
                     .tone(Tone::Accent)
+                    .size(ButtonSize::Large)
                     .on_click(act(cx, |s: &mut Self, _, cx| s.end_crop(true, cx))),
             );
         (above, below)
@@ -733,8 +777,15 @@ impl EditorScreen {
     }
 
     fn close(&mut self, cx: &mut Context<'_, Self>) {
-        if self.save.take().is_some() {
+        let studio = self.studio.read(cx);
+        let gone = studio.settings().tracks_go && self.film.as_ref().is_some_and(|film| film.project.exported);
+        // what still waits to be written belongs to a folder that goes
+        if self.save.take().is_some() && !gone {
             self.write(cx);
+        }
+        if gone {
+            let folder = self.folder.clone();
+            self.studio.update(cx, |studio, cx| studio.discard(vec![folder], cx));
         }
         cx.emit(EditorEvent::Closed);
     }

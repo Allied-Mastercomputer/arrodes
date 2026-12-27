@@ -5,7 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, MediaPlaceholder, NoteTone, Tone};
+use allied_gpui::{Badge, Button, ButtonSize, FloatingCard, Icon, Look, MediaPlaceholder, NoteTone, ScreenNote, Tone};
+use am_tokens::window::RATIO;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::port::{Monitor, Seen, POLL};
@@ -27,6 +28,8 @@ pub struct AppScreen {
     studio: Entity<Studio>,
     monitor: Monitor,
     picture: Option<Arc<RenderImage>>,
+    /// The title the window of the app has now.
+    title: Option<String>,
     floating: Rc<Floating>,
     _turn: Task<()>,
 }
@@ -52,25 +55,36 @@ impl AppScreen {
         let turn = cx.spawn(async move |screen, cx| loop {
             let Ok(wanted) = screen.update(cx, |screen: &mut Self, cx| {
                 let studio = screen.studio.read(cx);
-                let app = studio.plan().and_then(|plan| Some((plan.area, plan.app?)));
-                app.map(|(area, app)| (studio.system().screen.clone(), Seen::Window(app.window), area, app.frame))
+                let screen = studio.system().screen.clone();
+                if studio.records_tab() {
+                    // the page alone, without the bars of the browser
+                    let (window, area) = studio.tab_window().zip(studio.drawing_place())?;
+                    return Some((screen, Seen::Window(window.window), area.1, window.area));
+                }
+                let (area, app) = studio.plan().and_then(|plan| Some((plan.area, plan.app?)))?;
+                Some((screen, Seen::Window(app.window), area, app.frame))
             }) else {
                 break;
             };
             if let Some((desktop, what, area, frame)) = wanted {
                 let job = cx.background_executor().spawn(async move {
-                    desktop.preview(what, SIZE).and_then(|picture| part_of(&picture, area, frame))
+                    let title = desktop.programs().into_iter().find(|program| Seen::Window(program.window) == what);
+                    let picture = desktop.preview(what, SIZE).and_then(|picture| part_of(&picture, area, frame));
+                    (title.map(|program| program.title), picture)
                 });
-                if let Some(picture) = job.await {
-                    let _ = screen.update(cx, |screen: &mut Self, cx| {
+                let (title, picture) = job.await;
+                let _ = screen.update(cx, |screen: &mut Self, cx| {
+                    // one that is out of sight is in no list, and its last title still names it
+                    screen.title = title.or(screen.title.take());
+                    if let Some(picture) = picture {
                         screen.picture = Some(to_image(&picture));
-                        cx.notify();
-                    });
-                }
+                    }
+                    cx.notify();
+                });
             }
             cx.background_executor().timer(TURN).await;
         });
-        Self { floating: Floating::new(&system, monitor), studio, monitor, picture: None, _turn: turn }
+        Self { floating: Floating::new(&system, monitor), studio, monitor, picture: None, title: None, _turn: turn }
     }
 }
 
@@ -93,25 +107,39 @@ impl Render for AppScreen {
             screen.studio.update(cx, |studio, cx| studio.hide_app(!hidden, cx));
         });
         let label = if hidden { words.show_the_app() } else { words.hide_the_app() };
-        let button = Button::new("hide", label)
-            .icon(Icon::Window)
-            .size(ButtonSize::Small)
-            .tone(if still && !hidden { Tone::Accent } else { Tone::Secondary })
-            .on_click(flip);
-        let height = look.part.popover_width * 0.6;
-        let card = FloatingCard::new(words.recorded_app(), detail)
+        let tab = studio.tab_window();
+        let (title, detail) = match &tab {
+            Some(window) => {
+                (words.tab_named(&window.title), words.behind_others(studio.tab_browser().unwrap_or_default()))
+            }
+            None => {
+                let title = self.title.clone().unwrap_or_else(|| words.recorded_app().to_owned());
+                (title, detail.to_owned())
+            }
+        };
+        let go = act(cx, |screen: &mut Self, _, cx| screen.studio.read(cx).show_tab());
+        let button = if tab.is_some() {
+            Button::new("go", words.go_to_the_tab()).icon(Icon::PanelTop).on_click(go)
+        } else {
+            Button::new("hide", label).icon(Icon::Window).on_click(flip)
+        };
+        let covered = still && !hidden;
+        let button = button.size(ButtonSize::Small).tone(if covered { Tone::Accent } else { Tone::Secondary });
+        let (inset, state) = (look.density.inset, if covered { words.still_picture() } else { words.live() });
+        let card = FloatingCard::new(title, detail)
             .framed()
-            .tone(if still && !hidden { NoteTone::Warning } else { NoteTone::Info })
             .media(move |corner| {
-                let room = div().w_full().h(height);
-                match picture {
+                let room = div().relative().w_full().aspect_ratio(RATIO.screen_ratio);
+                let state = div().absolute().right(inset).bottom(inset).child(Badge::new(state).small());
+                let room = match picture {
                     Some(picture) => {
                         room.child(img(picture).size_full().object_fit(ObjectFit::Contain).rounded_t(corner))
                     }
                     None => room.child(MediaPlaceholder(Icon::Window)),
-                }
-                .into_any_element()
+                };
+                room.child(state).into_any_element()
             })
+            .children(covered.then(|| ScreenNote::new(words.hidden_goes_on()).mark(Icon::Alert, NoteTone::Warning)))
             .action(button);
         let (monitor, gap) = (self.monitor.area, physical(&self.monitor, look.density.region_gap));
         self.floating.hold(div().p(look.border.default).child(card), move |content, _| {

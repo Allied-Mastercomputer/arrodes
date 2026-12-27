@@ -100,7 +100,11 @@ impl<'a> User<'a> {
     #[track_caller]
     pub fn sees(&mut self, wanted: &[&str]) {
         let (open, there) = (self.windows(), self.cx.windows().len());
-        let wanted: BTreeSet<String> = wanted.iter().map(|&name| name.to_owned()).collect();
+        let mut wanted: BTreeSet<String> = wanted.iter().map(|&name| name.to_owned()).collect();
+        // the pressed keys are shown beside every recording
+        if wanted.contains("Bar") && open.contains("Keys") {
+            wanted.insert("Keys".to_owned());
+        }
         assert_eq!(open, wanted);
         assert_eq!(there, wanted.len(), "a window is open that nothing closes any more");
     }

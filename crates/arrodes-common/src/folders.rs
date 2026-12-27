@@ -90,6 +90,24 @@ impl LibraryRepository for Folders {
         std::fs::remove_file(path).map_err(failed)
     }
 
+    fn rename(&self, path: &Path, name: &str) -> PortResult<PathBuf> {
+        let name: String = name.trim().chars().filter(|c| !c.is_control() && !"\\/:*?\"<>|".contains(*c)).collect();
+        if name.is_empty() || name.starts_with('.') {
+            return Err(failed(std::io::ErrorKind::InvalidFilename.into()));
+        }
+        // a dot in the name of a folder is no ending
+        let ending = path.extension().filter(|_| path.is_file()).map(|ending| format!(".{}", ending.to_string_lossy()));
+        let to = path.with_file_name(name + &ending.unwrap_or_default());
+        if to == path {
+            return Ok(to);
+        }
+        if to.exists() {
+            return Err(failed(std::io::ErrorKind::AlreadyExists.into()));
+        }
+        std::fs::rename(path, &to).map_err(failed)?;
+        Ok(to)
+    }
+
     fn size(&self, path: &Path) -> u64 {
         std::fs::metadata(path).map_or(0, |about| about.len())
     }
@@ -129,6 +147,18 @@ mod tests {
         names.sort();
         assert_eq!(names, ["Lỗi giỏ hàng", "Quay", "Đặt hàng"]);
         assert_eq!(Folders.cut_off(&folder), [folder.join(".unfinished Dở.mp4")]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_new_name_keeps_the_ending_and_never_covers_another_file() {
+        let folder = folder("rename");
+        let renamed = Folders.rename(&folder.join("Quay.mp4"), " Quay: lần 2 ").unwrap();
+        assert_eq!(renamed, folder.join("Quay lần 2.mp4"));
+        std::fs::write(folder.join("Khác.mp4"), "y").unwrap();
+        assert!(Folders.rename(&renamed, "Khác").is_err());
+        assert!(Folders.rename(&renamed, " / ").is_err());
+        assert_eq!(Folders.rename(&folder.join("Đặt hàng"), "Bước 1.2").unwrap(), folder.join("Bước 1.2"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

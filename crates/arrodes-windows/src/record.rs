@@ -2,7 +2,9 @@
 //! into a [`Sink`], which writes it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use arrodes_common::mixer::{Heard, Mixer, Stamp};
@@ -18,6 +20,7 @@ use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{Extras, Host, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take};
 use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
+use arrodes_core::settings::KeysStyle;
 use arrodes_core::sound::mix;
 use windows::core::Error;
 use windows::Win32::Foundation::{HWND, POINT};
@@ -45,9 +48,9 @@ use crate::screen::{frame_of, process_of};
 use crate::sound::{Sound, ASLEEP};
 use crate::transcoder::Transcoder;
 
-/// A still screen sends no pictures. After so many beats without one, the last is written again at every beat: the video keeps
-/// its rate and goes on with the sound. A picture that is only a little late still finds its place free.
-const STILL: u32 = 3;
+/// A still screen sends no pictures. After so long without one, the last is written again: the video goes on with the sound.
+/// Oftener would only keep the machine busy.
+const STILL: Duration = Duration::from_millis(100);
 /// How often it is looked for the first picture, and how many times: five seconds together.
 const LOOK: Duration = Duration::from_millis(20);
 const FIRST_LOOKS: u32 = 250;
@@ -111,6 +114,8 @@ pub struct Format {
     pub height: u32,
     pub fps: u32,
     pub video_bps: u32,
+    /// Whether there is a track of sound. One that never gets any keeps Windows from completing the file.
+    pub sound: bool,
 }
 
 impl Format {
@@ -260,8 +265,6 @@ struct Pipeline {
     /// Whether `screen` is newer than what was written.
     fresh: bool,
     pace: Pace,
-    /// The last picture is being repeated.
-    still: bool,
     counts: Counts,
     health: Arc<Mutex<Health>>,
     /// The last frame as it was written, when it was written, and its time in the video.
@@ -296,6 +299,14 @@ impl Pipeline {
         if self.tracks.is_some() {
             self.note_pointer();
         }
+        if self.tracks.is_none() && self.fresh {
+            // the pointer in the newest picture, so that the mark of a click does not run ahead of it
+            let mut place = POINT::default();
+            // SAFETY: the pointer lives for the call.
+            if unsafe { GetCursorPos(&raw mut place) }.is_ok() {
+                self.mixer.point((place.x, place.y));
+            }
+        }
         // nothing is laid over the parts that are edited afterwards
         let seen = if self.tracks.is_some() { Stamp::default() } else { self.mixer.stamp(self.extras) };
         let now = self.born.elapsed();
@@ -320,7 +331,7 @@ impl Pipeline {
         }
         let mut pixels = frame.into_bgra();
         flip_rows(&mut pixels, area.width);
-        (self.fresh, self.drawn, self.still) = (false, seen, false);
+        (self.fresh, self.drawn) = (false, seen);
         self.pace.written(now);
         self.write(Arc::new(pixels))
     }
@@ -348,7 +359,9 @@ impl Pipeline {
         let now = self.running();
         if let (Some(tracks), Some(now)) = (self.tracks.as_mut(), now) {
             match &heard {
-                input::Heard::Keys { press, .. } if self.extras.keys => tracks.keys(now, press),
+                input::Heard::Keys { press, .. } if self.extras.keys && self.mixer.takes(press) => {
+                    tracks.keys(now, press)
+                }
                 input::Heard::Keys { .. } => {}
                 input::Heard::Down(place) => {
                     if let Some(place) = lock(&self.ground).to_picture(*place) {
@@ -422,12 +435,11 @@ impl Pipeline {
     }
 
     fn repeat_when_still(&mut self) -> Result<(), Error> {
-        let (now, wait) = (self.born.elapsed(), Duration::from_secs(1) / self.plan.fps.max(1) * STILL);
-        let silent = self.last.as_ref().is_some_and(|(_, seen, _)| seen.elapsed() >= wait);
-        if !(self.still || silent) || !self.pace.is_due(now) || !self.sink.has_room() {
+        let now = self.born.elapsed();
+        let still = self.last.as_ref().is_some_and(|(_, seen, _)| seen.elapsed() >= STILL);
+        if !still || !self.pace.is_due(now) || !self.sink.has_room() {
             return Ok(());
         }
-        self.still = true;
         self.pace.written(now);
         self.hold(Duration::ZERO)
     }
@@ -589,6 +601,8 @@ type Control = CaptureControl<Handler, Failure>;
 struct Line {
     /// `None` while there is no capture.
     control: Option<Control>,
+    /// It was cut on purpose, to be connected again at once.
+    cut: bool,
     /// The person stopped, or it cannot be made again.
     over: bool,
 }
@@ -605,7 +619,7 @@ fn keep_alive(
     loop {
         std::thread::sleep(WATCH);
         let Some(shared) = line.upgrade() else { return };
-        let ended = {
+        let (ended, cut) = {
             let mut line = lock(&shared);
             if line.over {
                 return;
@@ -613,7 +627,7 @@ fn keep_alive(
             if line.control.as_ref().is_some_and(|control| !control.is_finished()) {
                 continue;
             }
-            line.control.take()
+            (line.control.take(), std::mem::take(&mut line.cut))
         };
         if let Some(Err(error)) = ended.map(Control::stop) {
             arrodes_core::log::note(format_args!("Windows ended the capture: {error}"));
@@ -622,14 +636,16 @@ fn keep_alive(
         if since.elapsed() >= STEADY {
             tries = 0;
         }
-        if tries == TRIES || app.is_some_and(|app| !is_there(app)) {
+        if tries == TRIES && !cut || app.is_some_and(|app| !is_there(app)) {
             lock(&shared).over = true;
             return;
         }
-        tries += 1;
         // not held while resting: whoever stops must not wait
         drop(shared);
-        std::thread::sleep(REST);
+        if !cut {
+            tries += 1;
+            std::thread::sleep(REST);
+        }
         let Some(shared) = line.upgrade() else { return };
         let mut line = lock(&shared);
         if line.over {
@@ -646,10 +662,48 @@ fn keep_alive(
     }
 }
 
+/// Writes what is new over a still screen, such as the face, at the rate of the video. The sound comes too seldom for that.
+struct Beat {
+    over: Arc<AtomicBool>,
+    work: Option<JoinHandle<()>>,
+}
+
+impl Beat {
+    fn start(pipeline: Weak<Mutex<Pipeline>>, fps: u32) -> Self {
+        // twice as often as pictures are due, so that none waits for long
+        let every = Duration::from_secs(1) / (fps.max(1) * 2);
+        let over = Arc::new(AtomicBool::new(false));
+        let ended = over.clone();
+        let work = std::thread::spawn(move || {
+            while !ended.load(Ordering::Relaxed) {
+                std::thread::sleep(every);
+                let Some(shared) = pipeline.upgrade() else { return };
+                let mut pipeline = lock(&shared);
+                if pipeline.last.is_some() && !pipeline.broken && pipeline.draw_when_due().is_err() {
+                    pipeline.broken = true;
+                }
+            }
+        });
+        Self { over, work: Some(work) }
+    }
+}
+
+impl Drop for Beat {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        if let Some(work) = self.work.take() {
+            let _ = work.join();
+        }
+    }
+}
+
 /// A running capture: the frames, the sound and the hooks. Both a recording and a replay are one of these.
 pub struct Capture {
     line: Arc<Mutex<Line>>,
+    /// How many pictures a second Windows is asked for.
+    rate: Arc<AtomicU32>,
     pipeline: Shared,
+    beat: Option<Beat>,
     sound: Option<Sound>,
     input: Option<Input>,
     problems: Problems,
@@ -688,7 +742,8 @@ impl Capture {
         let picture = Area { left: 0, top: 0, ..area };
         let ground = Arc::new(Mutex::new(Ground { desktop: area, picture }));
         let mixer = Mixer::new(writer, scale, plan.keys_place, plan.keys_look);
-        let format = Format { width: area.width, height: area.height, fps: plan.fps, video_bps: plan.video_bps };
+        let format =
+            Format { width: area.width, height: area.height, fps: plan.fps, video_bps: plan.video_bps, sound: true };
         let sink = sink(&plan, format).map_err(|e| PortError::failed("video file", e))?;
         let (extras, monitor, fps, chosen) = (plan.extras, plan.monitor, plan.fps, plan.microphone.clone());
         let pipeline: Shared = Arc::new(Mutex::new(Pipeline {
@@ -703,7 +758,6 @@ impl Capture {
             drawn: Stamp::default(),
             fresh: false,
             pace: Pace::new(fps),
-            still: false,
             counts: Counts::default(),
             health: health.clone(),
             last: None,
@@ -723,7 +777,10 @@ impl Capture {
         })?;
         // weak: the thread that begins again must not hold the file open
         let held = Arc::downgrade(&pipeline);
+        let rate = Arc::new(AtomicU32::new(fps));
+        let asked = rate.clone();
         let connect = move || {
+            let fps = asked.load(Ordering::Relaxed);
             let Some(pipeline) = held.upgrade().filter(|pipeline| !lock(pipeline).broken) else {
                 return Err(PortError::failed("video file", "it cannot be written any more"));
             };
@@ -736,7 +793,7 @@ impl Capture {
                 }
             }
         };
-        let line = Arc::new(Mutex::new(Line { control: Some(connect()?), over: false }));
+        let line = Arc::new(Mutex::new(Line { control: Some(connect()?), cut: false, over: false }));
         let (watched, told) = (Arc::downgrade(&line), problems.clone());
         std::thread::spawn(move || keep_alive(&watched, app, &told, connect));
         let (mixed, lost, failed) = (pipeline.clone(), problems.clone(), problems.clone());
@@ -751,7 +808,27 @@ impl Capture {
             },
             move |problem| failed.note(problem),
         );
-        Ok(Self { line, pipeline, sound: Some(sound), input: Some(input), problems, health })
+        let beat = Some(Beat::start(Arc::downgrade(&pipeline), fps));
+        Ok(Self { line, rate, pipeline, beat, sound: Some(sound), input: Some(input), problems, health })
+    }
+
+    /// Fewer pictures are taken from what comes. For more of them Windows has to be asked anew: the line is cut, and whoever
+    /// keeps it alive connects it again.
+    fn change_rate(&self, fps: u32) {
+        lock(&self.pipeline).pace = Pace::new(fps);
+        if self.rate.fetch_max(fps, Ordering::Relaxed) >= fps {
+            return;
+        }
+        let control = {
+            let mut line = lock(&self.line);
+            line.cut = true;
+            line.control.take()
+        };
+        std::thread::spawn(move || {
+            if let Some(Err(error)) = control.map(Control::stop) {
+                arrodes_core::log::note(format_args!("the capture ended badly for another rate: {error}"));
+            }
+        });
     }
 
     /// Whether no picture will come any more.
@@ -780,6 +857,7 @@ impl Capture {
     }
 
     fn stop(mut self) -> Ended {
+        drop(self.beat.take());
         drop(self.sound.take());
         drop(self.input.take());
         let control = {
@@ -836,8 +914,12 @@ fn begin<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
 }
 
 /// Menus and dialogs are windows of their own. Newer versions of Windows can show them with the window they belong to.
+pub fn shows_menus() -> bool {
+    GraphicsCaptureApi::is_secondary_windows_supported().unwrap_or(false)
+}
+
 fn menus() -> SecondaryWindowSettings {
-    if GraphicsCaptureApi::is_secondary_windows_supported().unwrap_or(false) {
+    if shows_menus() {
         SecondaryWindowSettings::Include
     } else {
         SecondaryWindowSettings::Default
@@ -1065,12 +1147,32 @@ impl Take for WindowsTake {
         lock(&self.capture.pipeline).mark();
     }
 
+    fn keys(&self) -> Option<String> {
+        let pipeline = lock(&self.capture.pipeline);
+        pipeline.mixer.shown_keys().filter(|_| pipeline.extras.keys).map(str::to_owned)
+    }
+
+    fn style_keys(&mut self, style: KeysStyle) {
+        lock(&self.capture.pipeline).mixer.style_keys(style);
+    }
+
+    fn change_rate(&mut self, fps: u32) {
+        self.capture.change_rate(fps);
+    }
+
+    fn change_microphone(&mut self, id: Option<String>) {
+        if let Some(sound) = &self.capture.sound {
+            sound.change_microphone(id);
+        }
+    }
+
     fn show_face(&mut self, face: Option<Face>) {
         lock(&self.capture.pipeline).show_face(face);
     }
 
     fn health(&self) -> Health {
-        *lock(&self.capture.health)
+        let voice_lost = self.capture.sound.as_ref().is_some_and(Sound::voice_lost);
+        Health { voice_lost, ..*lock(&self.capture.health) }
     }
 
     fn finish(self: Box<Self>) -> PortResult<Report> {

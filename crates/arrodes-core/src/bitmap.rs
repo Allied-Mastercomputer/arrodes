@@ -186,6 +186,24 @@ impl Bitmap {
         sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX))
     }
 
+    /// Fills a part with one colour.
+    pub fn cover(&mut self, area: Area, colour: [u8; 4]) {
+        let Some(area) = area.within(self.bounds()) else { return };
+        self.put(&Self::filled(area.width, area.height, colour), area.left, area.top);
+    }
+
+    /// Blurs a part. Three soft passes look like one made by a lens, and nothing of the part can be read back.
+    pub fn blur(&mut self, area: Area, reach: u32) {
+        let Some(area) = area.within(self.bounds()) else { return };
+        let Some(mut part) = self.crop(area) else { return };
+        let (width, height) = (area.width as usize, area.height as usize);
+        for _ in 0..3 {
+            soften(part.bgra_mut(), (width, height), 4, width * 4, reach as usize);
+            soften(part.bgra_mut(), (height, width), width * 4, 4, reach as usize);
+        }
+        self.put(&part, area.left, area.top);
+    }
+
     /// Hides what is inside `area` behind blocks of `block` pixels, each one colour. The original cannot be read back.
     pub fn pixelate(&mut self, area: Area, block: u32) {
         let Some(area) = area.within(self.bounds()) else { return };
@@ -207,6 +225,37 @@ impl Bitmap {
             }
         }
     }
+}
+
+/// Every point of a line becomes the middle of those around it. `step` leads to the next point of a line, `next` to the next line.
+fn soften(bytes: &mut [u8], (long, lines): (usize, usize), step: usize, next: usize, reach: usize) {
+    let mut before = vec![0_u32; long];
+    for line in 0..lines {
+        for channel in 0..4 {
+            let at = |i: usize| line * next + i * step + channel;
+            before.iter_mut().enumerate().for_each(|(i, value)| *value = u32::from(bytes[at(i)]));
+            let edge = |i: isize| before[i.clamp(0, long.cast_signed() - 1).cast_unsigned()];
+            let reach = reach.cast_signed();
+            let count = u32::try_from(reach * 2 + 1).unwrap_or(1);
+            let mut sum: u32 = (-reach..=reach).map(edge).sum();
+            for i in 0..long {
+                bytes[at(i)] = u8::try_from(sum / count).unwrap_or(u8::MAX);
+                sum = sum + edge(i.cast_signed() + reach + 1) - edge(i.cast_signed() - reach);
+            }
+        }
+    }
+}
+
+/// How many bytes one row takes in a picture of `bytes` bytes that a decoder made. It works in blocks of 16 points, so a row can be
+/// longer than what is seen of it.
+#[must_use]
+pub fn row_length(bytes: usize, width: u32, height: u32) -> usize {
+    let (width, height) = (width as usize, height as usize);
+    [1, 16, 32, 64, 128]
+        .into_iter()
+        .map(|step| width.next_multiple_of(step) * 4)
+        .find(|row| [height, height.next_multiple_of(16)].iter().any(|rows| row * rows == bytes))
+        .unwrap_or(width * 4)
 }
 
 /// The largest size with the proportions of `size` that fits into `space`, never larger than `size`.
@@ -257,6 +306,26 @@ impl Packed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blur_stays_in_its_part_and_mixes_what_is_there() {
+        let mut picture = Bitmap::filled(40, 20, [0, 0, 0, 255]);
+        picture.cover(Area { left: 20, top: 0, width: 20, height: 20 }, [255, 255, 255, 255]);
+        let at = |picture: &Bitmap, x: usize| picture.bgra()[(10 * 40 + x) * 4];
+        picture.blur(Area { left: 10, top: 0, width: 20, height: 20 }, 4);
+        assert_eq!((at(&picture, 9), at(&picture, 31)), (0, 255), "outside of it nothing changes");
+        assert!(at(&picture, 18) > 0 && at(&picture, 21) < 255);
+        assert_eq!(picture.bgra()[(10 * 40 + 20) * 4 + 3], 255, "it does not become clear");
+    }
+
+    #[test]
+    fn a_decoder_may_make_longer_rows_than_are_seen() {
+        assert_eq!(row_length(1210 * 808 * 4, 1210, 808), 1210 * 4);
+        assert_eq!(row_length(1216 * 816 * 4, 1210, 808), 1216 * 4);
+        assert_eq!(row_length(1216 * 808 * 4, 1210, 808), 1216 * 4);
+        assert_eq!(row_length(1920 * 1088 * 4, 1920, 1080), 1920 * 4);
+        assert_eq!(row_length(17, 1210, 808), 1210 * 4, "nothing is known, so nothing is guessed");
+    }
 
     const RED: [u8; 4] = [0, 0, 255, 255];
     const BLUE: [u8; 4] = [255, 0, 0, 255];

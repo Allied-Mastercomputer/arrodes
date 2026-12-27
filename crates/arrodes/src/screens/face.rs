@@ -11,8 +11,9 @@ use allied_gpui::{
 };
 use arrodes_common::mixer::face_picture;
 use arrodes_core::area::Area;
-use arrodes_core::camera::{Camera, CameraState, FaceShape};
-use arrodes_core::port::{Monitor, POLL};
+use arrodes_core::bitmap::Bitmap;
+use arrodes_core::camera::{Camera, CameraState, FaceLook, FaceShape};
+use arrodes_core::port::{Monitor, GLANCE, POLL};
 use gpui_kit::{
     div, img, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, RenderImage,
     StatefulInteractiveElement, Styled, Task, Window,
@@ -23,8 +24,6 @@ use super::support::{act, keep_out, to_clear_image, Floating};
 use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
 
-/// How often the window looks for a new picture of the camera.
-const TURN: Duration = POLL;
 /// The window stands still that long before its place is taken over.
 const SETTLED: Duration = POLL.saturating_mul(6);
 /// The widths the button goes through, in thousandths of the video.
@@ -36,6 +35,8 @@ pub struct FaceScreen {
     camera: Arc<dyn Camera>,
     /// The number of the picture that is shown, and the picture.
     shown: Option<(u64, Arc<RenderImage>)>,
+    /// The look, the place or the camera has changed: the picture is made again. Until then the old one stays, so nothing flickers.
+    stale: bool,
     gone: Vec<Arc<RenderImage>>,
     over: bool,
     floating: Rc<Floating>,
@@ -54,7 +55,7 @@ impl FaceScreen {
                 StudioEvent::CameraChanged | StudioEvent::RecordingChanged | StudioEvent::SettingsChanged
             ) {
                 screen.camera = screen.studio.update(cx, |studio, _| studio.camera());
-                screen.shown = None;
+                screen.stale = true;
                 cx.notify();
             }
         })
@@ -66,8 +67,19 @@ impl FaceScreen {
         cx.on_release(|screen, cx| screen.studio.update(cx, |studio, _| studio.watch_camera(false))).detach();
         cx.observe_window_bounds(window, |screen, window, cx| screen.moved(window, cx)).detach();
         let turn = cx.spawn(async move |screen, cx| loop {
-            cx.background_executor().timer(TURN).await;
-            if screen.update(cx, Self::look).is_err() {
+            cx.background_executor().timer(GLANCE).await;
+            let Ok(newest) = screen.update(cx, Self::newest) else { break };
+            let Some((number, picture, place, look, scale)) = newest else { continue };
+            // away from the interface: a busy window would make the face stumble
+            let job = cx
+                .background_executor()
+                .spawn(async move { face_picture(&picture, place, look, scale).map(|face| to_clear_image(&face)) });
+            let Some(face) = job.await else { continue };
+            let shown = screen.update(cx, |screen: &mut Self, cx| {
+                screen.gone.extend(screen.shown.replace((number, face)).map(|(_, old)| old));
+                cx.notify();
+            });
+            if shown.is_err() {
                 break;
             }
         });
@@ -77,6 +89,7 @@ impl FaceScreen {
             monitor,
             camera,
             shown: None,
+            stale: false,
             gone: Vec::new(),
             over: false,
             settle: Rc::default(),
@@ -84,28 +97,23 @@ impl FaceScreen {
         }
     }
 
-    /// Takes the newest picture of the camera.
-    fn look(&mut self, cx: &mut Context<'_, Self>) {
+    /// The newest picture of the camera and how the face is made of it; nothing when that is shown already.
+    fn newest(&mut self, cx: &mut Context<'_, Self>) -> Option<(u64, Arc<Bitmap>, Area, FaceLook, f64)> {
         let studio = self.studio.read(cx);
-        let Some(place) = studio.face_place() else { return };
+        let place = studio.face_place()?;
         let look = studio.settings().face.look;
         let Some((number, picture)) = self.camera.newest() else {
             if let Some((_, old)) = self.shown.take() {
                 self.gone.push(old);
                 cx.notify();
             }
-            return;
+            return None;
         };
-        if self.shown.as_ref().is_some_and(|(shown, _)| *shown == number) {
-            return;
+        let stale = std::mem::take(&mut self.stale);
+        if !stale && self.shown.as_ref().is_some_and(|(shown, _)| *shown == number) {
+            return None;
         }
-        let size = Area { left: 0, top: 0, ..place };
-        if let Some(face) = face_picture(&picture, size, look, f64::from(self.monitor.scale)) {
-            if let Some((_, old)) = self.shown.replace((number, to_clear_image(&face))) {
-                self.gone.push(old);
-            }
-            cx.notify();
-        }
+        Some((number, picture, Area { left: 0, top: 0, ..place }, look, f64::from(self.monitor.scale)))
     }
 
     /// The person dragged the window: the face in the video goes with it, and stays there when it is let go.
@@ -140,13 +148,34 @@ impl FaceScreen {
             FaceShape::Square => CameraShape::Square,
             FaceShape::Wide => CameraShape::Wide,
         };
-        let bubble = CameraBubble::new(shape, CameraSize::Default);
+        // of the three sizes the one nearest to the face in the video
+        #[allow(clippy::cast_precision_loss, reason = "the size of a face on the screen")]
+        let wanted = self.studio.read(cx).face_place().unwrap_or_default().width as f32 / self.monitor.scale;
+        let far = |size: &CameraSize| (f32::from(CameraBubble::bounds(shape, *size, cx).0) - wanted).abs();
+        let sizes = [CameraSize::Small, CameraSize::Default, CameraSize::Large];
+        let size = sizes.into_iter().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or_default();
+        let bubble = CameraBubble::new(shape, size);
+        let again = || {
+            let again = act(cx, |screen: &mut Self, _, cx| {
+                let id = screen.studio.read(cx).settings().camera.clone();
+                screen.studio.update(cx, |studio, cx| studio.choose_camera(id, cx));
+            });
+            let button = Button::new("again", words.try_again()).size(ButtonSize::Small).tone(Tone::Secondary);
+            Some(button.on_click(again).into_any_element())
+        };
         match state {
-            CameraState::Starting | CameraState::Running { .. } => bubble.state(Icon::Clock, words.starting_camera()),
-            CameraState::Missing => bubble.trouble(Icon::Webcam, words.no_camera(), None),
-            CameraState::Busy => bubble.trouble(Icon::Webcam, words.camera_is_busy(), None),
-            CameraState::Forbidden => bubble.trouble(Icon::Webcam, words.camera_is_forbidden(), None),
-            CameraState::Failed => bubble.trouble(Icon::Webcam, words.camera_failed(), None),
+            CameraState::Starting | CameraState::Running { .. } => bubble.state(Icon::Timer, words.starting_camera()),
+            CameraState::Missing => bubble.trouble(Icon::VideoCamera, words.no_camera(), None),
+            CameraState::Busy => bubble.trouble(Icon::VideoCamera, words.camera_is_busy(), again()),
+            CameraState::Forbidden => {
+                let open = act(cx, |screen: &mut Self, _, cx| {
+                    screen.studio.update(cx, |studio, cx| studio.open_camera_privacy(cx));
+                });
+                let button = Button::new("privacy", words.open_privacy()).size(ButtonSize::Small).tone(Tone::Secondary);
+                let open = button.on_click(open);
+                bubble.trouble(Icon::VideoCamera, words.camera_is_forbidden(), Some(open.into_any_element()))
+            }
+            CameraState::Failed => bubble.trouble(Icon::VideoCamera, words.camera_failed(), again()),
         }
     }
 
@@ -207,24 +236,14 @@ impl Render for FaceScreen {
                 let picture = img(picture.clone()).w(side(place.width)).h(side(place.height));
                 div().cursor_grab().child(picture).into_any_element()
             }
-            Some(_) => {
-                self.stand_in(CameraState::Starting, words, cx).state(Icon::Pause, words.paused()).into_any_element()
+            Some((_, picture)) => {
+                let picture = picture.clone();
+                self.stand_in(CameraState::Starting, words, cx)
+                    .picture(move |corner| img(picture).size_full().rounded(corner).into_any_element())
+                    .state(Icon::Pause, words.paused())
+                    .into_any_element()
             }
-            None => {
-                let state = self.camera.state();
-                let bubble = self.stand_in(state, words, cx).into_any_element();
-                let again = matches!(state, CameraState::Busy | CameraState::Failed).then(|| {
-                    let again = act(cx, |screen: &mut Self, _, cx| {
-                        let id = screen.studio.read(cx).settings().camera.clone();
-                        screen.studio.update(cx, |studio, cx| studio.choose_camera(id, cx));
-                    });
-                    Button::new("again", words.try_again())
-                        .size(ButtonSize::Small)
-                        .tone(Tone::Secondary)
-                        .on_click(again)
-                });
-                div().flex().flex_col().items_center().child(bubble).children(again).into_any_element()
-            }
+            None => self.stand_in(self.camera.state(), words, cx).into_any_element(),
         };
         let content = div()
             .id("face")

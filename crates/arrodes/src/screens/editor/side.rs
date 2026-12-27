@@ -6,8 +6,8 @@ use allied_gpui::{
     Switch, Tone, WindowPanel,
 };
 use arrodes_core::camera::FaceShape;
-use arrodes_core::project::{Edit, FacePart, Happening, Stretch, Zoom};
-use arrodes_core::settings::{KeysLook, KeysPlace};
+use arrodes_core::project::{Edit, FacePart, Happening, Stretch, VeilLook, Zoom};
+use arrodes_core::settings::{KeysLook, KeysPlace, KeysSize};
 use gpui_kit::{
     div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
 };
@@ -23,6 +23,8 @@ const ZOOMED: u64 = 3000;
 const BEFORE: u64 = 500;
 /// The nine places of the face, as parts of the video.
 const PLACES: [f64; 3] = [0.11, 0.5, 0.89];
+/// The same for the keys, in thousandths. Near an edge they are pushed back into the video.
+const KEYS_AT: [u32; 3] = [40, 500, 960];
 /// The face is between a twentieth and half of the width of the video.
 const WIDTHS: (f64, f64) = (0.05, 0.5);
 
@@ -37,6 +39,15 @@ fn at_every_click(events: impl Iterator<Item = u64>, length: u64) -> Vec<Zoom> {
         }
     }
     zooms
+}
+
+/// Which of the nine places a face with this middle is nearest to.
+pub(super) fn stands((across, down): (f64, f64)) -> usize {
+    let near = |at: f64| {
+        let far = |i: &usize| (PLACES[*i] - at).abs();
+        (0..3).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or_default()
+    };
+    near(down) * 3 + near(across)
 }
 
 impl EditorScreen {
@@ -84,7 +95,7 @@ impl EditorScreen {
         let edit = &film.project.edit;
         let tabs = Segmented::new(
             "about",
-            [words.webcam(), words.keys_short(), words.zoom(), words.sound(), words.hide()],
+            [words.camera_short(), words.keys_short(), words.zoom(), words.sound(), words.hide()],
             PAGES.iter().position(|page| *page == self.page).unwrap_or_default(),
             change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
                 (screen.page, screen.chosen) = (PAGES[*chosen], None);
@@ -92,15 +103,25 @@ impl EditorScreen {
             }),
         )
         .fill();
+        let part = matches!(self.chosen, Some(Chosen::Clip(_)));
+        let title = match self.page {
+            _ if part => words.this_part(),
+            Page::Camera => words.webcam(),
+            Page::Keys => words.keys_and_clicks_long(),
+            Page::Zoom => words.zoom(),
+            Page::Sound => words.sound(),
+            Page::Hide => words.hide_something(),
+        };
         let rows = if let Some(Chosen::Clip(i)) = self.chosen {
             self.clip_page(edit, i, words, cx)
         } else {
             match self.page {
                 Page::Camera => self.camera_page(edit, film.has_camera, words, cx),
                 Page::Keys => vec![
+                    self.flag("keys", words.pressed_keys(), edit.keys, |edit, on| edit.keys = on, cx),
+                    self.flag("clicks", words.clicks_short(), edit.clicks, |edit, on| edit.clicks = on, cx),
+                    self.flag("halo", words.halo(), edit.halo, |edit, on| edit.halo = on, cx),
                     self.keys_look(edit, words, cx),
-                    self.flag("keys", words.keys(), edit.keys, |edit, on| edit.keys = on, cx),
-                    self.flag("clicks", words.clicks(), edit.clicks, |edit, on| edit.clicks = on, cx),
                 ],
                 Page::Zoom => self.zoom_page(edit, words, cx),
                 Page::Sound => vec![
@@ -109,6 +130,7 @@ impl EditorScreen {
                 ],
                 Page::Hide => {
                     let mut rows = vec![hint(words.hide_by_dragging(), cx).into_any_element()];
+                    rows.push(self.veil_look(edit, words, cx));
                     if matches!(self.chosen, Some(Chosen::Veil(_))) {
                         rows.push(Self::press("remove", Icon::Trash, words.remove(), Self::remove_chosen, cx));
                     }
@@ -116,7 +138,7 @@ impl EditorScreen {
                 }
             }
         };
-        panel.child(tabs).child(
+        panel.child(tabs).child(div().text(&look.text.heading_16).child(title)).child(
             div()
                 .id("editor-page")
                 .flex()
@@ -129,29 +151,69 @@ impl EditorScreen {
         )
     }
 
+    /// What is seen in a hidden place: the chosen one, and the next that is made.
+    fn veil_look(&self, edit: &Edit, words: Words, cx: &Context<'_, Self>) -> AnyElement {
+        const LOOKS: [VeilLook; 3] = [VeilLook::Blur, VeilLook::Blocks, VeilLook::Black];
+        let one = match self.chosen {
+            Some(Chosen::Veil(i)) => Some(i).filter(|i| *i < edit.veils.len()),
+            _ => None,
+        };
+        let now = one.map_or(self.veil, |i| edit.veils[i].look);
+        let pick = change(cx, move |screen: &mut Self, to: &usize, _, cx| {
+            let look = LOOKS[*to];
+            screen.veil = look;
+            match one {
+                Some(i) => screen.change(|edit| edit.veils[i].look = look, cx),
+                None => cx.notify(),
+            }
+        });
+        let chosen = LOOKS.iter().position(|look| *look == now).unwrap_or(1);
+        let names = [words.blurred(), words.blocks(), words.black()];
+        Self::section(words.how_hidden(), ChipGroup::new("veil-look", names, chosen, pick), cx)
+    }
+
     /// How the keys look, and where they stand.
     fn keys_look(&self, edit: &Edit, words: Words, cx: &Context<'_, Self>) -> AnyElement {
         const LOOKS: [KeysLook; 3] = [KeysLook::Filled, KeysLook::Caps, KeysLook::Plate];
-        const PLACES: [KeysPlace; 3] = [KeysPlace::Left, KeysPlace::Center, KeysPlace::Right];
+        const SIZES: [KeysSize; 3] = [KeysSize::Small, KeysSize::Medium, KeysSize::Large];
         let look = change(cx, |screen: &mut Self, to: &usize, _, cx| {
             let look = LOOKS[*to];
             screen.change(|edit| edit.keys_look = look, cx);
         });
         let place = change(cx, |screen: &mut Self, to: &usize, _, cx| {
-            let place = PLACES[*to];
-            screen.change(|edit| edit.keys_place = place, cx);
+            let (column, row) = (*to % 3, (*to / 3).min(2));
+            screen.change(
+                |edit| {
+                    // along the lower edge they keep their distance from it, whatever their size is
+                    edit.keys_place = [KeysPlace::Left, KeysPlace::Center, KeysPlace::Right][column];
+                    edit.keys_at = (row < 2).then(|| (KEYS_AT[column], KEYS_AT[row]));
+                },
+                cx,
+            );
+        });
+        let size = change(cx, |screen: &mut Self, to: &usize, _, cx| {
+            let size = SIZES[*to];
+            screen.change(|edit| edit.keys_size = size, cx);
         });
         let chosen = LOOKS.iter().position(|look| *look == edit.keys_look).unwrap_or_default();
-        let stands = PLACES.iter().position(|place| *place == edit.keys_place).unwrap_or(1);
+        let near = |at: u32| (0..3).min_by_key(|i: &usize| KEYS_AT[*i].abs_diff(at)).unwrap_or_default();
+        let column = match edit.keys_place {
+            KeysPlace::Left => 0,
+            KeysPlace::Center => 1,
+            KeysPlace::Right => 2,
+        };
+        let stands = edit.keys_at.map_or(6 + column, |(x, y)| near(y) * 3 + near(x));
+        let sizes = SIZES.iter().position(|size| *size == edit.keys_size).unwrap_or(1);
         let looks =
             ChipGroup::new("keys-look", [words.keys_filled(), words.keys_caps(), words.keys_plate()], chosen, look);
-        let places =
-            ChipGroup::new("keys-place", [words.at_left(), words.at_middle(), words.at_right()], stands, place);
+        let places = PlacePicker::new("keys-place", stands, place);
+        let sizes = ChipGroup::new("keys-size", [words.small(), words.medium(), words.large()], sizes, size);
         div()
             .flex()
             .flex_col()
             .gap(Look::of(cx).density.region_gap)
             .child(Self::section(words.look(), looks, cx))
+            .child(Self::section(words.keys_size(), sizes, cx))
             .child(Self::section(words.place(), places, cx))
             .into_any_element()
     }
@@ -193,7 +255,17 @@ impl EditorScreen {
 
     fn change_face(&mut self, change: impl Fn(&mut FacePart), cx: &mut Context<'_, Self>) {
         let Some(here) = self.film.as_ref().and_then(|film| self.face_here(&film.project.edit)) else { return };
-        self.change(|edit| change(&mut edit.faces[here]), cx);
+        let whole = self.whole;
+        self.change(
+            |edit| {
+                if whole {
+                    edit.faces.iter_mut().for_each(change);
+                } else {
+                    change(&mut edit.faces[here]);
+                }
+            },
+            cx,
+        );
     }
 
     /// From here on the face can stand elsewhere.
@@ -226,10 +298,6 @@ impl EditorScreen {
             let on = *on;
             screen.change_face(|face| face.shown = on, cx);
         });
-        let near = |at: f64| {
-            let far = |i: &usize| (PLACES[*i] - at).abs();
-            (0..3usize).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or_default()
-        };
         let place = change(cx, |screen: &mut Self, to: &usize, _, cx| {
             let middle = (PLACES[*to % 3], PLACES[(*to / 3).min(2)]);
             screen.change_face(|face| face.middle = middle, cx);
@@ -248,18 +316,24 @@ impl EditorScreen {
         let shown = OptionRow::new(words.show_in_this_part(), Switch::new("shown", face.shown, show));
         vec![
             OptionList::new([shown]).into_any_element(),
-            Self::section(
-                words.place(),
-                PlacePicker::new("face-place", near(face.middle.1) * 3 + near(face.middle.0), place),
-                cx,
-            ),
-            SliderRow::new("face-size", words.size_of_it(), format!("{:.0} %", face.width * 100.0), width, size)
-                .into_any_element(),
+            Self::section(words.place(), PlacePicker::new("face-place", stands(face.middle), place), cx),
             Self::section(
                 words.shape(),
                 ChipGroup::new("face-shape", [words.round(), words.square(), words.wide()], shapes, shape),
                 cx,
             ),
+            SliderRow::new("face-size", words.size_of_it(), format!("{:.0} %", face.width * 100.0), width, size)
+                .into_any_element(),
+            ChipGroup::new(
+                "applies",
+                [words.this_part(), words.whole_video()],
+                usize::from(self.whole),
+                change(cx, |screen: &mut Self, to: &usize, _, cx| {
+                    screen.whole = *to == 1;
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
             self.flag(
                 "mirrored",
                 words.mirrored(),
