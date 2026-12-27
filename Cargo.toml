@@ -14,6 +14,7 @@ allied-gpui = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = 
 am-tokens = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.22.0" }
 arrodes-common = { path = "crates/arrodes-common" }
 arrodes-core = { path = "crates/arrodes-core" }
+arrodes-linux = { path = "crates/arrodes-linux" }
 arrodes-windows = { path = "crates/arrodes-windows" }
 # exact: the kit pins the matching GPUI release, and both still change their API between releases
 gpui-kit = "=1.1.0"

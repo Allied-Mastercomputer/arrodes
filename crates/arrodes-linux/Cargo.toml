@@ -1,0 +1,40 @@
+[package]
+name = "arrodes-linux"
+description = "The Linux (Wayland) backend of Arrodes: screen, recording, sound, keys and clicks, videos, files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", features = ["image-data", "wayland-data-control"] }
+arrodes-common.workspace = true
+arrodes-core.workspace = true
+ashpd = { version = "0.14", default-features = false, features = [
+    "async-io",
+    "global_shortcuts",
+    "open_uri",
+    "screencast",
+    "screenshot",
+] }
+evdev = "0.13"
+gif = "0.14"
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false }
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+gstreamer-pbutils = "0.25"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+pollster = "0.4"
+serde_json = "1"
+thiserror.workspace = true
+trash = "5"
+v4l = "0.14"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+zbus = "5"
+
+[lints]
+workspace = true

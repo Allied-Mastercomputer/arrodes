@@ -33,6 +33,14 @@
         libxcb
         openssl
         zstd
+        # recording, sound and finished videos; pipewire brings the source of the screen cast
+        gst_all_1.gstreamer
+        gst_all_1.gst-plugins-base
+        gst_all_1.gst-plugins-good
+        gst_all_1.gst-plugins-bad
+        gst_all_1.gst-plugins-ugly
+        gst_all_1.gst-libav
+        pipewire
       ];
     in
     {
@@ -42,7 +50,11 @@
         # llvm-rc and clang compile the resource file of the Windows type check
         packages = [ toolchain pkgs.pkg-config pkgs.cmake pkgs.cargo-deny pkgs.taplo pkgs.ast-grep pkgs.llvmPackages.llvm pkgs.llvmPackages.clang-unwrapped ];
         buildInputs = libs;
+        # the headers of Video4Linux are read by libclang when the camera library is built
+        nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath libs;
+        GST_PLUGIN_SYSTEM_PATH_1_0 = pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0"
+          (with pkgs.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav ] ++ [ pkgs.pipewire ]);
       };
     };
 }

@@ -24,7 +24,7 @@ let
   check = what: extra: script: pkgs.stdenv.mkDerivation {
     name = "${name}-check-${what}";
     inherit src cargoDeps;
-    nativeBuildInputs = [ toolchain rustPlatform.cargoSetupHook pkgs.pkg-config pkgs.cmake ] ++ (extra.inputs or [ ]);
+    nativeBuildInputs = [ toolchain rustPlatform.cargoSetupHook rustPlatform.bindgenHook pkgs.pkg-config pkgs.cmake ] ++ (extra.inputs or [ ]);
     buildInputs = libs;
     dontUseCmakeConfigure = true;
     dontConfigure = true;

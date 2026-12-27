@@ -28,3 +28,18 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## OpenScreen
+
+`crates/arrodes-linux` follows its Linux capture helper for the calls of the screen cast portal and for reading the
+input devices. https://github.com/getopenscreen/openscreen
+
+MIT License. Copyright (c) 2025 Siddharth Vaddem. Copyright (c) 2025-2026 OpenScreen contributors.
+
+## cap-camera (Cap)
+
+`crates/arrodes-linux/src/camera.rs` is ported from the crate `cap-camera`. https://github.com/CapSoftware/Cap
+
+MIT License. Copyright (c) 2023 Cap Software, Inc.
+
+The permission notice of the MIT License above applies to the two projects above as well.
