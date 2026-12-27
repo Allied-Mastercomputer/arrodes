@@ -363,7 +363,7 @@ impl EditorScreen {
     }
 
     fn zoom_page(&self, edit: &Edit, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
+        let (mut rows, mut remove) = (Vec::new(), None);
         if let Some((i, zoom)) = match self.chosen {
             Some(Chosen::Zoom(i)) => edit.zooms.get(i).map(|zoom| (i, *zoom)),
             _ => None,
@@ -378,7 +378,7 @@ impl EditorScreen {
             let follow = move |edit: &mut Edit, on: bool| edit.zooms[i].middle = (!on).then_some((0.5, 0.5));
             rows.push(self.flag("follow", words.follow_the_mouse(), zoom.middle.is_none(), follow, cx));
             rows.push(hint(words.press_to_look_there(), cx).into_any_element());
-            rows.push(Self::press("remove", Icon::Trash, words.remove_this_zoom(), Self::remove_chosen, cx));
+            remove = Some(Self::press("remove", Icon::Trash, words.remove_this_zoom(), Self::remove_chosen, cx));
         } else {
             rows.push(hint(words.zoom_hint(), cx).into_any_element());
         }
@@ -391,6 +391,7 @@ impl EditorScreen {
         if clicked {
             rows.push(Self::press("zoom-clicks", Icon::Click, words.zoom_at_clicks(), Self::zoom_at_clicks, cx));
         }
+        rows.extend(remove);
         rows
     }
 

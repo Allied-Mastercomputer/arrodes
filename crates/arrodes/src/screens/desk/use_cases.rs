@@ -2317,7 +2317,7 @@ fn cut_zoom_and_export_a_recording(cx: &mut TestAppContext) {
     user.machine.did();
     user.presses(Slot::Editor, "Export");
     user.presses(Slot::Editor, "720p");
-    user.presses(Slot::Editor, "Make the video");
+    user.presses(Slot::Editor, "Export");
     user.waits(2);
     user.got(&["export 2 clips at 400p"]);
     user.presses(Slot::Editor, "Watch");

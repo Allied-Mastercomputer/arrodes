@@ -106,6 +106,13 @@ impl CameraScreen {
         screen
     }
 
+    /// Turns to a page, for its picture.
+    #[cfg(test)]
+    pub(super) fn turn_to(&mut self, page: usize, cx: &mut Context<'_, Self>) {
+        self.page = PAGES[page];
+        cx.notify();
+    }
+
     /// Asks the system for the cameras and what the chosen one can do. It may take a moment.
     fn ask(&self, cx: &mut Context<'_, Self>) {
         let studio = self.studio.read(cx);

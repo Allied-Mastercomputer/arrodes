@@ -35,7 +35,6 @@ words! {
     keys_filled: "Tô phím cuối", "Filled";
     keys_caps: "Từng phím", "Keycaps";
     keys_plate: "Chỉ chữ", "Plate";
-    make_the_video: "Tạo video", "Make the video";
     try_another_folder: "Chọn thư mục khác rồi lưu lại", "Choose another folder and save it again";
     picture_quality: "Chất lượng", "Quality";
     redo: "Làm lại", "Redo";

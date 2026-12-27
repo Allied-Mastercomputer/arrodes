@@ -493,6 +493,19 @@ impl EditorScreen {
         cx.notify();
     }
 
+    /// Turns to a page, for its picture; after the pages come one zoom, one part, the export and the crop.
+    #[cfg(test)]
+    pub(super) fn turn_to(&mut self, page: usize, cx: &mut Context<'_, Self>) {
+        match page {
+            5 => self.choose(Chosen::Zoom(0), cx),
+            6 => self.choose(Chosen::Clip(0), cx),
+            7 => self.exporting = Some(export::Wanted::default()),
+            8 => self.begin_crop(cx),
+            _ => self.page = PAGES[page],
+        }
+        cx.notify();
+    }
+
     // ---- the picture ----
 
     /// The recording in its own pixels, and how it lies in the window.
@@ -652,8 +665,9 @@ impl EditorScreen {
                     screen.hold = Some(Hold::Frame { side: Some(side), from, before: frame });
                 });
             });
-            over.push(SelectionFrame::new(ink::bounds(view, frame)).shade().into_any_element());
+            // the dots of the frame lie over the handles that are taken hold of
             over.push(handles.into_any_element());
+            over.push(SelectionFrame::new(ink::bounds(view, frame)).handles(true).shade().into_any_element());
         } else if let (Some(Chosen::Veil(i)), Some(film)) = (self.chosen, &self.film) {
             if let Some(veil) = film.project.edit.veils.get(i) {
                 let (width, height) = (f64::from(film.project.width), f64::from(film.project.height));

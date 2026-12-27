@@ -187,7 +187,7 @@ impl EditorScreen {
                     .on_click(cancel),
             )
             .child(
-                Button::new("export-begin", words.make_the_video())
+                Button::new("export-begin", words.export())
                     .icon(Icon::Download)
                     .tone(Tone::Accent)
                     .size(ButtonSize::Large)

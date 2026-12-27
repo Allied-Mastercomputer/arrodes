@@ -403,8 +403,9 @@ impl ChooseScreen {
             let (width, height) = (part.width().round() as u32, part.height().round() as u32);
             let note = div().absolute().left(bounds.origin.x).top(bounds.bottom() + look.density.row_gap);
             [
-                SelectionFrame::new(bounds).shade().into_any_element(),
+                // the dots of the frame lie over the handles that are taken hold of
                 handles.into_any_element(),
+                SelectionFrame::new(bounds).handles(true).shade().into_any_element(),
                 note.child(ScreenNote::new(words.only_this_part(width, height))).into_any_element(),
             ]
         });

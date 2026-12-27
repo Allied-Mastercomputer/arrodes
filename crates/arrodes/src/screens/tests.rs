@@ -22,15 +22,15 @@ use arrodes_core::reshape::Block;
 use arrodes_core::settings::{Language, Source};
 use arrodes_core::steps::Action;
 use gpui_kit::{
-    size, App, AppContext, Entity, HeadlessAppContext, Modifiers, MouseButton, Pixels, Render, Size, TestAppContext,
-    VisualTestContext, Window,
+    size, App, AppContext, Context, Entity, HeadlessAppContext, Modifiers, MouseButton, Pixels, Render, Size,
+    TestAppContext, VisualTestContext, Window,
 };
 
 use super::draw::DrawEvent;
 use super::place::View;
 use super::{
-    bar, camera, card, choose, done, draw, editor, face, home, library, live, moments, pick, preferences, shortcuts,
-    steps, thumbs, welcome,
+    bar, camera, card, choose, done, draw, editor, face, home, library, live, moments, pick, pin, preferences,
+    shortcuts, steps, thumbs, welcome,
 };
 use crate::studio::tests::{places, system, Asked, PretendShell};
 use crate::studio::{Picking, Purpose, Studio};
@@ -121,7 +121,20 @@ impl Album {
         size: Size<Pixels>,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
     ) {
+        self.take_then(screen, size, build, |_, _| {});
+    }
+
+    /// The same, after something was done on the screen once it had all it reads.
+    fn take_then<V: Render + 'static>(
+        &mut self,
+        screen: &str,
+        size: Size<Pixels>,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+        then: impl FnOnce(&mut V, &mut Context<'_, V>),
+    ) {
         let window = self.cx.open_window(size, build).unwrap();
+        self.cx.run_until_parked();
+        window.update(&mut self.cx, |screen, _, cx| then(screen, cx)).unwrap();
         self.cx.run_until_parked();
         let picture = self.cx.capture_screenshot(window.into()).unwrap();
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pictures").join(self.name);
@@ -246,6 +259,23 @@ fn draw_all(album: &mut Album) {
     });
     let s = studio.clone();
     album.take("14-camera", page_size, |_, cx| cx.new(|cx| camera::CameraScreen::new(s, cx)));
+    for (page, name) in [(1, "14-camera-picture"), (2, "14-camera-look"), (3, "14-camera-place")] {
+        let s = studio.clone();
+        let build = |_: &mut Window, cx: &mut App| cx.new(|cx| camera::CameraScreen::new(s, cx));
+        album.take_then(name, page_size, build, |screen, cx| screen.turn_to(page, cx));
+    }
+    for (source, name) in [(Source::Tab, "13-choose-tab"), (Source::Region, "13-choose-region")] {
+        let s = studio.clone();
+        album.take(name, page_size, |window, cx| cx.new(|cx| choose::ChooseScreen::new(s, source, None, window, cx)));
+    }
+    let (s, app) = (studio.clone(), Desktop.programs().pop());
+    album.take("13-choose-part", page_size, |window, cx| {
+        cx.new(|cx| choose::ChooseScreen::new(s, Source::Window, app, window, cx))
+    });
+    let s = studio.clone();
+    album.take("20-pinned", page_size, |_, cx| {
+        cx.new(|cx| pin::PinScreen::new(s, work(), &page().fitted(480, 300), Some(REGION), MONITOR, cx))
+    });
     let folder = album.studio.read_with(&album.cx, |studio, _| studio.video_folder().join("Error on ordering"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(Project::file(&folder), recording().to_text()).unwrap();
@@ -256,8 +286,12 @@ fn draw_all(album: &mut Album) {
         Event { at: 58_000, what: Happening::Mark },
     ];
     std::fs::write(folder.join(EVENTS), Event::write_all(&events)).unwrap();
-    let s = studio.clone();
-    album.take("15-editor", workshop, |window, cx| cx.new(|cx| editor::EditorScreen::new(s, folder, window, cx)));
+    let names = ["camera", "keys", "none", "sound", "hide", "zoom", "part", "export", "crop"];
+    for (page, name) in names.into_iter().enumerate() {
+        let (s, folder) = (studio.clone(), folder.clone());
+        let build = |window: &mut Window, cx: &mut App| cx.new(|cx| editor::EditorScreen::new(s, folder, window, cx));
+        album.take_then(&format!("15-editor-{name}"), workshop, build, |screen, cx| screen.turn_to(page, cx));
+    }
     let s = studio.clone();
     album.take("16-shortcuts", page_size, |window, cx| cx.new(|cx| shortcuts::ShortcutsScreen::new(s, window, cx)));
     let s = studio.clone();
@@ -287,10 +321,18 @@ fn draw_all(album: &mut Album) {
     album.take("09-moments", dialog, |_, cx| cx.new(|cx| moments::MomentsScreen::new(s, cx)));
     let (s, t) = (studio.clone(), small);
     album.take("10-library", page_size, |window, cx| cx.new(|cx| library::LibraryScreen::new(s, t, window, cx)));
-    let s = studio.clone();
-    album.take("11-settings", page_size, |window, cx| {
-        cx.new(|cx| preferences::PreferencesScreen::new(s, preferences::Page::Recording, window, cx))
-    });
+    let pages = [
+        (preferences::Page::Recording, "11-settings"),
+        (preferences::Page::General, "11-settings-general"),
+        (preferences::Page::Look, "11-settings-look"),
+        (preferences::Page::Camera, "11-settings-camera"),
+        (preferences::Page::Hotkeys, "11-settings-keys"),
+        (preferences::Page::Files, "11-settings-files"),
+    ];
+    for (page, name) in pages {
+        let s = studio.clone();
+        album.take(name, page_size, |window, cx| cx.new(|cx| preferences::PreferencesScreen::new(s, page, window, cx)));
+    }
     let s = studio.clone();
     album.take("04-video-card", page_size, |window, cx| {
         cx.new(|cx| {
