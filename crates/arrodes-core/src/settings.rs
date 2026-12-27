@@ -39,6 +39,19 @@ pub enum KeysPlace {
     Right,
 }
 
+/// How pressed keys look in a video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeysLook {
+    /// On a dark plate, the last key filled.
+    #[default]
+    Filled,
+    /// Each key as a cap of its own, without a plate.
+    Caps,
+    /// Words on a dark plate, and nothing around the keys.
+    Plate,
+}
+
 /// What a new file is called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -332,6 +345,7 @@ pub struct Settings {
     /// Seconds the card after a picture stays; zero for until it is closed.
     pub card_seconds: u64,
     pub keys_place: KeysPlace,
+    pub keys_look: KeysLook,
     /// Where pictures and steps go; empty for the folder the system proposes.
     pub picture_folder: PathBuf,
     /// Where videos go; empty for the folder the system proposes.
@@ -381,6 +395,7 @@ impl Default for Settings {
             replay_seconds: 30,
             card_seconds: 8,
             keys_place: KeysPlace::default(),
+            keys_look: KeysLook::default(),
             picture_folder: PathBuf::new(),
             video_folder: PathBuf::new(),
             naming: Naming::default(),

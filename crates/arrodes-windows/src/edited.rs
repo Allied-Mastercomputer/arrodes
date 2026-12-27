@@ -296,8 +296,19 @@ pub fn close(folder: &Path) {
     open.take_if(|parts| parts.folder == folder);
 }
 
+/// How long a clip is heard, in moments.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "moments of a video"
+)]
+fn length_of(clip: &arrodes_core::project::Clip) -> usize {
+    (clip.source.length() as f64 / clip.speed.max(0.01) * f64::from(RATE) / 1000.0) as usize
+}
+
 /// The sound of the finished video, second by second.
-struct Mix<'a> {
+pub struct Mix<'a> {
     project: &'a Project,
     /// Each with how loud it is, in hundredths.
     parts: Vec<(Sounds, i32)>,
@@ -307,7 +318,7 @@ struct Mix<'a> {
 }
 
 impl<'a> Mix<'a> {
-    fn open(folder: &Path, project: &'a Project) -> Self {
+    pub fn open(folder: &Path, project: &'a Project) -> Self {
         let edit = &project.edit;
         let part = |name: &str, loud: u32| {
             let sounds = Some(folder.join(name)).filter(|path| loud > 0 && path.is_file())?;
@@ -317,8 +328,31 @@ impl<'a> Mix<'a> {
         Self { project, parts, clip: 0, left: None }
     }
 
+    /// Begins at a time of the video, in milliseconds.
+    pub fn begin_at(&mut self, at: u64) -> Result<()> {
+        let edit = &self.project.edit;
+        let Some((clip, source)) = edit.source_at(at) else {
+            self.clip = edit.clips.len();
+            return Ok(());
+        };
+        for (sounds, _) in &mut self.parts {
+            sounds.go_to(source)?;
+        }
+        let rest = arrodes_core::project::Clip {
+            source: arrodes_core::project::Stretch { from: source, ..edit.clips[clip].source },
+            ..edit.clips[clip]
+        };
+        (self.clip, self.left) = (clip, Some(length_of(&rest)));
+        Ok(())
+    }
+
+    /// Whether the video has ended.
+    pub fn is_over(&self) -> bool {
+        self.clip >= self.project.edit.clips.len()
+    }
+
     /// The next `count` moments.
-    fn take(&mut self, count: usize) -> Result<Vec<u8>> {
+    pub fn take(&mut self, count: usize) -> Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(count * MOMENT);
         while bytes.len() < count * MOMENT {
             let wanted = count - bytes.len() / MOMENT;
@@ -336,14 +370,7 @@ impl<'a> Mix<'a> {
                         sounds.go_to(clip.source.from)?;
                     }
                 }
-                #[allow(
-                    clippy::cast_precision_loss,
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "moments"
-                )]
-                let length = (clip.source.length() as f64 / clip.speed.max(0.01) * f64::from(RATE) / 1000.0) as usize;
-                length
+                length_of(clip)
             };
             let now = wanted.min(left);
             if heard && !self.parts.is_empty() {

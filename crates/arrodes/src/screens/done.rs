@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, ButtonSize, Icon, Look, Note, NoteTone, OptionList, OptionRow, Segmented, Styling, Switch, Toast, Tone,
-    TrimStrip, WindowBar, WindowFrame,
+    Button, Chip, ChipGroup, Icon, Look, Note, NoteTone, OptionList, OptionRow, PanelSide, Segmented, Styling, Switch,
+    Toast, Tone, ToolButton, Toolbar, TrimStrip, WindowBar, WindowFrame, WindowPanel, WindowStage,
 };
 use arrodes_core::export::{Choice, Format};
 use gpui_kit::{
@@ -58,6 +58,8 @@ pub struct DoneScreen {
     touched: bool,
     writing: bool,
     unreadable: bool,
+    /// How large and how fine it is, is shown.
+    sizes: bool,
 }
 
 impl EventEmitter<DoneEvent> for DoneScreen {}
@@ -93,6 +95,7 @@ impl DoneScreen {
             touched: false,
             writing: false,
             unreadable: false,
+            sizes: false,
         }
     }
 
@@ -134,26 +137,20 @@ impl DoneScreen {
         cx.notify();
     }
 
+    /// The first picture, with the button that plays the video right on it.
     fn picture(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let look = Look::of(cx);
         let words = self.studio.read(cx).words();
         let play = act(cx, |screen: &mut Self, _, cx| {
             let path = screen.path.clone();
             screen.studio.update(cx, |studio, cx| studio.show(&path, cx));
         });
-        let button = Button::new("play", words.play())
-            .icon(Icon::Play)
-            .tone(Tone::Secondary)
-            .size(ButtonSize::Large)
-            .on_click(play);
+        let play = Toolbar::new().child(ToolButton::new("play", Icon::Play, words.play(), play));
         div()
             .relative()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_hidden()
-            .rounded(look.radius.control_lg)
             .children(self.strip.first().map(|picture| img(picture.clone()).size_full().object_fit(ObjectFit::Contain)))
-            .child(div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(button))
+            .child(div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(play))
     }
 
     fn trim(&self, choice: &Choice, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -161,7 +158,7 @@ impl DoneScreen {
         let d = &look.density;
         let words = self.studio.read(cx).words();
         let (cut, length) = (choice.cut(), choice.length);
-        let (pictures, height) = (self.strip.clone(), look.part.shell_header);
+        let (pictures, height) = (self.strip.clone(), look.part.timeline_clip);
         let media = move |corner| {
             let last = pictures.len().saturating_sub(1);
             let pictures = pictures.into_iter().enumerate().map(|(i, picture)| {
@@ -169,7 +166,7 @@ impl DoneScreen {
                 let picture = picture.when(i == 0, |p| p.rounded_l(corner)).when(i == last, |p| p.rounded_r(corner));
                 div().flex_1().min_w_0().h_full().child(picture)
             });
-            div().flex().w_full().h(height).children(pictures).into_any_element()
+            div().flex().flex_none().w_full().h(height).overflow_hidden().children(pictures).into_any_element()
         };
         let strip = TrimStrip::new(
             "trim",
@@ -187,13 +184,17 @@ impl DoneScreen {
                     cx,
                 );
             }),
-        );
+        )
+        .marks(self.studio.read(cx).marked_in(&self.path).iter().map(|at| to_step(*at)));
+        let marked: Vec<String> = self.studio.read(cx).marked_in(&self.path).iter().map(|at| clock(*at)).collect();
+        let marked = (!marked.is_empty()).then(|| hint(words.marked_moments(&marked.join(", ")), cx));
         let marks = (0..=4_u32).map(|i| hint(clock(length * i / 4), cx)).collect::<Vec<_>>();
         div()
             .flex()
             .flex_col()
             .flex_none()
             .gap(d.stack_gap)
+            .p(d.panel_padding)
             .child(
                 div()
                     .flex()
@@ -201,9 +202,11 @@ impl DoneScreen {
                     .justify_between()
                     .gap(d.row_gap)
                     .child(div().text(&look.text.label_13_strong).child(words.trim_hint()))
+                    .children(marked)
                     .child(hint(words.kept_part(&clock(cut.from), &clock(cut.to), &clock(cut.length())), cx)),
             )
-            .child(strip)
+            // as high as its pictures: a column would press it together
+            .child(div().flex_none().w_full().child(strip))
             .child(div().flex().items_center().justify_between().children(marks))
     }
 
@@ -224,14 +227,6 @@ impl DoneScreen {
             _ => words.gif_detail().to_owned(),
         };
         let position = |all: &[u32], one: Option<u32>| all.iter().position(|v| Some(*v) == one).unwrap_or(0);
-        let kind = Segmented::new(
-            "format",
-            [words.video_mp4(), words.picture_gif()],
-            usize::from(!video),
-            change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
-                screen.choose(|choice| choice.format = [Format::Mp4, Format::Gif][*chosen], cx);
-            }),
-        );
         let fit = Switch::new(
             "fit",
             choice.fit,
@@ -259,14 +254,7 @@ impl DoneScreen {
         let named = |name: &'static str, control: Segmented| {
             div().flex().flex_col().gap(d.row_gap).child(hint(name, cx)).child(control.fill().disabled(choice.fit))
         };
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(look.part.toast_width)
-            .gap(d.section_gap)
-            .p(d.panel_padding)
-            .child(kind.fill())
+        WindowPanel::new(PanelSide::End)
             .child(
                 div()
                     .flex()
@@ -292,7 +280,7 @@ impl DoneScreen {
 impl Render for DoneScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let (c, d) = (&look.color, &look.density);
+        let d = &look.density;
         let words = self.studio.read(cx).words();
         let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let changed = self.touched;
@@ -316,6 +304,9 @@ impl Render for DoneScreen {
             words.copy_and_save()
         };
         let body = self.choice.map(|choice| {
+            let long = choice.format == Format::Gif && choice.cut().length() > LONG_GIF;
+            let large = choice.format == Format::Mp4 && choice.is_over_limit();
+            let open = self.sizes || long || large || choice.plan().is_none();
             div()
                 .flex()
                 .flex_1()
@@ -326,23 +317,42 @@ impl Render for DoneScreen {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .gap(d.stack_gap)
-                        .p(d.panel_padding)
-                        .bg(c.surface_sunken)
-                        .border_r(look.border.default)
-                        .border_color(c.line_subtle)
-                        .child(self.picture(cx))
+                        .child(WindowStage::new(self.picture(cx)))
                         .child(self.trim(&choice, cx)),
                 )
-                .child(self.quality(&choice, cx))
+                // what does not fit is told with the way to make it fit
+                .children(open.then(|| self.quality(&choice, cx)))
+        });
+        let formats = self.choice.map(|choice| {
+            let kind = ChipGroup::new(
+                "format",
+                [words.video_mp4(), words.picture_gif()],
+                usize::from(choice.format == Format::Gif),
+                change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
+                    screen.choose(|choice| choice.format = [Format::Mp4, Format::Gif][*chosen], cx);
+                }),
+            );
+            let sizes = change(cx, |screen: &mut Self, on: &bool, _, cx| {
+                screen.sizes = *on;
+                cx.notify();
+            });
+            let sizes = Chip::new("sizes", words.video_size(), self.sizes, sizes).icon(Icon::Gear);
+            let note = match (choice.format, choice.size()) {
+                (Format::Mp4, Some(bytes)) => words.about_size(bytes),
+                (Format::Mp4, None) => words.does_not_fit().to_owned(),
+                _ => String::new(),
+            };
+            div().flex().items_center().gap(d.row_gap).child(kind).child(sizes).child(hint(note, cx))
         });
         let bar = WindowBar::bottom()
-            .child(
+            .children(formats)
+            .end(
                 Button::new("another", words.record_another())
+                    .icon_only(Icon::Record)
                     .tone(Tone::Ghost)
                     .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(DoneEvent::RecordAnother))),
             )
-            .end(Button::new("folder", words.show_folder()).icon(Icon::Folder).tone(Tone::Secondary).on_click(act(
+            .end(Button::new("folder", words.folder()).icon(Icon::Folder).tone(Tone::Secondary).on_click(act(
                 cx,
                 |screen: &mut Self, _, cx| {
                     screen.studio.update(cx, |studio, cx| {
@@ -353,6 +363,7 @@ impl Render for DoneScreen {
             )))
             .end(
                 Button::new("copy", copy)
+                    .tone(Tone::Accent)
                     .icon(Icon::Copy)
                     .disabled(!ready)
                     .on_click(act(cx, |screen: &mut Self, _, cx| screen.write(cx))),

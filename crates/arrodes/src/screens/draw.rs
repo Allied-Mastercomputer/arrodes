@@ -95,6 +95,8 @@ pub struct DrawScreen {
     /// Where the drawing is seen in the window, as it was drawn last.
     room: Bounds<Pixels>,
     view: View,
+    /// How many pixels of the screen one of the interface is: 1.5 at 150%.
+    scale: f32,
     drag: Option<Drag>,
     words: Option<Words>,
     open: Option<Open>,
@@ -188,6 +190,7 @@ impl DrawScreen {
             moved: None,
             room: Bounds::default(),
             view: View { origin: (0.0, 0.0), zoom: 1.0 },
+            scale: 1.0,
             drag: None,
             words: None,
             open: None,
@@ -266,7 +269,7 @@ impl DrawScreen {
 
     /// Finds the view for the room there is. Over the desktop a picture lies exactly where it was taken.
     fn look_from(&mut self, room: Bounds<Pixels>, scale: f32) {
-        self.room = room;
+        (self.room, self.scale) = (room, scale);
         if let (Place::There(monitor), Some(shot)) = (self.place, self.work.shot()) {
             self.view = View::of_monitor(&monitor, (shot.area.left, shot.area.top));
             return;
@@ -293,7 +296,7 @@ impl DrawScreen {
 
     /// Makes it larger or smaller; what lies at `around` stays where it is.
     fn zoom_to(&mut self, zoom: f32, around: Point<Pixels>, cx: &mut Context<'_, Self>) {
-        let zoom = zoom.clamp(ZOOMS.0, ZOOMS.1);
+        let zoom = zoom.clamp(ZOOMS.0 / self.scale, ZOOMS.1 / self.scale);
         let inside = around - self.room.origin;
         let (x, y) = self.view.to_picture(inside);
         self.moved = Some((x - f32::from(inside.x) / zoom, y - f32::from(inside.y) / zoom));
@@ -301,10 +304,19 @@ impl DrawScreen {
         cx.notify();
     }
 
+    /// How large it is shown, 1 for a pixel of the picture on a pixel of the screen.
+    fn share(&self) -> f32 {
+        self.view.zoom * self.scale
+    }
+
+    fn show_at(&mut self, share: f32, cx: &mut Context<'_, Self>) {
+        self.zoom_to(share.clamp(ZOOMS.0, ZOOMS.1) / self.scale, self.room.center(), cx);
+    }
+
     fn zoom_by(&mut self, step: f32, cx: &mut Context<'_, Self>) {
         // the steps are quarters, so the real size is always one of them
-        let zoom = ((self.view.zoom + step) * 4.0).round() / 4.0;
-        self.zoom_to(zoom, self.room.center(), cx);
+        let share = ((self.share() + step) * 4.0).round() / 4.0;
+        self.show_at(share, cx);
     }
 
     fn fit(&mut self, cx: &mut Context<'_, Self>) {
@@ -601,7 +613,7 @@ impl DrawScreen {
                 self.work.hand.sheet.choose(all);
             }
             (true, "0") => self.fit(cx),
-            (true, "1") => self.zoom_to(1.0, self.room.center(), cx),
+            (true, "1") => self.show_at(1.0, cx),
             (true, "=" | "+") => self.zoom_by(0.25, cx),
             (true, "-") => self.zoom_by(-0.25, cx),
             (false, "f11") if self.place == Place::Window => window.toggle_fullscreen(),

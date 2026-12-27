@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use allied_gpui::{Button, Checkbox, EmptyState, Icon, Look, StepRow, Styling, Tone, WindowBar, WindowFrame};
+use allied_gpui::{
+    Button, Chip, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar, WindowFrame,
+    WindowPanel, WindowStage,
+};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     div, img, prelude::FluentBuilder, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
@@ -110,11 +113,9 @@ impl Render for StepsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.show_chosen(window, cx);
         let look = Look::of(cx);
-        let (c, d) = (&look.color, &look.density);
+        let d = &look.density;
         let studio = self.studio.read(cx);
         let (words, recording) = (studio.words(), studio.records_steps());
-        let text = studio.steps_text(self.machine);
-        let caption = studio.steps().all().get(self.chosen).map_or_else(String::new, |step| step.sentence.clone());
         let rows: Vec<_> = self
             .rows
             .iter()
@@ -130,56 +131,26 @@ impl Render for StepsScreen {
             })
             .collect();
         let empty = rows.is_empty();
-        let list = div()
-            .id("steps")
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(look.part.centre_min)
-            .gap(d.inline_gap)
-            .p(d.inset_wide)
-            .overflow_y_scroll()
-            .border_r(look.border.default)
-            .border_color(c.line_subtle)
-            .children(rows)
-            .when(empty, |list| {
-                list.child(EmptyState { title: words.no_steps().into(), hint: words.no_steps_hint().into() })
-            })
-            .child(div().p(d.inset).child(hint(words.steps_hint(), cx)));
-        let shown = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .gap(d.stack_gap)
-            .p(d.panel_padding)
-            .bg(c.surface_sunken)
-            .children(self.shown.clone().map(|(_, image)| {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .rounded(look.radius.control_lg)
-                    .bg(c.surface_active)
-                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
-            }))
-            .child(div().flex_none().text(&look.text.heading_14).child(caption))
-            .child(
-                div()
-                    .id("markdown")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(d.inset_wide)
-                    .rounded(look.radius.control_lg)
-                    .border(look.border.default)
-                    .border_color(c.line_subtle)
-                    .bg(c.surface_ground)
-                    .text(&look.text.label_12_mono)
-                    .text_color(c.text_secondary)
-                    .child(text),
-            );
+        let list = WindowPanel::new(PanelSide::Start).child(
+            div()
+                .id("steps")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(d.inline_gap)
+                .children(rows)
+                .when(empty, |list| {
+                    list.child(EmptyState { title: words.no_steps().into(), hint: words.no_steps_hint().into() })
+                })
+                .child(div().p(d.inset).child(hint(words.steps_hint(), cx))),
+        );
+        let picture = match self.shown.clone() {
+            Some((_, image)) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+            None => MediaPlaceholder(Icon::Steps).into_any_element(),
+        };
+        let shown = WindowStage::new(picture);
         let record = if recording {
             Button::new("record", words.stop()).icon(Icon::Stop)
         } else {
@@ -195,15 +166,18 @@ impl Render for StepsScreen {
                     }
                 });
             })))
-            .child(Checkbox::new(
-                "machine",
-                words.with_machine(),
-                self.machine,
-                change(cx, |screen: &mut Self, on: &bool, _, cx| {
-                    (screen.machine, screen.copied) = (*on, false);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                Chip::new(
+                    "machine",
+                    words.with_machine(),
+                    self.machine,
+                    change(cx, |screen: &mut Self, on: &bool, _, cx| {
+                        (screen.machine, screen.copied) = (*on, false);
+                        cx.notify();
+                    }),
+                )
+                .icon(Icon::Info),
+            )
             .end(Button::new("clear", words.clear_steps()).tone(Tone::Ghost).disabled(empty || recording).on_click(
                 act(cx, |screen: &mut Self, _, cx| {
                     screen.rows.clear();
@@ -223,6 +197,7 @@ impl Render for StepsScreen {
             .end(
                 Button::new("copy", if self.copied { words.copied() } else { words.copy_markdown() })
                     .icon(Icon::Copy)
+                    .tone(Tone::Accent)
                     .disabled(empty)
                     .on_click(act(cx, |screen: &mut Self, _, cx| {
                         let machine = screen.machine;

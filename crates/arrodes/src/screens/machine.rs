@@ -303,8 +303,12 @@ impl Recorder for Parts {
             ));
         }
         self.0.note(format!(
-            "record {}x{} microphone {} {} fps",
-            plan.area.width, plan.area.height, plan.extras.microphone, plan.fps
+            "record {}x{} microphone {} {} fps with {}",
+            plan.area.width,
+            plan.area.height,
+            plan.extras.microphone,
+            plan.fps,
+            plan.microphone.as_deref().unwrap_or("the usual one")
         ));
         Ok(Box::new(Recording(self.0.clone(), plan.path)))
     }
@@ -371,7 +375,11 @@ impl Cameras for Parts {
 }
 
 impl Microphone for Parts {
-    fn problem(&self) -> Option<String> {
+    fn all(&self) -> Vec<(String, String)> {
+        vec![("one".into(), "Built in".into()), ("two".into(), "USB headset".into())]
+    }
+
+    fn problem(&self, _: Option<&str>) -> Option<String> {
         is(&self.0.faults.no_microphone).then(|| "none".to_owned())
     }
 }
@@ -469,6 +477,11 @@ impl Films for Parts {
         let _ = told(0.5);
         self.0.note(format!("export {} clips at {}p", project.edit.clips.len(), plan.quality.max_height));
         self.0.write(to)
+    }
+
+    fn play(&self, _: &Path, _: &Project, from: Duration) -> Box<dyn Send> {
+        self.0.note(format!("play from {} s", from.as_secs()));
+        Box::new(())
     }
 
     fn loudness(&self, _: &Path, count: usize) -> PortResult<Vec<f32>> {

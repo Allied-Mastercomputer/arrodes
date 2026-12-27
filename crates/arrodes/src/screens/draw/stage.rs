@@ -255,7 +255,8 @@ impl DrawScreen {
                 let before = (screen.room, screen.view);
                 screen.look_from(bounds, scale);
                 if (screen.room, screen.view) != before {
-                    cx.notify();
+                    let screen = cx.weak_entity();
+                    cx.defer(move |cx| drop(screen.update(cx, |_, cx| cx.notify())));
                 }
             });
         };
@@ -282,7 +283,9 @@ impl DrawScreen {
         let look = Look::of(cx).clone();
         let d = &look.density;
         let upper = self.upper_bars(words, cx).into_any_element();
-        let tools = self.instruments(words, cx);
+        // fifteen tools with their gaps, and the bars above and below them
+        let needed = (d.control_lg + d.inline_gap) * 21.0;
+        let tools = self.instruments(window.viewport_size().height < needed, words, cx);
         let rulers = self.rulers();
         let (level, upright) = rulers.map_or((None, None), |(level, upright)| (Some(level), Some(upright)));
         let empty = self.work.is_sheet() && self.work.hand.sheet.items().is_empty();

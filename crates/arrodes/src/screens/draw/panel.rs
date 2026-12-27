@@ -236,15 +236,26 @@ impl DrawScreen {
         let more = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::TakeOne));
         let add = act(cx, |screen: &mut Self, _, cx| screen.choose_files(cx));
         // the two stand below what is scrolled, so they are always seen
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap(d.row_gap)
-            .child(page)
-            .child(Button::new("take-one", words.take_one_more()).icon(Icon::Camera).wide().on_click(more))
-            .child(Button::new("add", words.add_picture()).icon(Icon::Plus).wide().on_click(add))
+        div().flex().flex_col().flex_1().min_h_0().gap(d.row_gap).child(page).child(
+            // as high as their words, however high the panel is
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(d.row_gap)
+                .child(
+                    div().flex().child(
+                        Button::new("take-one", words.take_one_more())
+                            .icon(Icon::Camera)
+                            .tone(Tone::Secondary)
+                            .wide()
+                            .on_click(more),
+                    ),
+                )
+                .child(div().flex().child(
+                    Button::new("add", words.add_picture()).icon(Icon::Plus).tone(Tone::Secondary).wide().on_click(add),
+                )),
+        )
     }
 
     /// What can be done with one picture on the sheet.
@@ -304,7 +315,7 @@ impl DrawScreen {
         let options = Way::ALL.map(|way| LayoutOption {
             label: way_name(way, words).into(),
             #[allow(clippy::cast_possible_truncation, reason = "each lies between 0 and 1")]
-            cells: way.cells(count).into_iter().map(|cell| cell.map(|part| part as f32)).collect(),
+            cells: way.cells(count).into_iter().map(|cell| cell.map(|part| (part / 100.0) as f32)).collect(),
         });
         let chosen = Way::ALL.iter().position(|way| *way == order.way).unwrap_or_default();
         let pick = change(cx, |screen: &mut Self, to: &usize, _, cx| {

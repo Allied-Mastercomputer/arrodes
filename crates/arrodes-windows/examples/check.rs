@@ -20,7 +20,7 @@ mod windows_check {
     use arrodes_core::area::Area;
     use arrodes_core::export::{Choice, Format};
     use arrodes_core::port::{Extras, Monitor, RecordPlan, System};
-    use arrodes_core::settings::KeysPlace;
+    use arrodes_core::settings::{KeysLook, KeysPlace};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
         KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
@@ -110,6 +110,8 @@ mod windows_check {
             video_bps: 8_000_000,
             extras,
             keys_place: KeysPlace::Center,
+            keys_look: KeysLook::Filled,
+            microphone: None,
         }
     }
 

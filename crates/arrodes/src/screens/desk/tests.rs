@@ -167,7 +167,7 @@ fn a_video_with_a_delay_needs_no_other_press(cx: &mut TestAppContext) {
 fn the_last_moments_can_be_turned_on_where_they_are_missed(cx: &mut TestAppContext) {
     let mut walk = Walk::new("walk-replay", cx);
     walk.studio(Studio::save_replay);
-    walk.see(&["Home", "Replay"]);
+    walk.see(&["Home", "Moments"]);
 }
 
 #[gpui_kit::test]

@@ -191,7 +191,11 @@ impl Cameras for Pretend {
 }
 
 impl Microphone for Pretend {
-    fn problem(&self) -> Option<String> {
+    fn all(&self) -> Vec<(String, String)> {
+        vec![("one".into(), "Built in".into()), ("two".into(), "USB headset".into())]
+    }
+
+    fn problem(&self, _: Option<&str>) -> Option<String> {
         None
     }
 }
@@ -235,6 +239,11 @@ impl Films for Pretend {
     ) -> PortResult<()> {
         let _ = (project, plan, to, told);
         Err(PortError::Unsupported)
+    }
+
+    fn play(&self, _: &Path, _: &Project, from: Duration) -> Box<dyn Send> {
+        let _ = from;
+        Box::new(())
     }
 
     fn loudness(&self, _: &Path, count: usize) -> PortResult<Vec<f32>> {

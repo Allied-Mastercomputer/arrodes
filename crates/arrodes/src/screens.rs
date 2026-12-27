@@ -18,6 +18,7 @@ mod library;
 mod live;
 #[cfg(test)]
 mod machine;
+mod moments;
 mod pick;
 mod pin;
 mod place;

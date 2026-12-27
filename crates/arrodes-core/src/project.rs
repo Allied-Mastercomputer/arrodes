@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::camera::FaceLook;
+use crate::settings::{KeysLook, KeysPlace};
 
 /// The names of the parts in the folder. One that was not recorded is not there.
 pub const SCREEN: &str = "screen.mp4";
@@ -136,6 +137,8 @@ pub struct Edit {
     pub faces: Vec<FacePart>,
     pub face_look: FaceLook,
     pub keys: bool,
+    pub keys_look: KeysLook,
+    pub keys_place: KeysPlace,
     pub clicks: bool,
     /// Hundredths.
     pub microphone: u32,
@@ -152,6 +155,8 @@ impl Default for Edit {
             faces: Vec::new(),
             face_look: FaceLook::default(),
             keys: true,
+            keys_look: KeysLook::default(),
+            keys_place: KeysPlace::default(),
             clicks: true,
             microphone: 100,
             system: 100,

@@ -29,8 +29,8 @@ use gpui_kit::{
 use super::draw::DrawEvent;
 use super::place::View;
 use super::{
-    bar, camera, card, choose, done, draw, editor, face, home, library, live, pick, preferences, shortcuts, steps,
-    thumbs, welcome,
+    bar, camera, card, choose, done, draw, editor, face, home, library, live, moments, pick, preferences, shortcuts,
+    steps, thumbs, welcome,
 };
 use crate::studio::tests::{places, system, Asked, PretendShell};
 use crate::studio::{Picking, Purpose, Studio};
@@ -271,7 +271,7 @@ fn draw_all(album: &mut Album) {
         cx.new(|cx| card::NoticeCard::new(s, told, MONITOR, window, cx))
     });
     let s = studio.clone();
-    album.take("09-replay", page_size, |window, cx| cx.new(|cx| card::ReplayCard::new(s, MONITOR, window, cx)));
+    album.take("09-moments", dialog, |_, cx| cx.new(|cx| moments::MomentsScreen::new(s, cx)));
     let (s, t) = (studio.clone(), small);
     album.take("10-library", page_size, |window, cx| cx.new(|cx| library::LibraryScreen::new(s, t, window, cx)));
     let s = studio.clone();

@@ -1,6 +1,6 @@
 //! All keys and what the mouse does, on one sheet. F1 opens it from every window.
 
-use allied_gpui::{Button, Icon, Look, ShortcutList, ShortcutRow, WindowBar, WindowFrame};
+use allied_gpui::{Button, Icon, Look, ShortcutList, ShortcutRow, Tone, WindowBar, WindowFrame};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
     div, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
@@ -133,10 +133,8 @@ impl Render for ShortcutsScreen {
                     .child(left)
                     .child(right),
             )
-            .child(
-                WindowBar::bottom()
-                    .child(hint(words.press_f1(), cx))
-                    .end(Button::new("change", words.change_shortcuts()).icon(Icon::Keys).on_click(change)),
-            )
+            .child(WindowBar::bottom().child(hint(words.press_f1(), cx)).end(
+                Button::new("change", words.change_shortcuts()).tone(Tone::Secondary).icon(Icon::Keys).on_click(change),
+            ))
     }
 }

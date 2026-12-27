@@ -34,11 +34,11 @@ pub fn tool_of(letter: &str) -> Option<Tool> {
 }
 
 impl DrawScreen {
-    /// All tools, one below the other, as they stand at the left of the window.
-    pub(super) fn instruments(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
+    /// All tools at the left of the window: one below the other, or in two columns when the window is too low for that.
+    pub(super) fn instruments(&self, low: bool, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
         let tool = |which| tools::tool(self, which, words, cx);
         let pen = |which| tools::pen(self, which, words, cx);
-        Toolbar::new()
+        let first = Toolbar::new()
             .upright()
             .child(tool(Tool::Choose))
             .child(tool(Tool::View))
@@ -47,15 +47,14 @@ impl DrawScreen {
             .child(pen(PenTool::Highlighter))
             .child(pen(PenTool::Eraser))
             .child(tool(Tool::Shape))
-            .child(tool(Tool::Arrow))
-            .child(tool(Tool::Text))
-            .child(tool(Tool::Sign))
-            .child(tools::rule(true))
-            .child(tool(Tool::Fill))
-            .child(tool(Tool::Pipette))
-            .child(tool(Tool::Hide))
-            .child(tool(Tool::Stress))
-            .child(tool(Tool::Crop))
+            .child(tool(Tool::Arrow));
+        let rest = [Tool::Text, Tool::Sign, Tool::Fill, Tool::Pipette, Tool::Hide, Tool::Stress, Tool::Crop];
+        let row = div().flex().flex_none().items_start().gap(Look::of(cx).density.inline_gap);
+        if low {
+            row.child(first).child(Toolbar::new().upright().children(rest.map(tool)))
+        } else {
+            row.child(first.child(tools::rule(true)).children(rest.map(tool)))
+        }
     }
 
     /// Fewer of them, beside the place where a picture was just taken.
@@ -136,7 +135,7 @@ impl DrawScreen {
     /// The lower edge of the window: how the drawing is looked at, and what is done with it.
     pub(super) fn foot(&self, words: Words, cx: &Context<'_, Self>) -> WindowBar {
         let by = |step: f32| act(cx, move |screen: &mut Self, _, cx| screen.zoom_by(step, cx));
-        let real = act(cx, |screen: &mut Self, _, cx| screen.zoom_to(1.0, screen.room.center(), cx));
+        let real = act(cx, |screen: &mut Self, _, cx| screen.show_at(1.0, cx));
         let fit = change(cx, |screen: &mut Self, _: &bool, _, cx| screen.fit(cx));
         let grid = change(cx, |screen: &mut Self, on: &bool, _, cx| {
             screen.work.hand.grid = on.then_some(super::GRID);
@@ -153,7 +152,7 @@ impl DrawScreen {
                 .tone(Tone::Ghost)
                 .on_click(by(-0.25))
                 .into_any_element(),
-            Button::new("real", format!("{:.0} %", self.view.zoom * 100.0))
+            Button::new("real", format!("{:.0} %", self.share() * 100.0))
                 .tone(Tone::Ghost)
                 .on_click(real)
                 .into_any_element(),
@@ -174,8 +173,8 @@ impl DrawScreen {
         let copy = act(cx, |screen: &mut Self, _, cx| screen.copy(cx));
         WindowBar::bottom()
             .children(looking)
-            .end(Button::new("pin", words.keep_on_top()).icon(Icon::Pin).on_click(pin))
-            .end(Button::new("save", words.save()).icon(Icon::Download).on_click(save))
+            .end(Button::new("pin", words.keep_on_top()).tone(Tone::Secondary).icon(Icon::Pin).on_click(pin))
+            .end(Button::new("save", words.save()).tone(Tone::Secondary).icon(Icon::Download).on_click(save))
             .end(Button::new("copy", words.copy()).icon(Icon::Copy).tone(Tone::Accent).on_click(copy))
     }
 
@@ -190,7 +189,7 @@ impl DrawScreen {
         debug_assert!(self.place != Place::Window, "a window has its own lower edge");
         Toolbar::new()
             .child(Button::new("copy", words.copy()).icon(Icon::Copy).tone(Tone::Accent).on_click(copy))
-            .child(Button::new("save", words.save()).icon(Icon::Download).on_click(save))
+            .child(Button::new("save", words.save()).tone(Tone::Secondary).icon(Icon::Download).on_click(save))
             .child(ToolbarSeparator)
             .child(ToolButton::new("join", Icon::Merge, words.join_with_others(), go(DrawEvent::Join)))
             .child(ToolButton::new("pin", Icon::Pin, words.keep_on_top(), go(DrawEvent::Pin)))

@@ -307,7 +307,11 @@ impl CameraScreen {
         });
         rows.push(Self::section(words.flicker(), ChipGroup::new("lamps", ["50 Hz", "60 Hz"], chosen, lamps), cx));
         rows.push(
-            Button::new("reset", words.back_to_defaults()).icon(Icon::RotateCcw).on_click(reset).into_any_element(),
+            Button::new("reset", words.back_to_defaults())
+                .tone(Tone::Secondary)
+                .icon(Icon::RotateCcw)
+                .on_click(reset)
+                .into_any_element(),
         );
         rows
     }

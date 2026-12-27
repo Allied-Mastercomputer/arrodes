@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, SizePicker, SliderRow, Swatches,
+    Button, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, SizePicker, SliderRow, Swatches, Tone,
     ToolButton, Toolbar, ToolbarNote, ToolbarRule, ToolbarSeparator,
 };
 use arrodes_core::drawing::align::{Axis, Edge};
@@ -563,7 +563,12 @@ fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Floating
             .child(part("strength", words.strength(), now.s, 100.0, |colour, to| colour.s = to))
             .child(part("lightness", words.lightness(), now.l, 100.0, |colour, to| colour.l = to))
             .child(SliderRow::new("through", words.see_through(), format!("{:.0} %", clear * 90.0), clear, through))
-            .child(Button::new("pipette", words.take_a_colour()).icon(Icon::Pipette).on_click(pipette)),
+            .child(
+                Button::new("pipette", words.take_a_colour())
+                    .tone(Tone::Secondary)
+                    .icon(Icon::Pipette)
+                    .on_click(pipette),
+            ),
     )
 }
 

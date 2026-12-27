@@ -10,7 +10,7 @@ use arrodes_core::camera::{Face, FaceLook, FaceShape};
 use arrodes_core::drawing::mark::Colour;
 use arrodes_core::drawing::scene::{Paint, Writer};
 use arrodes_core::port::Extras;
-use arrodes_core::settings::KeysPlace;
+use arrodes_core::settings::{KeysLook, KeysPlace};
 use arrodes_core::typed::{Press, Typed};
 use kurbo::{Affine, Circle, Point, Rect, RoundedRect, Shape, Size};
 
@@ -69,6 +69,7 @@ pub struct Mixer {
     /// 1.0 for a screen at 100%.
     scale: f64,
     keys_place: KeysPlace,
+    keys_look: KeysLook,
     changes: u64,
     typed: Typed,
     keys: Option<(String, Instant)>,
@@ -82,11 +83,12 @@ pub struct Mixer {
 
 impl Mixer {
     #[must_use]
-    pub fn new(writer: Arc<dyn Writer>, scale: f32, keys_place: KeysPlace) -> Self {
+    pub fn new(writer: Arc<dyn Writer>, scale: f32, keys_place: KeysPlace, keys_look: KeysLook) -> Self {
         Self {
             writer,
             scale: f64::from(scale.max(0.5)),
             keys_place,
+            keys_look,
             changes: 0,
             typed: Typed::default(),
             keys: None,
@@ -177,7 +179,10 @@ impl Mixer {
     fn mix_keys(&mut self, picture: &mut Bitmap, text: String) {
         let size = (picture.width(), picture.height());
         if self.keys_made.as_ref().is_none_or(|(made, room, _)| (made, room) != (&text, &size)) {
-            let Some(laid) = make_keys(&*self.writer, &text, size, self.scale, self.keys_place) else { return };
+            let Some(laid) = make_keys(&*self.writer, &text, size, self.scale, (self.keys_place, self.keys_look))
+            else {
+                return;
+            };
             self.keys_made = Some((text, size, laid));
         }
         if let Some((_, _, laid)) = &self.keys_made {
@@ -199,7 +204,7 @@ pub(crate) fn make_keys(
     text: &str,
     room: (u32, u32),
     scale: f64,
-    place: KeysPlace,
+    (place, look): (KeysPlace, KeysLook),
 ) -> Option<Laid> {
     let (height, side, gap, inset) = (20.0 * scale, 40.0 * scale, 6.0 * scale, 8.0 * scale);
     let margin = 36.0 * scale;
@@ -215,14 +220,18 @@ pub(crate) fn make_keys(
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few hundred pixels")]
     let mut picture = Bitmap::filled(whole.width as u32, whole.height as u32, [0; 4]);
     let plate = RoundedRect::from_rect(whole.to_rect(), 12.0 * scale).to_path(FINE);
-    let mut paints = vec![Paint::Surface { path: plate, colour: PLATE, opacity: 0.92 }];
+    // typed words always need something behind them
+    let plated = look != KeysLook::Caps || typed;
+    let mut paints: Vec<Paint> =
+        plated.then_some(Paint::Surface { path: plate, colour: PLATE, opacity: 0.92 }).into_iter().collect();
     let mut left = inset;
     for (i, (writing, width)) in written.iter().zip(&widths).enumerate() {
         let cap = Rect::from_origin_size((left, inset), (*width, side));
-        let ink = if i == last && !typed { DARK } else { WORDS };
-        if i <= last && !typed {
+        let filled = look == KeysLook::Filled && i == last && !typed;
+        let ink = if filled { DARK } else { WORDS };
+        if i <= last && !typed && look != KeysLook::Plate || !plated {
             let path = RoundedRect::from_rect(cap, 7.0 * scale).to_path(FINE);
-            paints.push(Paint::Surface { path, colour: if i == last { WORDS } else { CAP }, opacity: 1.0 });
+            paints.push(Paint::Surface { path, colour: if filled { WORDS } else { CAP }, opacity: 1.0 });
         }
         let at = cap.center() - writing.size.to_vec2() / 2.0;
         let letters = Affine::translate(at.to_vec2()) * writing.letters.clone();
@@ -370,7 +379,7 @@ mod tests {
     const ALL: Extras = Extras { microphone: false, system_sound: false, keys: true, clicks: true, webcam: true };
 
     fn mixer() -> Mixer {
-        Mixer::new(Arc::new(Mute), 1.0, KeysPlace::Center)
+        Mixer::new(Arc::new(Mute), 1.0, KeysPlace::Center, KeysLook::Filled)
     }
 
     fn pixel(picture: &Bitmap, x: u32, y: u32) -> [u8; 4] {
@@ -432,6 +441,18 @@ mod tests {
         let mut without = ground();
         mixer.mix(&mut without, Extras { keys: false, clicks: false, ..ALL }, Some);
         assert_eq!(without, ground());
+    }
+
+    #[test]
+    fn every_look_of_the_keys_can_be_told_apart() {
+        let pen = crate::easel::Pen::new("sans", []);
+        let looks = [KeysLook::Filled, KeysLook::Caps, KeysLook::Plate];
+        let made = looks.map(|look| make_keys(&pen, "Ctrl + S", (800, 600), 1.0, (KeysPlace::Center, look)).unwrap());
+        assert!(made[0].picture != made[1].picture && made[1].picture != made[2].picture);
+        // between the caps and around them nothing is covered
+        assert_eq!(made[1].picture.bgra()[3], 0);
+        let middle = |laid: &Laid| laid.picture.crop(Area { left: 3, top: 20, width: 1, height: 1 }).unwrap().bgra()[3];
+        assert!(middle(&made[1]) == 0 && middle(&made[2]) > 200);
     }
 
     #[test]

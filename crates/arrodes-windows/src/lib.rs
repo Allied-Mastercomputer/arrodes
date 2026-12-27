@@ -14,6 +14,7 @@ mod guard;
 mod hide;
 mod input;
 mod media;
+mod player;
 mod raw;
 mod record;
 mod replay;

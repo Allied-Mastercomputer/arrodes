@@ -5,13 +5,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, Segmented, Tone};
+use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, Tone};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::drawing::work::Work;
 use arrodes_core::port::{Monitor, POLL};
-use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, Img, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, Size,
@@ -22,7 +21,7 @@ use super::place::physical;
 use super::stack::Stack;
 use super::support::{act, change, everywhere, keep_out, to_image, Floating};
 use super::thumbs::DRAGGED;
-use crate::studio::{Purpose, Studio, StudioEvent};
+use crate::studio::{Studio, StudioEvent};
 
 /// Pixels of the picture on a card: enough for a monitor at 200%.
 const WIDTH: u32 = 720;
@@ -31,8 +30,6 @@ const HEIGHT: u32 = 450;
 const PATIENCE: u32 = 25;
 /// How long a card tells what did not work.
 const NOTICE: Duration = Duration::from_secs(15);
-/// The lengths the replay offers, in seconds.
-const LENGTHS: [u64; 3] = [15, 30, 60];
 
 pub enum CardEvent {
     /// The card has its place, and its picture belongs here; in pixels of the desktop.
@@ -248,6 +245,9 @@ impl Render for PictureCard {
         let card = FloatingCard::new(words.picture_saved(), words.drag_or_paste())
             .framed()
             .media(move |corner| picture.child(preview(shown, room).rounded_t(corner)).into_any_element())
+            .action(small(words.copy(), "copy", Icon::Copy).on_click(act(cx, |card: &mut Self, _, cx| {
+                card.studio.update(cx, |studio, cx| studio.copy_work(&card.work, cx));
+            })))
             .action(small(words.annotate(), "annotate", Icon::Arrow).on_click(act(cx, |card: &mut Self, _, cx| {
                 cx.emit(CardEvent::Annotate(card.work.clone()));
             })))
@@ -360,7 +360,7 @@ pub struct ReplayCard {
     studio: Entity<Studio>,
     monitor: Monitor,
     floating: Rc<Floating>,
-    /// What was saved last.
+    /// What was saved last; the card is there for it.
     saved: Option<(PathBuf, Option<Arc<RenderImage>>)>,
 }
 
@@ -401,9 +401,8 @@ impl Render for ReplayCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let studio = self.studio.read(cx);
-        let (words, on, seconds) = (studio.words(), studio.settings().replay, studio.settings().replay_seconds);
+        let (words, seconds) = (studio.words(), studio.settings().replay_seconds);
         let monitor = self.monitor;
-        let (ready, hotkey) = (studio.keeps_replay(), hotkey_text(studio.settings().hotkeys.get(Deed::Replay)));
         let gap = physical(&monitor, look.density.region_gap);
         let room = (look.part.popover_width, look.part.shell_header);
         let saved = self.saved.as_ref().map(|(_, picture)| {
@@ -422,13 +421,7 @@ impl Render for ReplayCard {
                         card.studio.update(cx, |studio, cx| studio.reveal(path, cx));
                     }
                 })))
-                .on_close(
-                    words.hide_this(),
-                    act(cx, |card: &mut Self, _, cx| {
-                        card.saved = None;
-                        cx.notify();
-                    }),
-                );
+                .on_close(words.hide_this(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
             match picture {
                 Some(picture) => {
                     let picture = picture.clone();
@@ -437,77 +430,7 @@ impl Render for ReplayCard {
                 None => card,
             }
         });
-        let status = match studio.kept() {
-            Some(kept) if on && kept < seconds => words.kept_so_far(kept),
-            _ if on => words.keeping_moments(seconds),
-            _ => words.keeping_is_off().to_owned(),
-        };
-        let chosen = LENGTHS.iter().position(|length| *length == seconds).unwrap_or(1);
-        let monitors = studio.system().screen.monitors();
-        let kept = studio.replay_place().map(|(_, area)| area);
-        // the names of three screens find no room in a card; then the others are chosen on the screen itself
-        let monitors: Vec<Monitor> = if monitors.len() > 2 {
-            monitors.into_iter().filter(|monitor| monitor.primary).collect()
-        } else {
-            monitors
-        };
-        let place = monitors.iter().position(|monitor| Some(monitor.area) == kept).unwrap_or(monitors.len());
-        let few = studio.system().screen.monitors().len() <= 2;
-        let names: Vec<String> = if few {
-            (1..=monitors.len()).map(|n| words.monitor_number(n)).chain([words.region().to_owned()]).collect()
-        } else {
-            vec![words.main_screen().to_owned(), words.choose_place().to_owned()]
-        };
-        let places = Segmented::new(
-            "place",
-            names,
-            place,
-            change(cx, move |card: &mut Self, chosen: &usize, _, cx| {
-                let area = monitors.get(*chosen).map(|monitor| monitor.area);
-                card.studio.update(cx, |studio, cx| match area {
-                    Some(area) => studio.change_settings(|settings| settings.replay_area = Some(area.into()), cx),
-                    None => studio.begin(Purpose::Moments, cx),
-                });
-            }),
-        );
-        let keep = FloatingCard::new(status, words.replay_hint(&hotkey))
-            .framed()
-            .child(places.fill())
-            .child(
-                Segmented::new(
-                    "length",
-                    LENGTHS.map(|length| words.seconds(length)),
-                    chosen,
-                    change(cx, |card: &mut Self, chosen: &usize, _, cx| {
-                        card.studio.update(cx, |studio, cx| {
-                            studio.change_settings(|settings| settings.replay_seconds = LENGTHS[*chosen], cx);
-                        });
-                    }),
-                )
-                .fill(),
-            )
-            .action(
-                Button::new("save", words.save_moments(seconds))
-                    .icon(Icon::Download)
-                    .size(ButtonSize::Small)
-                    .disabled(!ready)
-                    .on_click(act(cx, |card: &mut Self, _, cx| {
-                        card.studio.update(cx, Studio::save_replay);
-                    })),
-            )
-            .action(
-                Button::new("switch", if on { words.turn_off() } else { words.turn_on() })
-                    .tone(Tone::Secondary)
-                    .size(ButtonSize::Small)
-                    .on_click(act(cx, |card: &mut Self, _, cx| {
-                        card.studio.update(cx, |studio, cx| {
-                            studio.change_settings(|settings| settings.replay = !settings.replay, cx);
-                        });
-                    })),
-            )
-            .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
-        let content = div().flex().flex_col().gap(look.density.stack_gap).p(look.border.default);
-        let content = content.children(saved).child(keep);
+        let content = div().p(look.border.default).children(saved);
         self.floating.hold_in_corner(content, gap)
     }
 }

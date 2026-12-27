@@ -2,7 +2,7 @@
 
 use allied_gpui::{
     Button, ButtonSize, Chip, ChipGroup, ChoiceTile, Icon, Look, Note, NoteTone, OptionList, OptionRow, Segmented,
-    Styling, Switch, Tone, WindowBar, WindowFrame,
+    Select, Styling, Switch, Tone, WindowBar, WindowFrame,
 };
 use arrodes_core::settings::{hotkey_text, Deed, Settings, Source};
 use gpui_kit::{
@@ -47,6 +47,8 @@ pub struct HomeScreen {
     apps: usize,
     /// The name of the camera that is used; `None` when there is none.
     camera: Option<String>,
+    /// The microphones: each with its name in the system and the one a person reads.
+    microphones: Vec<(String, String)>,
 }
 
 impl EventEmitter<HomeEvent> for HomeScreen {}
@@ -63,7 +65,7 @@ impl HomeScreen {
             }
         })
         .detach();
-        let mut screen = Self { studio, purpose: Purpose::Video, apps: 0, camera: None };
+        let mut screen = Self { studio, purpose: Purpose::Video, apps: 0, camera: None, microphones: Vec::new() };
         screen.look_around(cx);
         screen.studio.update(cx, Studio::check_microphone);
         screen
@@ -73,11 +75,13 @@ impl HomeScreen {
         let studio = self.studio.read(cx);
         self.apps = studio.system().screen.programs().len();
         let (cameras, chosen) = (studio.system().cameras.clone(), studio.settings().camera.clone());
+        let microphone = studio.system().microphone.clone();
         // asking for the cameras may take a moment
-        let job = cx.background_executor().spawn(async move { cameras.all() });
+        let job = cx.background_executor().spawn(async move { (cameras.all(), microphone.all()) });
         cx.spawn(async move |screen, cx| {
-            let cameras = job.await;
+            let (cameras, microphones) = job.await;
             let _ = screen.update(cx, |screen: &mut Self, cx| {
+                screen.microphones = microphones;
                 let used = cameras.iter().find(|camera| camera.id == chosen).or(cameras.first());
                 screen.camera = used.map(|camera| camera.name.clone());
                 cx.notify();
@@ -106,7 +110,7 @@ impl HomeScreen {
             tiles.push((Source::Window, Icon::Window, words.app(), words.open_apps(self.apps)));
         }
         if self.purpose == Purpose::Video && can.tab_capture.is_ready() {
-            tiles.push((Source::Tab, Icon::Globe, words.browser_tab(), words.a_browser_tab().to_owned()));
+            tiles.push((Source::Tab, Icon::Globe, words.tab(), words.a_browser_tab().to_owned()));
         }
         tiles.push((Source::Region, Icon::Region, words.region(), words.drag_a_box().to_owned()));
         let (video, screens) = (self.purpose == Purpose::Video, monitors.len());
@@ -145,11 +149,28 @@ impl HomeScreen {
         let look = Look::of(cx);
         let studio = self.studio.read(cx);
         let s = studio.settings();
-        let microphone =
-            OptionRow::new(words.microphone(), Self::switch("mic", s.microphone, |s| &mut s.microphone, cx))
-                .icon(Icon::Microphone);
+        let switch = Self::switch("mic", s.microphone, |s| &mut s.microphone, cx);
+        // one is not worth a choice
+        let choice = (self.microphones.len() > 1).then(|| {
+            let ids: Vec<String> =
+                std::iter::once(String::new()).chain(self.microphones.iter().map(|(id, _)| id.clone())).collect();
+            let names: Vec<String> = std::iter::once(words.default_microphone().to_owned())
+                .chain(self.microphones.iter().map(|(_, name)| name.clone()))
+                .collect();
+            let chosen = ids.iter().position(|id| *id == s.microphone_id).unwrap_or_default();
+            let choose = change(cx, move |screen: &mut Self, to: &usize, _, cx| {
+                let id = ids[*to].clone();
+                screen.studio.update(cx, |studio, cx| studio.choose_microphone(id, cx));
+            });
+            div().w(look.part.column_label).child(Select::new("microphone", names, chosen, choose))
+        });
+        let several = choice.is_some();
+        let control = div().flex().items_center().gap(look.density.inline_gap).children(choice).child(switch);
+        let microphone = OptionRow::new(words.microphone(), control).icon(Icon::Microphone);
         let microphone = if studio.is_mute() {
             microphone.warning(words.no_microphone())
+        } else if several {
+            microphone
         } else {
             microphone.detail(words.default_microphone())
         };

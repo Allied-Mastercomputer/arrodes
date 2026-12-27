@@ -298,7 +298,8 @@ impl ChooseScreen {
             let _ = screen.update(cx, |screen: &mut Self, cx| {
                 if let Some(closer) = screen.closer.as_mut().filter(|closer| closer.room != bounds) {
                     closer.room = bounds;
-                    cx.notify();
+                    let screen = cx.weak_entity();
+                    cx.defer(move |cx| drop(screen.update(cx, |_, cx| cx.notify())));
                 }
             });
         };

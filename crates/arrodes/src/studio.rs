@@ -4,7 +4,7 @@ mod export;
 mod live;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -260,6 +260,8 @@ pub struct Studio {
     counting: Option<Task<()>>,
     eye: live::Eye,
     export: export::Exporting,
+    /// The moments that were marked in the videos of this run.
+    marked: HashMap<PathBuf, Vec<Duration>>,
     _poll: Task<()>,
 }
 
@@ -313,6 +315,7 @@ impl Studio {
             counting: None,
             eye: live::Eye::default(),
             export: export::Exporting::default(),
+            marked: HashMap::new(),
             _poll: poll,
         };
         studio.refused = studio.shell.set_hotkeys(&studio.settings.hotkeys);
@@ -562,10 +565,10 @@ impl Studio {
         if !self.settings.microphone {
             return;
         }
-        let microphone = self.system.microphone.clone();
+        let (microphone, chosen) = (self.system.microphone.clone(), self.chosen_microphone());
         Self::work(
             cx,
-            move || microphone.problem(),
+            move || microphone.problem(chosen.as_deref()),
             |studio, problem, cx| {
                 if let Some(problem) = &problem {
                     arrodes_core::log::note(format_args!("microphone: {problem}"));
@@ -576,6 +579,16 @@ impl Studio {
                 }
             },
         );
+    }
+
+    fn chosen_microphone(&self) -> Option<String> {
+        Some(self.settings.microphone_id.clone()).filter(|id| !id.is_empty())
+    }
+
+    /// Takes another microphone; empty for the one the system uses.
+    pub fn choose_microphone(&mut self, id: String, cx: &mut Context<'_, Self>) {
+        self.change_settings(|settings| settings.microphone_id = id, cx);
+        self.check_microphone(cx);
     }
 
     /// Whether a microphone is wanted that cannot be heard.
@@ -782,7 +795,18 @@ impl Studio {
 
     fn plan_for(&self, monitor: Monitor, area: Area, video_bps: u32) -> RecordPlan {
         let (path, fps, extras) = (self.new_path("mp4"), self.settings.fps, self.settings.extras());
-        RecordPlan { monitor, area, app: None, path, fps, video_bps, extras, keys_place: self.settings.keys_place }
+        RecordPlan {
+            monitor,
+            area,
+            app: None,
+            path,
+            fps,
+            video_bps,
+            extras,
+            keys_place: self.settings.keys_place,
+            keys_look: self.settings.keys_look,
+            microphone: self.chosen_microphone(),
+        }
     }
 
     /// Changes the area of a recording that has not begun.
@@ -933,6 +957,7 @@ impl Studio {
             studio.let_camera_go();
             if let Some(report) = Self::report(report, cx).flatten() {
                 Self::tell_problems(&report, cx);
+                studio.marked.insert(report.path.clone(), report.marks.clone());
                 cx.emit(if report.path.is_dir() {
                     StudioEvent::RecordedToEdit(report.path)
                 } else {
@@ -964,6 +989,12 @@ impl Studio {
     }
 
     // ---- finished videos ----
+
+    /// The moments that were marked while this video was recorded.
+    #[must_use]
+    pub fn marked_in(&self, path: &Path) -> &[Duration] {
+        self.marked.get(path).map_or(&[], Vec::as_slice)
+    }
 
     /// Reads a video and `count` pictures spread over it, for the strip on which it is trimmed. `then` gets `None` for a file
     /// that cannot be read.

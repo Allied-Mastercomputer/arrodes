@@ -9,7 +9,6 @@ use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::project::{Cut, Edit, Event, Happening, EVENTS};
-use arrodes_core::settings::KeysPlace;
 use kurbo::Point;
 
 use crate::mixer::{lay, make_face, make_keys, ring};
@@ -211,7 +210,7 @@ pub fn compose(
         }
     }
     if let Some(keys) = events.keys_at(at).filter(|_| edit.keys) {
-        if let Some(laid) = make_keys(writer, keys, size, marks, KeysPlace::Center) {
+        if let Some(laid) = make_keys(writer, keys, size, marks, (edit.keys_place, edit.keys_look)) {
             lay(&mut picture, &laid.picture, laid.left, laid.top);
         }
     }

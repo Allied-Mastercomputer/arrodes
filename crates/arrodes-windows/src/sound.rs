@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use arrodes_core::port::Microphone;
 use arrodes_core::sound::Flow;
-use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
+use wasapi::{AudioClient, Device, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
 use windows::core::w;
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 
@@ -31,9 +31,10 @@ const DEVICE: Duration = Duration::from_secs(2);
 const MOST_AHEAD: usize = (RATE * CHANNELS / 4) as usize;
 
 /// Where sound comes from.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Origin {
-    Device(Direction),
+    /// The one with this name in the system, else the one the system uses.
+    Device(Direction, Option<String>),
     /// What one process plays.
     Process(u32),
 }
@@ -72,7 +73,7 @@ impl Sound {
     /// samples are due to `out` all the time; a source that is silent or switched off passes none. One that fails is reported to
     /// `problem` and stays silent.
     pub fn start(
-        microphone: bool,
+        (microphone, chosen): (bool, Option<String>),
         system: bool,
         app: Option<u32>,
         mut out: impl FnMut(&[f32], &[f32], usize) + Send + 'static,
@@ -81,14 +82,14 @@ impl Sound {
         let stop = Arc::new(AtomicBool::new(false));
         let (microphone, system) = (Source::new(microphone), Source::new(system));
         let mut threads = Vec::new();
-        let machine = app.map_or(Origin::Device(Direction::Render), Origin::Process);
+        let machine = app.map_or(Origin::Device(Direction::Render, None), Origin::Process);
         for (source, from, name) in [
-            (microphone.clone(), Origin::Device(Direction::Capture), "microphone"),
+            (microphone.clone(), Origin::Device(Direction::Capture, chosen), "microphone"),
             (system.clone(), machine, "system sound"),
         ] {
             let (stop, problem) = (stop.clone(), problem.clone());
             threads.push(std::thread::spawn(move || {
-                follow(&source, from, &stop, |error| problem(format!("{name}: {error}")));
+                follow(&source, &from, &stop, |error| problem(format!("{name}: {error}")));
             }));
         }
         let (voice, machine, stopped) = (microphone.clone(), system.clone(), stop.clone());
@@ -132,16 +133,40 @@ impl Drop for Sound {
 pub struct DefaultMicrophone;
 
 impl Microphone for DefaultMicrophone {
-    fn problem(&self) -> Option<String> {
-        problem()
+    fn problem(&self, id: Option<&str>) -> Option<String> {
+        problem(id)
+    }
+
+    fn all(&self) -> Vec<(String, String)> {
+        let _ = wasapi::initialize_mta();
+        let all = || -> Result<Vec<(String, String)>, WasapiError> {
+            let devices = DeviceEnumerator::new()?.get_device_collection(Direction::Capture)?;
+            (0..devices.get_nbr_devices()?)
+                .map(|i| {
+                    devices.get_device_at_index(i).and_then(|device| Ok((device.get_id()?, device.get_friendlyname()?)))
+                })
+                .collect()
+        };
+        all().unwrap_or_default()
     }
 }
 
+/// The wanted device, else the one Windows uses, and whether it is the wanted one. One that was unplugged is no reason for silence.
+fn device(direction: Direction, id: Option<&str>) -> Result<(Device, bool), WasapiError> {
+    let devices = DeviceEnumerator::new()?;
+    if let Some(device) =
+        id.and_then(|id| devices.get_device(id).ok()).filter(|device| device.get_iaudioclient().is_ok())
+    {
+        return Ok((device, true));
+    }
+    Ok((devices.get_default_device(direction)?, false))
+}
+
 /// Why the microphone cannot be heard, if so. It is only opened, not listened to.
-fn problem() -> Option<String> {
+fn problem(id: Option<&str>) -> Option<String> {
     let _ = wasapi::initialize_mta();
     let open = || -> Result<(), WasapiError> {
-        let device = DeviceEnumerator::new()?.get_default_device(Direction::Capture)?;
+        let device = device(Direction::Capture, id)?.0;
         let mut client = device.get_iaudioclient()?;
         let format = WaveFormat::new(32, 32, SampleType::Float, RATE as usize, CHANNELS as usize, None);
         let (period, _) = client.get_device_period()?;
@@ -153,7 +178,7 @@ fn problem() -> Option<String> {
 
 /// Listens whenever the source is on. The device is closed while it is off, so Windows shows no microphone in use. When the
 /// device goes, as when a headset is unplugged, the one Windows uses then is taken.
-fn follow(source: &Source, from: Origin, stop: &AtomicBool, problem: impl Fn(WasapiError)) {
+fn follow(source: &Source, from: &Origin, stop: &AtomicBool, problem: impl Fn(WasapiError)) {
     let _ = wasapi::initialize_mta();
     prefer_sound();
     while !stop.load(Ordering::Relaxed) {
@@ -177,16 +202,17 @@ fn prefer_sound() {
     let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &raw mut task) };
 }
 
-fn listen(source: &Source, from: Origin, stop: &AtomicBool) -> Result<(), WasapiError> {
+fn listen(source: &Source, from: &Origin, stop: &AtomicBool) -> Result<(), WasapiError> {
     let (mut client, period, device) = match from {
-        Origin::Device(direction) => {
-            let device = DeviceEnumerator::new()?.get_default_device(direction)?;
+        Origin::Device(direction, id) => {
+            let (device, wanted) = device(*direction, id.as_deref())?;
             let client = device.get_iaudioclient()?;
             let (period, _) = client.get_device_period()?;
-            (client, period, Some((direction, device.get_id()?)))
+            // the wanted one stays, whatever Windows uses
+            (client, period, (!wanted).then_some((*direction, device.get_id()?)))
         }
         // with the processes it has started; such a client has no device that could be asked for its period
-        Origin::Process(process) => (AudioClient::new_application_loopback_client(process, true)?, 0, None),
+        Origin::Process(process) => (AudioClient::new_application_loopback_client(*process, true)?, 0, None),
     };
     let format = WaveFormat::new(32, 32, SampleType::Float, RATE as usize, CHANNELS as usize, None);
     let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: period };

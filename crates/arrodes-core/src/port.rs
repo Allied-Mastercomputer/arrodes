@@ -16,7 +16,7 @@ use crate::health::Health;
 use crate::part::Part;
 use crate::project::Project;
 use crate::repository::{LibraryRepository, SettingsRepository};
-use crate::settings::{Deed, Hotkeys, KeysPlace};
+use crate::settings::{Deed, Hotkeys, KeysLook, KeysPlace};
 use crate::steps::Action;
 
 /// Why the system could not do what was asked.
@@ -150,6 +150,9 @@ pub struct RecordPlan {
     pub video_bps: u32,
     pub extras: Extras,
     pub keys_place: KeysPlace,
+    pub keys_look: KeysLook,
+    /// The microphone that is heard; `None` for the one the system uses.
+    pub microphone: Option<String>,
 }
 
 /// What a finished recording was like.
@@ -201,8 +204,11 @@ pub trait Recorder: Send + Sync {
 
 /// The microphone of the machine.
 pub trait Microphone: Send + Sync {
-    /// Why the microphone cannot be heard: none is plugged in, or the system keeps it from the app. It may take a moment.
-    fn problem(&self) -> Option<String>;
+    /// Why it cannot be heard: none is plugged in, or the system keeps it from the app. It may take a moment. `None` asks for the
+    /// one the system uses.
+    fn problem(&self, id: Option<&str>) -> Option<String>;
+    /// All that are plugged in, each with its name in the system and the one a person reads. It may take a moment.
+    fn all(&self) -> Vec<(String, String)>;
 }
 
 /// The browsers that can share one of their tabs.
@@ -243,6 +249,8 @@ pub trait Films: Send + Sync {
         to: &Path,
         told: &dyn Fn(f32) -> bool,
     ) -> PortResult<()>;
+    /// Plays the sound of an edited recording from a moment of the video on, until what is returned is dropped.
+    fn play(&self, folder: &Path, project: &Project, from: Duration) -> Box<dyn Send>;
     /// How loud a part of a recording is, in `count` pieces from 0 to 1.
     fn loudness(&self, path: &Path, count: usize) -> PortResult<Vec<f32>>;
     /// Copies videos of the same format one after the other into one that every program can read, without encoding them again.

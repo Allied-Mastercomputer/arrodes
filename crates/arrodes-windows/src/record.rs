@@ -687,10 +687,10 @@ impl Capture {
         let (area, scale) = (plan.area, plan.monitor.scale);
         let picture = Area { left: 0, top: 0, ..area };
         let ground = Arc::new(Mutex::new(Ground { desktop: area, picture }));
-        let mixer = Mixer::new(writer, scale, plan.keys_place);
+        let mixer = Mixer::new(writer, scale, plan.keys_place, plan.keys_look);
         let format = Format { width: area.width, height: area.height, fps: plan.fps, video_bps: plan.video_bps };
         let sink = sink(&plan, format).map_err(|e| PortError::failed("video file", e))?;
-        let (extras, monitor, fps) = (plan.extras, plan.monitor, plan.fps);
+        let (extras, monitor, fps, chosen) = (plan.extras, plan.monitor, plan.fps, plan.microphone.clone());
         let pipeline: Shared = Arc::new(Mutex::new(Pipeline {
             plan,
             mixer,
@@ -741,7 +741,7 @@ impl Capture {
         std::thread::spawn(move || keep_alive(&watched, app, &told, connect));
         let (mixed, lost, failed) = (pipeline.clone(), problems.clone(), problems.clone());
         let sound = Sound::start(
-            extras.microphone,
+            (extras.microphone, chosen),
             extras.system_sound,
             app.filter(|app| app.own_sound).map(|app| app.process),
             move |microphone, system, samples| {

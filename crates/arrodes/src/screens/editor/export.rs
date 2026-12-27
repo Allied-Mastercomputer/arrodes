@@ -172,7 +172,7 @@ impl EditorScreen {
             .flex()
             .justify_end()
             .gap(look.density.row_gap)
-            .child(Button::new("export-cancel", words.cancel()).on_click(cancel))
+            .child(Button::new("export-cancel", words.cancel()).tone(Tone::Secondary).on_click(cancel))
             .child(
                 Button::new("export-begin", words.make_the_video())
                     .icon(Icon::Download)

@@ -28,6 +28,16 @@ macro_rules! words {
 }
 
 words! {
+    always_keep: "Luôn giữ lại những gì vừa xảy ra", "Always keep the last moments";
+    keep_so_long: "Giữ bao lâu", "Keep";
+    kept_from: "Lấy từ", "From";
+    video_size: "Dung lượng", "Size and quality";
+    keys_filled: "Tô phím cuối", "Filled";
+    keys_caps: "Từng phím", "Keycaps";
+    keys_plate: "Chỉ chữ", "Plate";
+    keys_look: "Kiểu hiện phím", "How keys look";
+    at_left: "Trái", "Left";
+    at_right: "Phải", "Right";
     make_the_video: "Tạo video", "Make the video";
     try_another_folder: "Chọn thư mục khác rồi lưu lại", "Choose another folder and save it again";
     picture_quality: "Chất lượng", "Quality";
@@ -169,10 +179,6 @@ words! {
     watch_and_trim: "Xem và cắt", "View and trim";
     folder: "Thư mục", "Folder";
     keeping_is_off: "Đang tắt", "Turned off";
-    turn_off: "Tắt đi", "Turn off";
-    main_screen: "Màn chính", "Main screen";
-    choose_place: "Chọn…", "Choose…";
-    turn_on: "Bật lên", "Turn on";
     play: "Phát", "Play";
     does_not_fit: "Quá dài", "Too long";
     gif_detail: "Không có tiếng. Dung lượng hiện sau khi xuất", "No sound. The size shows after the export";
@@ -331,6 +337,7 @@ words! {
     screens: "Màn hình", "Screens";
     apps: "App", "Apps";
     browser_tab: "Tab trình duyệt", "Browser tab";
+    tab: "Tab", "Tab";
     choose_what: "Chọn thứ cần quay", "Choose what to record";
     tab_hint: "Trình duyệt sẽ hỏi bạn chọn tab nào. Video bắt đầu ngay khi bạn chọn xong", "The browser asks which tab. The video begins with your answer";
     use_the_apps_below: "Dùng app bên dưới", "Use the apps below";
@@ -367,7 +374,7 @@ words! {
     app_is_hidden_hint: "Mở lại app, hoặc bấm Ẩn app để quay tiếp", "Bring it back, or hide it with the button";
     camera_lost: "Mất camera", "Camera lost";
     still_recording: "Vẫn đang quay màn hình", "Still recording the screen";
-    a_browser_tab: "Chỉ một tab", "A single tab";
+    a_browser_tab: "Của trình duyệt", "Of a browser";
     set_up_camera: "Cài đặt camera", "Set the camera up";
     quick_video: "Có video ngay", "Quick";
     edit_first: "Chỉnh sửa trước", "Edit first";
@@ -495,6 +502,11 @@ macro_rules! say {
 
 /// Texts with a number or a name in them.
 impl Words {
+    #[must_use]
+    pub fn marked_moments(self, moments: &str) -> String {
+        say!(self, "Đã đánh dấu: {moments}", "Marked moments: {moments}")
+    }
+
     #[must_use]
     pub fn picture_number(self, n: usize) -> String {
         say!(self, "Ảnh {n}", "Picture {n}")

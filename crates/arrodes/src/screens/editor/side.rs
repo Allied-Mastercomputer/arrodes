@@ -3,10 +3,11 @@
 
 use allied_gpui::{
     Button, ChipGroup, Icon, Look, OptionList, OptionRow, PanelSide, PlacePicker, Segmented, SliderRow, Styling,
-    Switch, WindowPanel,
+    Switch, Tone, WindowPanel,
 };
 use arrodes_core::camera::FaceShape;
 use arrodes_core::project::{Edit, FacePart, Happening, Stretch, Zoom};
+use arrodes_core::settings::{KeysLook, KeysPlace};
 use gpui_kit::{
     div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
 };
@@ -73,7 +74,7 @@ impl EditorScreen {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let act = self::act(cx, move |screen: &mut Self, _, cx| act(screen, cx));
-        Button::new(id, name).icon(icon).on_click(act).into_any_element()
+        Button::new(id, name).tone(Tone::Secondary).icon(icon).on_click(act).into_any_element()
     }
 
     pub(super) fn side_panel(&self, words: Words, cx: &Context<'_, Self>) -> WindowPanel {
@@ -97,6 +98,7 @@ impl EditorScreen {
             match self.page {
                 Page::Camera => self.camera_page(edit, film.has_camera, words, cx),
                 Page::Keys => vec![
+                    self.keys_look(edit, words, cx),
                     self.flag("keys", words.keys(), edit.keys, |edit, on| edit.keys = on, cx),
                     self.flag("clicks", words.clicks(), edit.clicks, |edit, on| edit.clicks = on, cx),
                 ],
@@ -125,6 +127,33 @@ impl EditorScreen {
                 .gap(look.density.region_gap)
                 .children(rows),
         )
+    }
+
+    /// How the keys look, and where they stand.
+    fn keys_look(&self, edit: &Edit, words: Words, cx: &Context<'_, Self>) -> AnyElement {
+        const LOOKS: [KeysLook; 3] = [KeysLook::Filled, KeysLook::Caps, KeysLook::Plate];
+        const PLACES: [KeysPlace; 3] = [KeysPlace::Left, KeysPlace::Center, KeysPlace::Right];
+        let look = change(cx, |screen: &mut Self, to: &usize, _, cx| {
+            let look = LOOKS[*to];
+            screen.change(|edit| edit.keys_look = look, cx);
+        });
+        let place = change(cx, |screen: &mut Self, to: &usize, _, cx| {
+            let place = PLACES[*to];
+            screen.change(|edit| edit.keys_place = place, cx);
+        });
+        let chosen = LOOKS.iter().position(|look| *look == edit.keys_look).unwrap_or_default();
+        let stands = PLACES.iter().position(|place| *place == edit.keys_place).unwrap_or(1);
+        let looks =
+            ChipGroup::new("keys-look", [words.keys_filled(), words.keys_caps(), words.keys_plate()], chosen, look);
+        let places =
+            ChipGroup::new("keys-place", [words.at_left(), words.at_middle(), words.at_right()], stands, place);
+        div()
+            .flex()
+            .flex_col()
+            .gap(Look::of(cx).density.region_gap)
+            .child(Self::section(words.look(), looks, cx))
+            .child(Self::section(words.place(), places, cx))
+            .into_any_element()
     }
 
     fn clip_page(&self, edit: &Edit, clip: usize, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {

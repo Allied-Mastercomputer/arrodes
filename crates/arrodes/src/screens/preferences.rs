@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use allied_gpui::{Button, Icon, Look, OptionList, OptionRow, Select, Styling, Switch, Tone, WindowFrame, WindowNav};
 use am_tokens::window::THEMES;
 use arrodes_core::settings::{
-    hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysPlace, Language, Naming, Settings,
+    hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysLook, KeysPlace, Language, Naming, Settings,
 };
 use gpui_kit::{
     div, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
@@ -230,6 +230,18 @@ impl PreferencesScreen {
                         ],
                         s.keys_place,
                         |s, v| s.keys_place = v,
+                        cx,
+                    ),
+                    Self::choice(
+                        "keys-look",
+                        words.keys_look(),
+                        &[
+                            (KeysLook::Filled, words.keys_filled().to_owned()),
+                            (KeysLook::Caps, words.keys_caps().to_owned()),
+                            (KeysLook::Plate, words.keys_plate().to_owned()),
+                        ],
+                        s.keys_look,
+                        |s, v| s.keys_look = v,
                         cx,
                     ),
                     Self::flag("clicks", words.clicks(), s.clicks, |s, v| s.clicks = v, cx).detail(words.clicks_hint()),

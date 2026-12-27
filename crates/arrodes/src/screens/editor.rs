@@ -105,6 +105,8 @@ pub struct EditorScreen {
     /// The moment of the video that is seen, in milliseconds.
     at: u64,
     playing: Option<(Instant, u64)>,
+    /// What is heard while it plays; it ends when this goes.
+    sound: Option<Box<dyn Send>>,
     picture: Option<Arc<RenderImage>>,
     gone: Vec<Arc<RenderImage>>,
     /// A picture is being made; whether another one is wanted after it.
@@ -155,6 +157,7 @@ impl EditorScreen {
             broken: false,
             at: 0,
             playing: None,
+            sound: None,
             picture: None,
             gone: Vec::new(),
             making: None,
@@ -180,7 +183,8 @@ impl EditorScreen {
     fn read(&self, cx: &mut Context<'_, Self>) {
         let studio = self.studio.read(cx);
         let (library, films) = (studio.system().library.clone(), studio.system().films.clone());
-        let (face, keys, clicks) = (studio.settings().face, studio.settings().keys, studio.settings().clicks);
+        let settings = studio.settings().clone();
+        let (face, keys, clicks) = (settings.face, settings.keys, settings.clicks);
         let folder = self.folder.clone();
         let job = cx.background_executor().spawn(async move {
             let text = library.read_text(&Project::file(&folder)).ok()?;
@@ -276,6 +280,11 @@ impl EditorScreen {
         if let Some((_, from)) = self.playing.as_mut() {
             *from = self.at;
             self.playing = Some((Instant::now(), self.at));
+            self.sound = None;
+            // while the line is dragged it would only stutter
+            if self.hold.is_none() {
+                self.play_sound(cx);
+            }
         }
         self.show(cx);
         cx.notify();
@@ -285,7 +294,7 @@ impl EditorScreen {
         let Some((since, from)) = self.playing else { return };
         let at = from + arrodes_core::project::millis(since.elapsed());
         if at >= self.length() {
-            self.playing = None;
+            (self.playing, self.sound) = (None, None);
             self.at = self.length().saturating_sub(1);
         } else {
             self.at = at;
@@ -304,7 +313,17 @@ impl EditorScreen {
             }
             Some((Instant::now(), self.at))
         };
+        self.play_sound(cx);
         cx.notify();
+    }
+
+    /// Lets what is seen be heard, from this moment on; silent when nothing plays.
+    fn play_sound(&mut self, cx: &mut Context<'_, Self>) {
+        self.sound = None;
+        if let (Some(film), true) = (&self.film, self.playing.is_some()) {
+            let films = &self.studio.read(cx).system().films;
+            self.sound = Some(films.play(&self.folder, &film.project, arrodes_core::project::time(self.at)));
+        }
     }
 
     // ---- changes ----
@@ -333,6 +352,11 @@ impl EditorScreen {
 
     fn changed(&mut self, cx: &mut Context<'_, Self>) {
         self.at = self.at.min(self.length().saturating_sub(1));
+        if self.playing.is_some() && self.hold.is_none() {
+            // it is heard the way it is now
+            self.playing = Some((Instant::now(), self.at));
+            self.play_sound(cx);
+        }
         self.show(cx);
         self.save = Some(cx.spawn(async move |screen, cx| {
             cx.background_executor().timer(REST).await;
@@ -520,7 +544,12 @@ impl EditorScreen {
     }
 
     fn release(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(Hold::Veil { .. }) = self.hold.take() {
+        let held = self.hold.take();
+        if self.playing.is_some() && held.is_some() {
+            self.playing = Some((Instant::now(), self.at));
+            self.play_sound(cx);
+        }
+        if let Some(Hold::Veil { .. }) = held {
             // a press without a way was no place
             let slip = self.film.as_ref().and_then(|film| film.project.edit.veils.last());
             if slip.is_some_and(|veil| veil.width < 0.01 || veil.height < 0.01) {
@@ -539,7 +568,7 @@ impl EditorScreen {
         let cut = film.project.edit.cut.unwrap_or(Cut { left: 0.0, top: 0.0, width: 1.0, height: 1.0 });
         let (left, top) = (cut.left * width, cut.top * height);
         self.crop = Some(Rect::new(left, top, left + cut.width * width, top + cut.height * height));
-        (self.ratio, self.playing) = (0, None);
+        (self.ratio, self.playing, self.sound) = (0, None, None);
         self.show(cx);
         cx.notify();
     }
@@ -570,7 +599,8 @@ impl EditorScreen {
             let _ = screen.update(cx, |screen: &mut Self, cx| {
                 if screen.room != bounds {
                     screen.room = bounds;
-                    cx.notify();
+                    let screen = cx.weak_entity();
+                    cx.defer(move |cx| drop(screen.update(cx, |_, cx| cx.notify())));
                 }
             });
         };
@@ -662,7 +692,11 @@ impl EditorScreen {
         });
         let below = WindowBar::bottom()
             .child(Button::new("whole", words.whole_picture()).icon(Icon::RotateCcw).tone(Tone::Ghost).on_click(whole))
-            .end(Button::new("cancel", words.cancel()).on_click(act(cx, |s: &mut Self, _, cx| s.end_crop(false, cx))))
+            .end(
+                Button::new("cancel", words.cancel())
+                    .tone(Tone::Secondary)
+                    .on_click(act(cx, |s: &mut Self, _, cx| s.end_crop(false, cx))),
+            )
             .end(
                 Button::new("agree", words.crop())
                     .icon(Icon::Check)

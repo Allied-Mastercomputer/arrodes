@@ -32,6 +32,7 @@ use super::fly::{FlyScreen, Landed};
 use super::home::{HomeEvent, HomeScreen};
 use super::library::{LibraryEvent, LibraryScreen};
 use super::live::{LiveBar, LiveScreen};
+use super::moments::{MomentsClosed, MomentsScreen};
 use super::pick::{self, PickScreen};
 use super::pin::{PinScreen, Unpinned};
 use super::preferences::{Page, PreferencesEvent, PreferencesScreen};
@@ -65,6 +66,8 @@ enum Slot {
     Say,
     Card,
     Fly,
+    Moments,
+    /// The card for last moments that were saved.
     Replay,
     Notice,
     Wait,
@@ -192,10 +195,10 @@ impl Desk {
                 self.from_home = false;
                 self.open_editor(folder.clone(), cx);
             }
-            StudioEvent::ReplaySaved(path) => self.open_replay(Some(path.clone()), cx),
+            StudioEvent::ReplaySaved(path) => self.open_replay(path.clone(), cx),
             StudioEvent::SettingsChanged => self.follow_appearance(cx),
             StudioEvent::OpenRequested => self.open_home(cx),
-            StudioEvent::ReplayWanted => self.open_replay(None, cx),
+            StudioEvent::ReplayWanted => self.open_moments(cx),
             StudioEvent::CountGivenUp => {
                 self.follow_waiting(cx);
                 self.go_home(cx);
@@ -350,6 +353,16 @@ impl Desk {
         }
     }
 
+    /// A window in which something is worked on: most of the screen, and never smaller than a page.
+    fn workshop(cx: &App) -> WindowOptions {
+        const PART: f32 = 0.8;
+        let options = Self::page(cx);
+        let (Some(display), Some(least)) = (cx.primary_display(), options.window_min_size) else { return options };
+        let room = display.bounds().size;
+        let size = size((room.width * PART).max(least.width), (room.height * PART).max(least.height));
+        WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))), ..options }
+    }
+
     fn page(cx: &App) -> WindowOptions {
         let look = Look::of(cx);
         Self::windowed(size(look.part.window_page_width, look.part.window_page_height), cx)
@@ -402,7 +415,7 @@ impl Desk {
                     HomeEvent::Library => desk.open_library(cx),
                     HomeEvent::Steps => desk.open_steps(cx),
                     HomeEvent::Join => desk.open_sheet(cx),
-                    HomeEvent::Replay => desk.open_replay(None, cx),
+                    HomeEvent::Replay => desk.open_moments(cx),
                     HomeEvent::Closed => desk.tell_of_tray(cx),
                 });
             })
@@ -545,7 +558,7 @@ impl Desk {
         self.count += 1;
         let (number, slot) = (self.count, Slot::Drawing(self.count));
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(slot, Self::page(cx), cx, move |window, cx| {
+        self.open(slot, Self::workshop(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| DrawScreen::new(studio, work, Place::Window, join, window, cx));
             let _ = desk.update(cx, |desk, _| desk.drawings.push((number, screen.downgrade())));
             cx.subscribe(&screen, move |_, event: &DrawEvent, cx| {
@@ -671,6 +684,7 @@ impl Desk {
                         | Slot::Library
                         | Slot::Steps
                         | Slot::Done
+                        | Slot::Moments
                         | Slot::Drawing(_)
                         | Slot::Editor
                         | Slot::Camera
@@ -893,7 +907,21 @@ impl Desk {
         self.replace_leaving(Slot::Card, cx);
     }
 
-    fn open_replay(&mut self, saved: Option<PathBuf>, cx: &mut Context<'_, Self>) {
+    fn open_moments(&mut self, cx: &mut Context<'_, Self>) {
+        let look = Look::of(cx);
+        let options = Self::windowed(size(look.part.window_dialog_width, look.part.window_dialog_height), cx);
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
+        self.open(Slot::Moments, options, cx, move |_, cx| {
+            let screen = cx.new(|cx| MomentsScreen::new(studio, cx));
+            cx.subscribe(&screen, move |_, _: &MomentsClosed, cx| {
+                let _ = desk.update(cx, |desk, cx| desk.close(Slot::Moments, cx));
+            })
+            .detach();
+            screen
+        });
+    }
+
+    fn open_replay(&mut self, saved: PathBuf, cx: &mut Context<'_, Self>) {
         if self.raise(Slot::Replay, cx) {
             return;
         }
@@ -902,9 +930,7 @@ impl Desk {
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Replay, options, cx, move |window, cx| {
             let screen = cx.new(|cx| ReplayCard::new(studio, monitor, window, cx));
-            if let Some(path) = saved {
-                screen.update(cx, |screen, cx| screen.show(path, cx));
-            }
+            screen.update(cx, |screen, cx| screen.show(saved, cx));
             cx.subscribe(&screen, move |_, event: &CardEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.follow_card(Slot::Replay, event, cx));
             })
@@ -1069,7 +1095,7 @@ impl Desk {
     fn open_editor(&mut self, folder: PathBuf, cx: &mut Context<'_, Self>) {
         self.close(Slot::Editor, cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Editor, Self::page(cx), cx, move |window, cx| {
+        self.open(Slot::Editor, Self::workshop(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| EditorScreen::new(studio, folder, window, cx));
             cx.subscribe(&screen, move |_, event: &EditorEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {

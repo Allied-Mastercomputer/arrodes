@@ -37,6 +37,10 @@ pub struct MediaFoundation {
 }
 
 impl Films for MediaFoundation {
+    fn play(&self, folder: &Path, project: &Project, from: Duration) -> Box<dyn Send> {
+        Box::new(crate::player::play(folder, project, arrodes_core::project::millis(from)))
+    }
+
     fn open(&self, path: &Path) -> PortResult<Film> {
         clip(path).and_then(|clip| film(&clip)).map_err(failed)
     }
