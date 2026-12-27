@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use super::place::{physical, round, View};
 use super::support::{act, change, grip_cursor, keep_out, number, Floating};
-use crate::studio::Studio;
+use crate::studio::{Studio, Warning};
 
 /// The frame around the area, over the whole monitor.
 pub struct RecordFrame {
@@ -38,7 +38,8 @@ impl RecordFrame {
     pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &Window, cx: &mut Context<'_, Self>) -> Self {
         cx.observe(&studio, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
-        keep_out(window, studio.read(cx).system());
+        let system = studio.read(cx).system().clone();
+        keep_out(window, &system);
         Self { studio, monitor, view: View::of_monitor(&monitor, (0, 0)), pull: None, near: None, through: None }
     }
 
@@ -57,8 +58,13 @@ impl Render for RecordFrame {
         let look = Look::of(cx);
         let studio = self.studio.read(cx);
         let (words, session, now) = (studio.words(), *studio.session(), Instant::now());
-        let Some(area) = studio.plan().map(|plan| plan.area) else { return div().into_any_element() };
-        let (idle, count) = (session.is_idle(), session.countdown(now));
+        let Some(plan) = studio.plan() else { return div().into_any_element() };
+        let (area, idle, count) = (plan.area, session.is_idle(), session.countdown(now));
+        if plan.app.is_some() && !idle && count.is_none() {
+            // an app may be moved or covered; a frame that stays behind would tell something wrong
+            self.follow_clicks(true, window, cx);
+            return div().into_any_element();
+        }
         let keys = studio.settings().keys;
         self.follow_clicks(!idle, window, cx);
         let bounds = self.view.bounds(area);
@@ -233,7 +239,13 @@ impl Render for RecordBar {
                 .child(ToolbarStatus {
                     live: !paused,
                     value: format!("{:02}:{:02}", seconds / 60, seconds % 60).into(),
-                    detail: if paused { words.paused().to_owned() } else { words.recording_at(settings.fps) }.into(),
+                    detail: match studio.warning() {
+                        Some(Warning::TooSlow) => words.too_slow().into(),
+                        Some(Warning::DiskScarce) => words.disk_is_scarce().into(),
+                        Some(Warning::AppHidden) => words.app_is_hidden().into(),
+                        None if paused => words.paused().into(),
+                        None => words.recording_at(settings.fps).into(),
+                    },
                 })
                 .child(ToolbarSeparator)
                 .children(switches)

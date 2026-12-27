@@ -1,5 +1,6 @@
-//! The files the person has made. The folder itself is the library: nothing is kept beside it that could disagree.
+//! What the files of the person are called and mean. Where they are kept is a matter of [`crate::repository`].
 
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -23,35 +24,18 @@ pub struct Entry {
     pub changed: SystemTime,
 }
 
-/// Begins the name of a video that is still being written. One that is left after a crash can never be opened.
+/// Begins the name of a video that is still being written. One that is left after a crash holds what was recorded until then.
 pub const UNFINISHED: &str = ".unfinished ";
 
-/// The videos in a folder that a crash has cut off.
+/// Whether a file with this name is a video that is still being written, or was when the app was ended by force.
 #[must_use]
-pub fn unfinished(folder: &Path) -> Vec<PathBuf> {
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    files.filter(|file| file.file_name().to_string_lossy().starts_with(UNFINISHED)).map(|file| file.path()).collect()
+pub fn is_unfinished(name: &str) -> bool {
+    name.starts_with(UNFINISHED)
 }
 
-impl Entry {
-    fn read(path: PathBuf) -> Option<Self> {
-        let about = std::fs::metadata(&path).ok()?;
-        let name = path.file_name()?.to_string_lossy();
-        // an empty file is one that could not be written
-        if name.starts_with(UNFINISHED) || about.is_file() && about.len() == 0 {
-            return None;
-        }
-        let kind = kind_of(&path)?;
-        let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-        let name = path.file_stem()?.to_string_lossy().into_owned();
-        Some(Self { path, kind, name, changed })
-    }
-}
-
-fn kind_of(path: &Path) -> Option<Kind> {
-    if path.is_dir() {
-        return path.join(STEPS_FILE).is_file().then_some(Kind::Steps);
-    }
+/// What a file is by the ending of its name; `None` for one the app has nothing to do with.
+#[must_use]
+pub fn kind_of_file(path: &Path) -> Option<Kind> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" | "jpg" | "jpeg" => Some(Kind::Picture),
         "mp4" | "gif" => Some(Kind::Video),
@@ -75,28 +59,10 @@ impl Filter {
     }
 }
 
-/// Everything in `folder`, the newest first. A folder that is not there yet is empty.
+/// The order of the library: the newest first.
 #[must_use]
-pub fn scan(folder: &Path) -> Vec<Entry> {
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut entries: Vec<Entry> = files.filter_map(|file| Entry::read(file.path())).collect();
-    entries.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| b.name.cmp(&a.name)));
-    entries
-}
-
-/// Everything in several folders, the newest first. A folder named twice is read once.
-#[must_use]
-pub fn scan_all(folders: &[PathBuf]) -> Vec<Entry> {
-    let mut seen: Vec<&PathBuf> = Vec::new();
-    let mut entries = Vec::new();
-    for folder in folders {
-        if !seen.contains(&folder) {
-            seen.push(folder);
-            entries.extend(scan(folder));
-        }
-    }
-    entries.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| b.name.cmp(&a.name)));
-    entries
+pub fn by_age(a: &Entry, b: &Entry) -> Ordering {
+    b.changed.cmp(&a.changed).then_with(|| b.name.cmp(&a.name))
 }
 
 /// Whether the app gave this name: it ends with a time such as `2026-12-26 14.05.09`, maybe with a number behind it.
@@ -127,53 +93,32 @@ pub fn outdated(entries: &[Entry], days: u32, now: SystemTime) -> Vec<PathBuf> {
     entries.iter().filter(own).filter(old).map(|entry| entry.path.clone()).collect()
 }
 
-/// A path in `folder` that is not taken: `name.kind`, else `name 2.kind` and so on.
+/// The name of a file without what no system allows in one; from the second one on with its number. Steps have no ending.
 #[must_use]
-pub fn free_path(folder: &Path, name: &str, extension: &str) -> PathBuf {
+pub fn file_name(name: &str, number: u32, extension: &str) -> String {
     let safe: String =
         name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
-    let file = |suffix: &str| {
-        let base = format!("{}{suffix}", safe.trim());
-        folder.join(if extension.is_empty() { base } else { format!("{base}.{extension}") })
-    };
-    let first = file("");
-    if !first.exists() {
-        return first;
-    }
-    (2..=u32::MAX).map(|n| file(&format!(" {n}"))).find(|path| !path.exists()).unwrap_or(first)
+    let number = if number > 1 { format!(" {number}") } else { String::new() };
+    let ending = if extension.is_empty() { String::new() } else { format!(".{extension}") };
+    format!("{}{number}{ending}", safe.trim())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("arrodes-library-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join("Đặt hàng")).unwrap();
-        for file in ["Lỗi giỏ hàng.png", "Quay.mp4", "notes.txt", "Đặt hàng/steps.md"] {
-            std::fs::write(folder.join(file), "x").unwrap();
-        }
-        folder
+    #[test]
+    fn a_file_is_known_by_its_ending() {
+        assert_eq!(kind_of_file(Path::new("Lỗi.PNG")), Some(Kind::Picture));
+        assert_eq!(kind_of_file(Path::new("notes.txt")), None);
+        assert!(is_unfinished(".unfinished 2026-12-26 14.05.09.mp4"));
     }
 
     #[test]
-    fn only_what_the_app_makes_is_listed() {
-        let folder = folder("list");
-        let mut names: Vec<String> = scan(&folder).into_iter().map(|e| e.name).collect();
-        names.sort();
-        assert_eq!(names, ["Lỗi giỏ hàng", "Quay", "Đặt hàng"]);
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn a_filter_takes_a_kind_and_a_part_of_the_name() {
-        let folder = folder("filter");
-        let filter = Filter { kind: Some(Kind::Picture), text: " GIỎ ".into() };
-        let found: Vec<Entry> = scan(&folder).into_iter().filter(|e| filter.takes(e)).collect();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].kind, Kind::Picture);
-        std::fs::remove_dir_all(folder).unwrap();
+    fn a_name_is_made_fit_for_every_system() {
+        assert_eq!(file_name("a:b/c ", 1, "png"), "a-b-c.png");
+        assert_eq!(file_name("Quay", 2, "mp4"), "Quay 2.mp4");
+        assert_eq!(file_name("Đặt hàng", 1, ""), "Đặt hàng");
     }
 
     #[test]
@@ -195,13 +140,5 @@ mod tests {
         let gone: Vec<PathBuf> = vec!["2026-12-26 14.05.09".into(), "Giỏ hàng 2026-12-26 14.05.09 2".into()];
         assert_eq!(outdated(&entries, 30, now), gone);
         assert_eq!(outdated(&entries, 0, now), Vec::<PathBuf>::new());
-    }
-
-    #[test]
-    fn a_new_file_never_takes_the_place_of_another() {
-        let folder = folder("free");
-        assert_eq!(free_path(&folder, "Quay", "mp4"), folder.join("Quay 2.mp4"));
-        assert_eq!(free_path(&folder, "a:b/c", "png"), folder.join("a-b-c.png"));
-        std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -97,7 +97,8 @@ pub struct PickScreen {
 impl PickScreen {
     pub fn new(state: Entity<PickState>, monitor: Monitor, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        keep_out(window, state.read(cx).studio.read(cx).system());
+        let system = state.read(cx).studio.read(cx).system().clone();
+        keep_out(window, &system);
         let shot = state.read(cx).picking.shot.clone();
         let start = (shot.area.left, shot.area.top);
         let local = Area { left: monitor.area.left - start.0, top: monitor.area.top - start.1, ..monitor.area };

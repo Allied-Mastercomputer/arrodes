@@ -118,6 +118,19 @@ pub fn keep_out(window: &Window, system: &System) {
     }
 }
 
+/// Puts the content of an overlay exactly over its monitor. The interface puts such a window a little too high, and a picture of
+/// the screen in it would look as if the whole screen had jumped. It is shown with the keyboard when `active`.
+pub fn cover_monitor(window: &Window, system: &System, monitor: &Monitor, active: bool, cx: &App) {
+    if active {
+        window.activate_window();
+    }
+    if let Some(number) = number(window) {
+        let (own_windows, area) = (system.own_windows.clone(), monitor.area);
+        // after the window was shown, which is on its way since the line above
+        cx.foreground_executor().spawn(async move { own_windows.place(number, area) }).detach();
+    }
+}
+
 /// Hears the mouse wherever it is in the window. An element only hears it while nothing lies over it, so a drag would end at
 /// the first tool it passes. Stands before its brothers: what lies over it comes first and can keep an event to itself.
 pub fn everywhere<E: MouseEvent>(heard: impl Fn(&E, &mut Window, &mut App) + 'static) -> impl IntoElement {

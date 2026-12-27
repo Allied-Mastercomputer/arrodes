@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use arrodes_core::port::Microphone;
 use arrodes_core::sound::{mix, Flow};
-use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
+use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
 use windows::core::w;
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 
@@ -24,8 +25,18 @@ const REST: Duration = Duration::from_millis(100);
 const READY: usize = (RATE * CHANNELS / 25) as usize;
 /// How often it looks for a device again after the old one was unplugged: every ten rests.
 const AGAIN: u32 = 10;
+/// How often it is asked whether Windows uses another device by now. The old one stays open and would be silent.
+const DEVICE: Duration = Duration::from_secs(2);
 /// A source may run this far ahead of the clock before its oldest sound is dropped.
 const MOST_AHEAD: usize = (RATE * CHANNELS / 4) as usize;
+
+/// Where sound comes from.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    Device(Direction),
+    /// What one process plays.
+    Process(u32),
+}
 
 /// One source of sound: its switch, and what it has heard and nobody has taken yet.
 struct Source {
@@ -57,24 +68,26 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Passes 16-bit sound to `out` all the time: silence when nothing is heard or everything is switched off. A source
+    /// With `app`, only what that process plays is taken of the system sound. Passes 16-bit sound to `out` all the time: silence when nothing is heard or everything is switched off. A source
     /// that fails is reported to `problem` and stays silent.
     pub fn start(
         microphone: bool,
         system: bool,
+        app: Option<u32>,
         mut out: impl FnMut(&[u8]) + Send + 'static,
         problem: impl Fn(String) + Clone + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (microphone, system) = (Source::new(microphone), Source::new(system));
         let mut threads = Vec::new();
-        for (source, direction, name) in [
-            (microphone.clone(), Direction::Capture, "microphone"),
-            (system.clone(), Direction::Render, "system sound"),
+        let machine = app.map_or(Origin::Device(Direction::Render), Origin::Process);
+        for (source, from, name) in [
+            (microphone.clone(), Origin::Device(Direction::Capture), "microphone"),
+            (system.clone(), machine, "system sound"),
         ] {
             let (stop, problem) = (stop.clone(), problem.clone());
             threads.push(std::thread::spawn(move || {
-                follow(&source, direction, &stop, |error| problem(format!("{name}: {error}")));
+                follow(&source, from, &stop, |error| problem(format!("{name}: {error}")));
             }));
         }
         let (voice, machine, stopped) = (microphone.clone(), system.clone(), stop.clone());
@@ -114,8 +127,17 @@ impl Drop for Sound {
     }
 }
 
+/// The microphone Windows uses.
+pub struct DefaultMicrophone;
+
+impl Microphone for DefaultMicrophone {
+    fn problem(&self) -> Option<String> {
+        problem()
+    }
+}
+
 /// Why the microphone cannot be heard, if so. It is only opened, not listened to.
-pub fn microphone_problem() -> Option<String> {
+fn problem() -> Option<String> {
     let _ = wasapi::initialize_mta();
     let open = || -> Result<(), WasapiError> {
         let device = DeviceEnumerator::new()?.get_default_device(Direction::Capture)?;
@@ -130,13 +152,13 @@ pub fn microphone_problem() -> Option<String> {
 
 /// Listens whenever the source is on. The device is closed while it is off, so Windows shows no microphone in use. When the
 /// device goes, as when a headset is unplugged, the one Windows uses then is taken.
-fn follow(source: &Source, direction: Direction, stop: &AtomicBool, problem: impl Fn(WasapiError)) {
+fn follow(source: &Source, from: Origin, stop: &AtomicBool, problem: impl Fn(WasapiError)) {
     let _ = wasapi::initialize_mta();
     prefer_sound();
     while !stop.load(Ordering::Relaxed) {
         if !source.on.load(Ordering::Relaxed) {
             std::thread::sleep(REST);
-        } else if let Err(error) = listen(source, direction, stop) {
+        } else if let Err(error) = listen(source, from, stop) {
             problem(error);
             for _ in 0..AGAIN {
                 if !stop.load(Ordering::Relaxed) {
@@ -154,23 +176,42 @@ fn prefer_sound() {
     let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &raw mut task) };
 }
 
-fn listen(source: &Source, direction: Direction, stop: &AtomicBool) -> Result<(), WasapiError> {
-    let device = DeviceEnumerator::new()?.get_default_device(direction)?;
-    let mut client = device.get_iaudioclient()?;
+fn listen(source: &Source, from: Origin, stop: &AtomicBool) -> Result<(), WasapiError> {
+    let (mut client, period, device) = match from {
+        Origin::Device(direction) => {
+            let device = DeviceEnumerator::new()?.get_default_device(direction)?;
+            let client = device.get_iaudioclient()?;
+            let (period, _) = client.get_device_period()?;
+            (client, period, Some((direction, device.get_id()?)))
+        }
+        // with the processes it has started; such a client has no device that could be asked for its period
+        Origin::Process(process) => (AudioClient::new_application_loopback_client(process, true)?, 0, None),
+    };
     let format = WaveFormat::new(32, 32, SampleType::Float, RATE as usize, CHANNELS as usize, None);
-    let (period, _) = client.get_device_period()?;
     let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: period };
     client.initialize_client(&format, Direction::Capture, mode, None)?;
     let event = client.set_get_eventhandle()?;
     let reader = client.get_audiocaptureclient()?;
     client.start_stream()?;
-    let mut new = VecDeque::new();
+    let (mut new, mut asked) = (VecDeque::new(), Instant::now());
     while source.on.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         // a machine that plays nothing sends no event; that is silence, not a fault
         if event.wait_for_event(200).is_ok() {
             reader.read_from_device_to_deque(&mut new)?;
             source.heard.lock().unwrap_or_else(PoisonError::into_inner).hear(&mut new);
         }
+        if asked.elapsed() >= DEVICE {
+            asked = Instant::now();
+            if device.as_ref().is_some_and(|(direction, id)| used_now(*direction).is_some_and(|now| now != *id)) {
+                arrodes_core::log::note("Windows uses another sound device, and so does the recording");
+                break;
+            }
+        }
     }
     client.stop_stream()
+}
+
+/// The device Windows uses now, if there is one.
+fn used_now(direction: Direction) -> Option<String> {
+    DeviceEnumerator::new().ok()?.get_default_device(direction).ok()?.get_id().ok()
 }

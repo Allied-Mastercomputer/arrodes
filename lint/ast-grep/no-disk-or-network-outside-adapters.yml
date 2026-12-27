@@ -1,0 +1,23 @@
+id: no-disk-or-network-outside-adapters
+language: rust
+severity: error
+message: decisions and screens do not touch the disk or the network
+note: |
+  What the core decides and what a screen shows is the same on every system. Files, settings and connections belong behind an
+  interface of the core (`port`, `repository`), with an adapter in `arrodes-common` or in the crate of a system.
+files:
+  - crates/arrodes/src/**/*.rs
+  - crates/arrodes-core/src/**/*.rs
+ignores:
+  - crates/arrodes/src/**/tests.rs
+  - crates/arrodes/src/screens/machine.rs
+  - crates/arrodes/src/screens/desk/use_cases.rs
+  - crates/arrodes/src/screens/desk/user.rs
+  - crates/arrodes-core/src/log.rs
+rule:
+  any:
+    - pattern: std::fs::$CALL
+    - pattern: std::fs::$TYPE::$CALL
+    - pattern: std::net::$CALL
+    - pattern: File::$CALL
+    - pattern: std::process::Command

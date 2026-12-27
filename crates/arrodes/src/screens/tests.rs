@@ -10,8 +10,9 @@ use am_tokens::window::{theme, COMFORTABLE};
 use am_tokens::Shade;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
+use arrodes_core::compose::Direction;
 use arrodes_core::markup::{Document, Ink, Mark, Shape, Weight};
-use arrodes_core::port::{Monitor, PortResult, Screen, Shot};
+use arrodes_core::port::{Monitor, PortResult, Program, Screen, Shot};
 use arrodes_core::settings::{Language, Source};
 use arrodes_core::steps::Action;
 use gpui_kit::{
@@ -54,6 +55,10 @@ impl Screen for Desktop {
 
     fn windows(&self) -> Vec<Area> {
         vec![REGION]
+    }
+
+    fn programs(&self) -> Vec<Program> {
+        self.windows().into_iter().map(|area| Program { window: 7, process: 70, title: "App".into(), area }).collect()
     }
 
     fn capture(&self, area: Area) -> PortResult<Shot> {
@@ -164,7 +169,7 @@ fn draw_all(album: &mut Album) {
     });
     let s = studio.clone();
     album.take("06-done", page_size, |_, cx| {
-        cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), true, cx))
+        cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), cx))
     });
     let s = studio.clone();
     album.take("07-merge", page_size, |_, cx| {
@@ -294,4 +299,37 @@ fn marks_are_not_dropped_by_one_press(cx: &mut TestAppContext) {
     assert!(told.borrow().is_empty());
     cx.simulate_keystrokes("escape");
     assert_eq!(told.borrow().len(), 1);
+}
+
+/// Pictures that are joined stand beside or below each other, whatever their shape: none reaches into the next.
+#[gpui_kit::test]
+fn joined_pictures_never_cover_each_other(cx: &mut TestAppContext) {
+    let studio = cx.update(|cx| {
+        allied_gpui::init(cx).unwrap();
+        let (system, places) = (system(&Arc::new(Asked::default())), places("joining"));
+        cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx))
+    });
+    let (screen, cx) = cx.add_window_view(|_, _| merge::MergeScreen::new(studio));
+    let page_size = cx.update(|_, cx| {
+        let part = &Look::of(cx).part;
+        size(part.window_page_width, part.window_page_height)
+    });
+    cx.simulate_resize(page_size);
+    screen.update(cx, |screen, cx| {
+        for (width, height) in [(1920, 1080), (400, 1200), (1600, 300), (1920, 1080)] {
+            screen.add(Bitmap::filled(width, height, [90, 90, 90, 255]), cx);
+        }
+    });
+    for direction in [Direction::Row, Direction::Column] {
+        screen.update(cx, |screen, cx| {
+            screen.stand(direction);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let pictures = ["picture 1", "picture 2", "picture 3", "picture 4"].map(|name| cx.debug_bounds(name).unwrap());
+        for pair in pictures.windows(2) {
+            assert!(!pair[0].is_empty());
+            assert!(!pair[0].intersects(&pair[1]), "{direction:?}: {:?} covers {:?}", pair[0], pair[1]);
+        }
+    }
 }

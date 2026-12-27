@@ -28,6 +28,18 @@ impl Area {
         (right > left && bottom > top).then(|| Self::between((left, top), (right, bottom)))
     }
 
+    /// The place of a whole window whose content is to fill this rectangle. `window` and `content` say where both are now: what
+    /// lies between them is the border the system keeps around the content, seen or not.
+    #[must_use]
+    pub fn with_border(self, window: Self, content: Self) -> Self {
+        Self {
+            left: self.left - (content.left - window.left),
+            top: self.top - (content.top - window.top),
+            width: self.width + window.width.saturating_sub(content.width),
+            height: self.height + window.height.saturating_sub(content.height),
+        }
+    }
+
     /// The same rectangle with even sides, which video encoders ask for.
     #[must_use]
     pub fn even(self) -> Self {
@@ -53,6 +65,15 @@ mod tests {
         let area = Area { left: -100, top: 1000, width: 300, height: 300 };
         assert_eq!(area.within(LEFT_MONITOR), Some(Area { left: -100, top: 1000, width: 100, height: 80 }));
         assert_eq!(Area { left: 0, ..area }.within(LEFT_MONITOR), None);
+    }
+
+    #[test]
+    fn a_window_is_larger_than_its_content_by_its_border() {
+        let window = Area { left: 100, top: 50, width: 406, height: 303 };
+        let content = Area { left: 103, top: 50, width: 400, height: 300 };
+        let wanted = Area { left: -1500, top: 900, width: 700, height: 60 };
+        assert_eq!(wanted.with_border(window, content), Area { left: -1503, top: 900, width: 706, height: 63 });
+        assert_eq!(wanted.with_border(content, content), wanted, "nothing is added without a border");
     }
 
     #[test]

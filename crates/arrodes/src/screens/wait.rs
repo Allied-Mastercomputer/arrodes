@@ -7,7 +7,7 @@ use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{div, Context, Entity, IntoElement, ParentElement, Render, Styled, Window};
 
 use super::place::View;
-use super::support::{keep_out, number};
+use super::support::{cover_monitor, keep_out, number};
 use crate::studio::Studio;
 
 pub struct WaitScreen {
@@ -20,6 +20,7 @@ impl WaitScreen {
         cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
         let system = studio.read(cx).system().clone();
         keep_out(window, &system);
+        cover_monitor(window, &system, monitor, false, cx);
         if let Some(number) = number(window) {
             system.own_windows.let_clicks_through(number, true);
         }

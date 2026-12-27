@@ -3,19 +3,39 @@
 use arrodes_core::area::Area;
 use arrodes_core::port::OwnWindows;
 use windows::core::BOOL;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, PostMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE,
-    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_SYSCOMMAND,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, PostMessageW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, HTCAPTION,
+    HWND_TOPMOST, LWA_ALPHA, SC_MOVE, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_SYSCOMMAND, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 /// A place left of and above the window: -1, -1 as the two halves of the number.
 pub const OUTSIDE: LPARAM = LPARAM(0xFFFF_FFFF);
+
+/// Where a window and its content are now. The system keeps a border left of, right of and under the content, even around a
+/// window that shows none.
+fn window_and_content(window: HWND) -> Option<(Area, Area)> {
+    let (mut outer, mut inner, mut corner) = (RECT::default(), RECT::default(), POINT::default());
+    // SAFETY: the pointers live for the calls; a wrong handle makes them fail.
+    unsafe {
+        GetWindowRect(window, &raw mut outer).ok()?;
+        GetClientRect(window, &raw mut inner).ok()?;
+        ClientToScreen(window, &raw mut corner).ok().ok()?;
+    }
+    let content = Area::between((corner.x, corner.y), (corner.x + inner.right, corner.y + inner.bottom));
+    Some((Area::between((outer.left, outer.top), (outer.right, outer.bottom)), content))
+}
+
+/// The place of the whole window when its content is to fill `area`.
+fn around(window: HWND, area: Area) -> Area {
+    window_and_content(window).map_or(area, |(outer, content)| area.with_border(outer, content))
+}
 
 /// The windows of this process.
 pub struct AppWindows;
@@ -23,34 +43,47 @@ pub struct AppWindows;
 impl OwnWindows for AppWindows {
     /// On a Windows older than version 2004 this has no effect, and the window is seen in recordings.
     fn hide_from_capture(&self, window: isize) {
+        // whoever looks from afar sees a recording of the screen, and could not see or press this window at all
+        // SAFETY: a plain call.
+        if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
+            return;
+        }
         // SAFETY: a wrong handle only makes the call fail.
         let _ = unsafe { SetWindowDisplayAffinity(HWND(window as *mut _), WDA_EXCLUDEFROMCAPTURE) };
     }
 
     fn place(&self, window: isize, area: Area) {
-        let (width, height) = (area.width.cast_signed(), area.height.cast_signed());
-        // SAFETY: a wrong handle only makes the call fail.
-        let _ = unsafe {
-            let window = HWND(window as *mut _);
-            SetWindowPos(window, None, area.left, area.top, width, height, SWP_NOACTIVATE | SWP_NOZORDER)
-        };
+        let window = HWND(window as *mut _);
+        // a second time when the border changed on the way, as on a monitor with another scale
+        for _ in 0..2 {
+            let whole = around(window, area);
+            let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
+            // SAFETY: a wrong handle only makes the call fail.
+            let _ = unsafe {
+                SetWindowPos(window, None, whole.left, whole.top, width, height, SWP_NOACTIVATE | SWP_NOZORDER)
+            };
+            if window_and_content(window).is_none_or(|(_, content)| content == area) {
+                break;
+            }
+        }
     }
 
     fn resize(&self, window: isize, width: u32, height: u32) {
-        let (width, height) = (width.cast_signed(), height.cast_signed());
+        let window = HWND(window as *mut _);
+        let whole = around(window, Area { left: 0, top: 0, width, height });
+        let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
         // SAFETY: a wrong handle only makes the call fail.
-        let _ = unsafe {
-            let window = HWND(window as *mut _);
-            SetWindowPos(window, None, 0, 0, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE)
-        };
+        let _ = unsafe { SetWindowPos(window, None, 0, 0, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE) };
     }
 
     fn show_quietly(&self, window: isize, area: Area) {
-        let (width, height) = (area.width.cast_signed(), area.height.cast_signed());
+        let window = HWND(window as *mut _);
+        let whole = around(window, area);
+        let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
         // SAFETY: a wrong handle only makes the call fail.
         let _ = unsafe {
-            let (window, how) = (HWND(window as *mut _), SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            SetWindowPos(window, Some(HWND_TOPMOST), area.left, area.top, width, height, how)
+            let how = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            SetWindowPos(window, Some(HWND_TOPMOST), whole.left, whole.top, width, height, how)
         };
     }
 

@@ -87,7 +87,7 @@ fn read(system: &System, entry: &Entry) -> Thumb {
         }
         Kind::Steps => {
             let first = system.files.load_picture(&entry.path.join(Steps::picture_name(0)));
-            let files = std::fs::read_dir(&entry.path).map_or(0, |all| all.flatten().count());
+            let files = system.library.count(&entry.path);
             (first, files.saturating_sub(1).to_string())
         }
     };

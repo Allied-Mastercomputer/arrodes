@@ -1,14 +1,16 @@
 //! The studio with a system that only pretends, so its decisions are tested without a screen.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Mutex;
 
+use arrodes_common::{Folders, SettingsFile};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::cue::Cue;
+use arrodes_core::health::Health;
 use arrodes_core::port::{
-    Clipboard, Files, Films, Lettering, Letters, OwnWindows, Recorder, Screen, Speaker, TrayWords, Watcher,
+    Browser, Browsers, Clipboard, Files, Films, Lettering, Letters, Microphone, OwnWindows, Program, Recorder, Screen,
+    Speaker, TabRecording, TrayWords, Watcher,
 };
 use arrodes_core::settings::Hotkeys;
 use gpui_kit::{AppContext, Entity, TestAppContext};
@@ -42,6 +44,10 @@ impl Screen for Pretend {
 
     fn windows(&self) -> Vec<Area> {
         vec![Area { left: 150, top: 50, width: 100, height: 100 }]
+    }
+
+    fn programs(&self) -> Vec<Program> {
+        self.windows().into_iter().map(|area| Program { window: 7, process: 70, title: "App".into(), area }).collect()
     }
 
     fn capture(&self, area: Area) -> PortResult<Shot> {
@@ -95,6 +101,15 @@ impl Take for PretendTake {
         false
     }
 
+    fn hide_app(&mut self, hide: bool) -> PortResult<()> {
+        self.0.note(if hide { "hide the app" } else { "show the app" });
+        Ok(())
+    }
+
+    fn health(&self) -> Health {
+        Health::default()
+    }
+
     fn finish(self: Box<Self>) -> PortResult<Report> {
         self.0.note("finish");
         Ok(Report { path: "video.mp4".into(), length: Duration::from_secs(1), problems: Vec::new() })
@@ -107,16 +122,38 @@ impl Recorder for Pretend {
         Ok(Box::new(PretendTake(self.0.clone())))
     }
 
-    fn microphone_problem(&self) -> Option<String> {
-        None
-    }
-
     fn keep(&self, _: RecordPlan, _: Duration) -> PortResult<Box<dyn Replay>> {
         Err(PortError::Unsupported)
     }
 }
 
+impl Microphone for Pretend {
+    fn problem(&self) -> Option<String> {
+        None
+    }
+}
+
+impl Browsers for Pretend {
+    fn all(&self) -> Vec<Browser> {
+        Vec::new()
+    }
+
+    fn open(&self, _: &Browser, _: &str) -> PortResult<()> {
+        Err(PortError::Unsupported)
+    }
+}
+
+impl TabRecording for Pretend {
+    fn start(&self, _: &Browser, _: RecordPlan) -> PortResult<Box<dyn Take>> {
+        Err(PortError::Unsupported)
+    }
+}
+
 impl Films for Pretend {
+    fn copy(&self, _: &[&Path], _: &Path) -> PortResult<Duration> {
+        Err(PortError::Unsupported)
+    }
+
     fn open(&self, _: &Path) -> PortResult<Film> {
         Ok(Film { length: Duration::from_secs(144), width: 1280, height: 720 })
     }
@@ -238,6 +275,11 @@ pub fn system(asked: &Arc<Asked>) -> System {
         clipboard: pretend.clone(),
         letters: pretend.clone(),
         recorder: pretend.clone(),
+        microphone: pretend.clone(),
+        browsers: pretend.clone(),
+        tabs: pretend.clone(),
+        library: Arc::new(Folders),
+        settings: Arc::new(SettingsFile),
         films: pretend.clone(),
         watcher: pretend.clone(),
         files: pretend.clone(),
@@ -420,7 +462,7 @@ fn a_recording_is_paused_switched_and_finished(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let asked = stage.asked.all();
     let order: Vec<&str> = asked.iter().map(String::as_str).filter(|a| !a.starts_with("record")).collect();
-    assert_eq!(order, ["pause false", "pause true", "keys false", "finish", "copy file"]);
+    assert_eq!(order, ["pause false", "pause true", "keys false", "finish"]);
     assert!(stage.studio.read_with(cx, |studio, _| studio.session().is_idle() && studio.plan().is_none()));
 }
 
@@ -449,7 +491,9 @@ fn a_known_target_needs_no_picking(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let (asked, events) = (stage.asked.all(), stage.events.borrow());
-    assert!(asked.contains(&"copy 100x80".to_owned()) && asked.contains(&"copy 300x100".to_owned()), "{asked:?}");
+    assert!(asked.contains(&"copy 300x100".to_owned()), "what was taken last is on the clipboard: {asked:?}");
+    let names: HashSet<&String> = asked.iter().filter(|a| a.starts_with("name ")).collect();
+    assert_eq!(names.len(), 2, "two pictures in one second are two files: {asked:?}");
     assert!(!events.iter().any(|e| matches!(e, StudioEvent::PickingStarted(_))));
 }
 

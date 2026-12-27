@@ -2,7 +2,7 @@
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::port::{Monitor, PortError, PortResult, Screen, Shot};
+use arrodes_core::port::{Monitor, PortError, PortResult, Program, Screen, Shot};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
@@ -44,6 +44,17 @@ impl Screen for Desktop {
         handles.into_iter().filter_map(visible_frame).collect()
     }
 
+    fn programs(&self) -> Vec<Program> {
+        let mut handles: Vec<HWND> = Vec::new();
+        // SAFETY: as in `monitors`.
+        let _ = unsafe { EnumWindows(Some(collect_window), pointer_to(&mut handles)) };
+        let about = |window: HWND| {
+            let area = visible_frame(window)?;
+            Some(Program { window: window.0 as u64, process: process_of(window), title: title_of(window), area })
+        };
+        handles.into_iter().filter_map(about).collect()
+    }
+
     fn capture(&self, area: Area) -> PortResult<Shot> {
         let canvas = Canvas::new(area)?;
         canvas.copy_screen()?;
@@ -57,18 +68,10 @@ impl Screen for Desktop {
     }
 
     fn front_title(&self) -> Option<String> {
-        let (mut process, mut title) = (0, [0_u16; 256]);
-        // SAFETY: the calls only read; the title goes into a buffer passed with its length.
-        let length = unsafe {
-            let window = GetForegroundWindow();
-            GetWindowThreadProcessId(window, Some(&raw mut process));
-            if process == GetCurrentProcessId() {
-                return None;
-            }
-            GetWindowTextW(window, &mut title)
-        };
-        let title = String::from_utf16_lossy(&title[..usize::try_from(length).ok()?.min(title.len())]);
-        (!title.trim().is_empty()).then(|| title.trim().to_owned())
+        // SAFETY: the calls only read.
+        let (window, own) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
+        let title = title_of(window);
+        (process_of(window) != own && !title.is_empty()).then_some(title)
     }
 
     fn pointer(&self) -> (i32, i32) {
@@ -77,6 +80,27 @@ impl Screen for Desktop {
         let _ = unsafe { GetCursorPos(&raw mut place) };
         (place.x, place.y)
     }
+}
+
+/// The number of the process a window belongs to; zero for a window that is gone.
+pub fn process_of(window: HWND) -> u32 {
+    let mut process = 0;
+    // SAFETY: the pointer lives for the call.
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
+    process
+}
+
+fn title_of(window: HWND) -> String {
+    let mut title = [0_u16; 256];
+    // SAFETY: the title goes into a buffer passed with its length.
+    let length = unsafe { GetWindowTextW(window, &mut title) };
+    let length = usize::try_from(length).unwrap_or_default().min(title.len());
+    String::from_utf16_lossy(&title[..length]).trim().to_owned()
+}
+
+/// Where a window is seen, without its invisible border.
+pub fn frame_of(window: HWND) -> Option<Area> {
+    attribute::<RECT>(window, DWMWA_EXTENDED_FRAME_BOUNDS).map(area_of)
 }
 
 fn pointer_to<T>(list: &mut Vec<T>) -> LPARAM {
@@ -127,16 +151,14 @@ fn attribute<T: Default>(window: HWND, which: DWMWINDOWATTRIBUTE) -> Option<T> {
 
 /// The place of a window as a person sees it, without its invisible border. The app's own windows are left out.
 fn visible_frame(window: HWND) -> Option<Area> {
-    let mut process = 0;
+    let process = process_of(window);
     // SAFETY: the calls only read the state of a window; one that is gone makes them fail.
-    let shown = unsafe {
-        GetWindowThreadProcessId(window, Some(&raw mut process));
-        IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && process != GetCurrentProcessId()
-    };
+    let shown =
+        unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && process != GetCurrentProcessId() };
     if !shown || attribute::<u32>(window, DWMWA_CLOAKED).is_some_and(|cloaked| cloaked != 0) {
         return None;
     }
-    let area = area_of(attribute::<RECT>(window, DWMWA_EXTENDED_FRAME_BOUNDS)?);
+    let area = frame_of(window)?;
     (area.width >= SMALLEST_WINDOW && area.height >= SMALLEST_WINDOW).then_some(area)
 }
 

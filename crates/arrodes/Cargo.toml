@@ -24,6 +24,7 @@ embed-resource = "3"
 arrodes-windows.workspace = true
 
 [dev-dependencies]
+arrodes-common.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]

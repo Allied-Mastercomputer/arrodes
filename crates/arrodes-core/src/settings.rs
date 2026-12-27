@@ -1,7 +1,7 @@
 //! What the person has set, kept in a TOML file. A missing or unknown entry takes its default, so an older or newer file
 //! still opens.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -277,25 +277,18 @@ pub enum SettingsError {
 }
 
 impl Settings {
-    /// The settings in `path`, or the defaults when there is no such file yet.
-    pub fn load(path: &Path) -> Result<Self, SettingsError> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|source| SettingsError::Read { path: path.to_owned(), source }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(source) => Err(SettingsError::File { path: path.to_owned(), source }),
-        }
+    /// Reads them from a text; what it does not name is as usual.
+    ///
+    /// # Errors
+    /// When it is not such a text.
+    pub fn from_text(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
     }
 
-    /// Writes a new file and puts it in place of the old one, so a crash never leaves half a file.
-    pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
-        let text = toml::to_string_pretty(self)?;
-        let new = path.with_extension("new");
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&new, text))
-            .and_then(|()| std::fs::rename(&new, path));
-        written.map_err(|source| SettingsError::File { path: path.to_owned(), source })
+    /// # Errors
+    /// When they cannot be written as a text.
+    pub fn to_text(&self) -> Result<String, SettingsError> {
+        Ok(toml::to_string_pretty(self)?)
     }
 
     #[must_use]

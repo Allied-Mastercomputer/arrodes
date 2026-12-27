@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Badge, Button, ButtonSize, Icon, Look, Note, NoteTone, OptionList, OptionRow, Segmented, Styling, Switch, Toast,
-    Tone, TrimStrip, WindowBar, WindowFrame,
+    Button, ButtonSize, Icon, Look, Note, NoteTone, OptionList, OptionRow, Segmented, Styling, Switch, Toast, Tone,
+    TrimStrip, WindowBar, WindowFrame,
 };
 use arrodes_core::export::{Choice, Format};
 use gpui_kit::{
@@ -63,11 +63,10 @@ pub struct DoneScreen {
 impl EventEmitter<DoneEvent> for DoneScreen {}
 
 impl DoneScreen {
-    /// `copied`: the video was just made and is on the clipboard. One from the library is not.
-    pub fn new(studio: Entity<Studio>, path: PathBuf, copied: bool, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(studio: Entity<Studio>, path: PathBuf, cx: &mut Context<'_, Self>) -> Self {
         let screen = cx.weak_entity();
         let reading = path.clone();
-        let size = std::fs::metadata(&path).map_or(0, |about| about.len());
+        let size = studio.read(cx).system().library.size(&path);
         studio.update(cx, |studio, cx| {
             let (limit, fit, fps) = (studio.settings().limit(), studio.settings().fit_limit, studio.settings().fps);
             studio.read_film(reading, STRIP, HEIGHT, cx, move |_, read, cx| {
@@ -75,11 +74,10 @@ impl DoneScreen {
                     if let Some((film, pictures)) = read {
                         // the video as it is would be refused, so it has to be made smaller first
                         screen.as_it_is = !fit || size <= limit;
-                        screen.copied &= screen.as_it_is;
                         screen.choice = Some(Choice::new(film.length, limit, fit, fps));
                         screen.strip = pictures.iter().map(to_image).collect();
                     } else {
-                        (screen.unreadable, screen.copied) = (true, false);
+                        screen.unreadable = true;
                     }
                     cx.notify();
                 });
@@ -90,7 +88,7 @@ impl DoneScreen {
             path,
             choice: None,
             strip: Vec::new(),
-            copied,
+            copied: false,
             as_it_is: true,
             touched: false,
             writing: false,
@@ -307,7 +305,6 @@ impl Render for DoneScreen {
             }
         };
         let title = title_bar(name, close, cx);
-        let title = if self.copied { title.status(Badge::done(words.video_copied())) } else { title };
         let ready = self.choice.as_ref().is_some_and(|choice| choice.plan().is_some()) && !self.writing;
         let copy = if self.writing {
             words.writing()

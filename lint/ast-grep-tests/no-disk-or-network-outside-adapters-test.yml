@@ -1,0 +1,9 @@
+id: no-disk-or-network-outside-adapters
+valid:
+  - |
+    fn f() { system.library.remove(&path) }
+invalid:
+  - |
+    fn f() { let _ = std::fs::remove_file(&path); }
+  - |
+    fn f() { let file = File::create(path); }

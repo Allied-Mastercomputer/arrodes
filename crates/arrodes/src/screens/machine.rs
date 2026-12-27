@@ -9,15 +9,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arrodes_common::{Folders, SettingsFile};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::cue::Cue;
 use arrodes_core::export::ExportPlan;
+use arrodes_core::health::Health;
+use arrodes_core::library::Entry;
 use arrodes_core::port::{
-    Call, Clipboard, Extras, Files, Film, Films, Lettering, Letters, Monitor, OwnWindows, PortError, PortResult,
-    RecordPlan, Recorder, Replay, Report, Screen, Shell, Shot, Speaker, System, Take, TrayWords, Watcher,
+    Browser, Browsers, Call, Clipboard, Extras, Files, Film, Films, Lettering, Letters, Microphone, Monitor,
+    OwnWindows, PortError, PortResult, Program, RecordPlan, Recorder, Replay, Report, Screen, Shell, Shot, Speaker,
+    System, TabRecording, Take, TrayWords, Watcher,
 };
+use arrodes_core::repository::LibraryRepository;
 use arrodes_core::settings::{Deed, Hotkeys};
 use arrodes_core::steps::Action;
 
@@ -44,6 +49,8 @@ pub struct Machine {
     did: Mutex<Vec<String>>,
     tell: Mutex<Option<Tell>>,
     pub faults: Faults,
+    /// How a running recording is doing.
+    pub health: Mutex<Health>,
     pub two_monitors: AtomicBool,
     /// The title of the window in front.
     pub front: Mutex<Option<String>>,
@@ -116,6 +123,11 @@ impl Machine {
             clipboard: all.clone(),
             letters: all.clone(),
             recorder: all.clone(),
+            microphone: all.clone(),
+            browsers: all.clone(),
+            tabs: all.clone(),
+            library: all.clone(),
+            settings: Arc::new(SettingsFile),
             films: all.clone(),
             watcher: all.clone(),
             files: all.clone(),
@@ -154,6 +166,10 @@ impl Screen for Parts {
 
     fn windows(&self) -> Vec<Area> {
         vec![REGION]
+    }
+
+    fn programs(&self) -> Vec<Program> {
+        self.windows().into_iter().map(|area| Program { window: 7, process: 70, title: "App".into(), area }).collect()
     }
 
     fn capture(&self, area: Area) -> PortResult<Shot> {
@@ -217,6 +233,15 @@ impl Take for Recording {
         is(&self.0.faults.recording_dies)
     }
 
+    fn hide_app(&mut self, hide: bool) -> PortResult<()> {
+        self.0.note(if hide { "hide the app" } else { "show the app" });
+        Ok(())
+    }
+
+    fn health(&self) -> Health {
+        *self.0.health.lock().unwrap()
+    }
+
     fn finish(self: Box<Self>) -> PortResult<Report> {
         self.0.note("finish");
         self.0.write(&self.1)?;
@@ -239,15 +264,19 @@ impl Recorder for Parts {
         if is(&self.0.faults.no_recording) {
             return Err(PortError::failed("screen capture", "refused"));
         }
+        if let Some(app) = plan.app {
+            self.0.note(format!(
+                "app {} part {:?} own sound {}",
+                app.window,
+                app.part.in_window((800, 420)),
+                app.own_sound
+            ));
+        }
         self.0.note(format!(
             "record {}x{} microphone {} {} fps",
             plan.area.width, plan.area.height, plan.extras.microphone, plan.fps
         ));
         Ok(Box::new(Recording(self.0.clone(), plan.path)))
-    }
-
-    fn microphone_problem(&self) -> Option<String> {
-        is(&self.0.faults.no_microphone).then(|| "none".to_owned())
     }
 
     fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>> {
@@ -262,7 +291,75 @@ impl Recorder for Parts {
     }
 }
 
+impl Microphone for Parts {
+    fn problem(&self) -> Option<String> {
+        is(&self.0.faults.no_microphone).then(|| "none".to_owned())
+    }
+}
+
+impl Browsers for Parts {
+    fn all(&self) -> Vec<Browser> {
+        vec![Browser { name: "Chrome", program: "chrome.exe".into(), windows: vec!["Shop".into()] }]
+    }
+
+    fn open(&self, browser: &Browser, _: &str) -> PortResult<()> {
+        self.0.note(format!("open {}", browser.name));
+        Ok(())
+    }
+}
+
+impl TabRecording for Parts {
+    fn start(&self, browser: &Browser, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
+        self.0.note(format!("record a tab of {}", browser.name));
+        Ok(Box::new(Recording(self.0.clone(), plan.path)))
+    }
+}
+
+/// Real files in the folders of a test, on a disk with as much room as the test wants.
+impl LibraryRepository for Parts {
+    fn all(&self, folders: &[PathBuf]) -> Vec<Entry> {
+        Folders.all(folders)
+    }
+
+    fn cut_off(&self, folder: &Path) -> Vec<PathBuf> {
+        Folders.cut_off(folder)
+    }
+
+    fn free_path(&self, folder: &Path, name: &str, extension: &str) -> PathBuf {
+        Folders.free_path(folder, name, extension)
+    }
+
+    fn save_text(&self, path: &Path, text: &str) -> PortResult<()> {
+        Folders.save_text(path, text)
+    }
+
+    fn remove(&self, path: &Path) -> PortResult<()> {
+        Folders.remove(path)
+    }
+
+    fn size(&self, path: &Path) -> u64 {
+        Folders.size(path)
+    }
+
+    fn count(&self, folder: &Path) -> usize {
+        Folders.count(folder)
+    }
+
+    fn free(&self, _: &Path) -> Option<u64> {
+        self.0.health.lock().unwrap().free
+    }
+}
+
 impl Films for Parts {
+    fn copy(&self, parts: &[&Path], to: &Path) -> PortResult<Duration> {
+        self.0.note("rescue a video");
+        if parts.iter().all(|part| std::fs::read(part).is_ok_and(|bytes| bytes == b"whole")) {
+            self.0.write(to)?;
+            return Ok(Duration::from_secs(60));
+        }
+        Err(PortError::failed("video file", "nothing in it"))
+    }
+
     fn open(&self, _: &Path) -> PortResult<Film> {
         if is(&self.0.faults.unreadable) {
             return Err(PortError::failed("video", "damaged"));

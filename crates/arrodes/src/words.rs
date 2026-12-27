@@ -66,7 +66,7 @@ words! {
     copy: "Chép", "Copy";
     copied: "Đã chép", "Copied";
     undo: "Lấy lại", "Undo";
-    copied_text: "Đã chép, Ctrl + V để dán", "Copied; press Ctrl + V to paste";
+    copied_text: "Đã chép chữ", "Text copied";
     drop_changes: "Chưa lưu bản đã chỉnh. Đóng luôn?", "The changed version is not saved. Close anyway?";
     close_anyway: "Đóng", "Close";
     done_hint: "Kéo cạnh để đổi vùng. Xong là chép và lưu vào Ảnh\\Arrodes; Esc để hủy", "Pull an edge to change the region. Done copies it and saves it in Pictures\\Arrodes; Esc cancels";
@@ -136,8 +136,13 @@ words! {
     light: "Sáng", "Light";
     open_arrodes: "Mở Arrodes", "Open Arrodes";
     quit: "Thoát", "Quit";
-    video_ready: "Đã chép video, Ctrl + V để gửi", "Video copied; press Ctrl + V to send it";
+    video_ready: "Video đã xuất xong", "The video is ready";
     steps_saved: "Đã lưu các bước", "Steps saved";
+    disk_is_full: "Ổ đĩa sắp đầy nên không quay được. Hãy xóa bớt file rồi thử lại", "The disk is almost full, so nothing can be recorded. Make room and try again";
+    stopped_for_disk: "Ổ đĩa sắp đầy nên đã dừng quay. Phần đã quay vẫn được giữ", "The disk is almost full, so the recording was ended. What was recorded is kept";
+    too_slow: "Máy không kịp, video bị giật", "This machine is too slow; pictures are missing";
+    app_is_hidden: "App đang thu nhỏ, video giữ hình cuối", "The app is minimised; the video holds its last picture";
+    disk_is_scarce: "Ổ đĩa sắp đầy", "The disk is almost full";
     recording_ended: "Quay đã tự dừng, phần đã quay vẫn được giữ", "The recording ended by itself; what was recorded is kept";
     failed: "Không làm được", "That did not work";
     get_ready: "Chuẩn bị quay", "Get ready";
@@ -155,8 +160,8 @@ words! {
     undo_key: "Hoàn tác (Ctrl Z)", "Undo (Ctrl Z)";
     redo_key: "Làm lại (Ctrl Y)", "Redo (Ctrl Y)";
     cancel_key: "Hủy (Esc)", "Cancel (Esc)";
-    drag_or_paste: "Kéo ảnh thả vào chat, hoặc Ctrl + V", "Drag it into a chat, or press Ctrl + V";
-    paste_it: "Ctrl + V để gửi", "Press Ctrl + V to send it";
+    drag_or_paste: "Kéo ảnh thả vào chat", "Drag it into a chat";
+    in_videos: "Nằm trong thư mục Video", "In the Videos folder";
     join: "Ghép", "Join";
     copied_and_saved: "Đã chép và lưu", "Copied and saved";
     hide_this: "Ẩn thẻ này", "Hide this card";
@@ -174,7 +179,6 @@ words! {
     video_mp4: "Video MP4", "MP4 video";
     picture_gif: "Ảnh GIF", "GIF picture";
     picture_height: "Độ phân giải", "Resolution";
-    video_copied: "Đã chép, Ctrl + V để gửi", "Copied; press Ctrl + V to send it";
     writing: "Đang xuất…", "Exporting…";
     saving_video: "Đang lưu video…", "Saving the video…";
     copy_and_save: "Chép và lưu", "Copy and save";
@@ -276,9 +280,9 @@ impl Words {
     #[must_use]
     pub fn copied_files(self, n: usize) -> String {
         if n == 1 {
-            return self.video_copied().to_owned();
+            return self.copied().to_owned();
         }
-        say!(self, "Đã chép {n} file, Ctrl + V để gửi", "Copied {n} files; press Ctrl + V to send them")
+        say!(self, "Đã chép {n} file", "Copied {n} files")
     }
 
     #[must_use]
@@ -301,8 +305,13 @@ impl Words {
         format!("{} · {fps} fps", self.recording())
     }
 
+    #[must_use]
+    pub fn rescued(self, n: usize) -> String {
+        say!(self, "Đã cứu {n} video quay dở lần trước", "Rescued {n} recording(s) that were cut off last time")
+    }
+
     pub fn saved_moments(self, n: u64) -> String {
-        say!(self, "Đã lưu và chép {n} giây vừa rồi", "The last {n} s are saved and copied")
+        say!(self, "Đã lưu {n} giây vừa rồi", "The last {n} s are saved")
     }
 
     #[must_use]

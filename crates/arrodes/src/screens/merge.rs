@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use allied_gpui::{Badge, Button, ButtonSize, CountBadge, Icon, Look, Segmented, Switch, Tone, WindowBar, WindowFrame};
+use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::compose::{Direction, Layout};
+use arrodes_core::compose::{Direction, Layout, Sizing};
 use arrodes_core::markup::{Document, Ink};
 use gpui_kit::{
-    div, img, prelude::FluentBuilder, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathPromptOptions, Render, RenderImage,
-    Styled, StyledImage, Window,
+    div, img, prelude::FluentBuilder, relative, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathPromptOptions, Render,
+    RenderImage, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 
 use super::marks;
@@ -48,6 +49,11 @@ impl MergeScreen {
         Self { studio, pieces: Vec::new(), direction, gap: 1, numbered: true, held: None, copied: false }
     }
 
+    #[cfg(test)]
+    pub fn stand(&mut self, direction: Direction) {
+        self.direction = direction;
+    }
+
     pub fn add(&mut self, picture: Bitmap, cx: &mut Context<'_, Self>) {
         let image = to_image(&picture.fitted(SHOWN, SHOWN));
         self.pieces.push(Piece { picture: Arc::new(picture), image });
@@ -65,7 +71,7 @@ impl MergeScreen {
         then: impl FnOnce(&mut Self, Bitmap, &mut Context<'_, Self>) + 'static,
     ) {
         let pictures = self.pieces.iter().map(|piece| piece.picture.clone()).collect();
-        let layout = Layout { direction: self.direction, gap: GAPS[self.gap], numbered: self.numbered };
+        let layout = self.layout();
         let screen = cx.weak_entity();
         self.studio.update(cx, |studio, cx| {
             studio.join_pictures(pictures, layout, cx, move |_, joined, cx| {
@@ -79,6 +85,26 @@ impl MergeScreen {
                 });
             });
         });
+    }
+
+    fn layout(&self) -> Layout {
+        let (direction, gap) = (self.direction, GAPS[self.gap]);
+        Layout { direction, sizing: Sizing::default(), gap, numbered: self.numbered }
+    }
+
+    /// The pictures as they will be joined, as wide as the window. A row is always seen whole, a high column is scrolled.
+    fn preview(&self, cx: &mut Context<'_, Self>) -> Option<impl IntoElement> {
+        let sizes: Vec<_> = self.pieces.iter().map(|p| (p.picture.width(), p.picture.height())).collect();
+        let places = self.layout().places(&sizes)?;
+        let whole = (places.width, places.height);
+        let pieces: Vec<_> = places
+            .pictures
+            .iter()
+            .zip(&self.pieces)
+            .enumerate()
+            .map(|(i, (at, p))| self.piece(i, p, *at, whole, cx))
+            .collect();
+        Some(div().relative().w_full().aspect_ratio(part_of(places.width, places.height)).children(pieces))
     }
 
     /// Asks for picture files and adds them.
@@ -99,7 +125,15 @@ impl MergeScreen {
         .detach();
     }
 
-    fn piece(&self, index: usize, piece: &Piece, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// A picture at its place on a sheet of the size `whole`.
+    fn piece(
+        &self,
+        index: usize,
+        piece: &Piece,
+        at: Area,
+        whole: (u32, u32),
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
         let look = Look::of(cx);
         let words = self.studio.read(cx).words();
         let held = self.held == Some(index);
@@ -111,10 +145,11 @@ impl MergeScreen {
         div()
             .id(("piece", index))
             .debug_selector(|| format!("piece {}", index + 1))
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
+            .absolute()
+            .left(relative(part_of(at.left.unsigned_abs(), whole.0)))
+            .top(relative(part_of(at.top.unsigned_abs(), whole.1)))
+            .w(relative(part_of(at.width, whole.0)))
+            .h(relative(part_of(at.height, whole.1)))
             .cursor_grab()
             .when(held, |piece| piece.opacity(look.opacity.disabled))
             .on_mouse_down(
@@ -134,7 +169,12 @@ impl MergeScreen {
                     screen.changed(cx);
                 }
             }))
-            .child(img(piece.image.clone()).size_full().object_fit(ObjectFit::Contain))
+            .child(
+                img(piece.image.clone())
+                    .debug_selector(|| format!("picture {}", index + 1))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            )
             .when(self.numbered, |piece| {
                 piece.child(div().absolute().left(look.density.inset).top(look.density.inset).child(CountBadge {
                     value: index + 1,
@@ -163,9 +203,8 @@ impl Render for MergeScreen {
         let words = self.studio.read(cx).words();
         let title = title_bar(words.merge(), |window, _| window.remove_window(), cx);
         let title = if self.copied { title.status(Badge::done(words.copied_and_saved())) } else { title };
-        let gap = [None, Some(d.row_gap), Some(d.section_gap)][self.gap];
-        let pieces: Vec<_> = self.pieces.iter().enumerate().map(|(i, p)| self.piece(i, p, cx)).collect();
-        let few = pieces.is_empty();
+        let few = self.pieces.is_empty();
+        let preview = self.preview(cx);
         let top = WindowBar::top()
             .child(Segmented::new(
                 "direction",
@@ -231,14 +270,10 @@ impl Render for MergeScreen {
             .child(top)
             .child(
                 div()
-                    .id("pieces")
-                    .flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .p(d.panel_padding)
                     .bg(c.surface_sunken)
-                    .when(self.direction == Direction::Column, Styled::flex_col)
-                    .when_some(gap, Styled::gap)
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|screen, _: &MouseUpEvent, _, cx| {
@@ -246,8 +281,23 @@ impl Render for MergeScreen {
                             cx.notify();
                         }),
                     )
-                    .children(pieces),
+                    // held at its four edges, so its size is known and a part of it can be counted
+                    .child(
+                        div()
+                            .id("pieces")
+                            .absolute()
+                            .inset_0()
+                            .p(d.panel_padding)
+                            .overflow_y_scroll()
+                            .children(preview),
+                    ),
             )
             .child(bottom)
     }
+}
+
+fn part_of(part: u32, whole: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss, reason = "a picture has a few thousand pixels a side")]
+    let part = part as f32 / whole.max(1) as f32;
+    part
 }

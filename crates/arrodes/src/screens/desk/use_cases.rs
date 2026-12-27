@@ -2,7 +2,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use arrodes_core::health::Health;
 use arrodes_core::port::Call;
+use arrodes_core::settings::Source;
 use arrodes_core::steps::Action;
 use gpui_kit::TestAppContext;
 
@@ -10,6 +12,7 @@ use super::user::User;
 use super::*;
 use crate::screens::tests::MONITOR;
 use crate::studio::tests::places_left;
+use crate::studio::Warning;
 
 const PICK: Slot = Slot::Pick(1);
 
@@ -229,7 +232,7 @@ fn record_pause_and_stop(cx: &mut TestAppContext) {
     user.got(&["pause", "go on"]);
     user.presses(Slot::Bar, "Stop");
     user.sees(&["Done"]);
-    user.got(&["finish", "copy files mp4"]);
+    user.got(&["finish"]);
     assert_eq!(count(&mut user), 1);
 }
 
@@ -324,7 +327,7 @@ fn keep_and_save_the_last_moments(cx: &mut TestAppContext) {
     user.presses(Slot::Replay, "60 s");
     user.got(&["keep 60 s"]);
     user.presses(Slot::Replay, "Save the last 60 s");
-    user.got(&["save the last 60 s", "copy files mp4"]);
+    user.got(&["save the last 60 s"]);
     user.presses(Slot::Replay, "View and trim");
     user.sees(&["Done", "Home"]);
     user.presses(Slot::Home, "Save the last moments");
@@ -522,6 +525,85 @@ fn a_recording_that_ends_by_itself_is_kept(cx: &mut TestAppContext) {
     user.machine.faults.recording_dies.store(true, Ordering::Relaxed);
     user.waits(1);
     user.sees(&["Done", "Notice"]);
+}
+
+/// The window lies at 240, 160 and is 800 x 420 large.
+#[gpui_kit::test]
+fn one_app_is_recorded_and_not_the_place_where_it_stands(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-app", cx, nothing_wrong);
+    user.settings(|settings| settings.source = Source::Window);
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (400.0, 300.0), (400.0, 300.0));
+    user.sees(&["Bar", "Frame"]);
+    user.presses(Slot::Bar, "Start");
+    user.got(&["app 7 part Area { left: 0, top: 0, width: 800, height: 420 } own sound true", "record 800x420"]);
+    *user.machine.health.lock().unwrap() = Health { hidden: true, ..Health::default() };
+    user.waits(1);
+    assert_eq!(user.studio.read_with(user.cx, |studio, _| studio.warning()), Some(Warning::AppHidden));
+}
+
+/// Pulling an edge of the frame before the start leaves a part of the app.
+#[gpui_kit::test]
+fn a_part_of_an_app_is_chosen_with_the_frame(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-app-part", cx, nothing_wrong);
+    user.settings(|settings| settings.source = Source::Window);
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (400.0, 300.0), (400.0, 300.0));
+    user.drags(Slot::Frame, (240.0, 300.0), (640.0, 300.0));
+    user.presses(Slot::Bar, "Start");
+    user.got(&["app 7 part Area { left: 400, top: 0, width: 400, height: 420 } own sound true", "record 400x420"]);
+}
+
+#[gpui_kit::test]
+fn a_region_over_an_app_stays_a_region(cx: &mut TestAppContext) {
+    let mut user = recording_on("uc-no-app", cx);
+    user.got_nothing_like("app ");
+}
+
+/// A recording is running on a region.
+fn recording_on<'a>(name: &str, cx: &'a mut TestAppContext) -> User<'a> {
+    let mut user = User::starts(name, cx, nothing_wrong);
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user
+}
+
+const GB: u64 = 1024 * 1024 * 1024;
+
+#[gpui_kit::test]
+fn a_recording_ends_and_is_kept_before_the_disk_is_full(cx: &mut TestAppContext) {
+    let mut user = recording_on("uc-disk", cx);
+    *user.machine.health.lock().unwrap() = Health { bytes: GB, free: Some(2 * GB), ..Health::default() };
+    user.waits(1);
+    assert_eq!(user.studio.read_with(user.cx, |studio, _| studio.warning()), Some(Warning::DiskScarce));
+    user.machine.did();
+    *user.machine.health.lock().unwrap() = Health { bytes: GB, free: Some(GB), ..Health::default() };
+    user.waits(1);
+    user.got(&["finish"]);
+    user.sees(&["Done", "Notice"]);
+}
+
+#[gpui_kit::test]
+fn nothing_is_recorded_onto_a_full_disk(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-disk-start", cx, |machine, _| {
+        *machine.health.lock().unwrap() = Health { free: Some(GB / 4), ..Health::default() };
+    });
+    user.presses(Slot::Home, "Record");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.got_nothing_like("record ");
+    user.sees(&["Home", "Notice"]);
+}
+
+/// Changing how long files are kept looks for old files; the recording that runs is not one of them.
+#[gpui_kit::test]
+fn a_running_recording_is_not_taken_for_a_cut_off_one(cx: &mut TestAppContext) {
+    let mut user = recording_on("uc-running-file", cx);
+    user.machine.did();
+    user.settings(|settings| settings.keep_days = 30);
+    user.got_nothing_like("rescue");
+    user.got_nothing_like("bin");
 }
 
 #[gpui_kit::test]
@@ -1876,9 +1958,14 @@ fn a_large_library_is_shown_a_page_at_a_time(cx: &mut TestAppContext) {
     // the rest of a video that a crash has cut off, and a file that was never written
     std::fs::create_dir_all(&places.videos).unwrap();
     std::fs::write(places.videos.join(".unfinished 2026-12-26 09.00.00.mp4"), "x").unwrap();
+    // and one that can be rescued
+    std::fs::write(places.videos.join(".unfinished 2026-12-26 09.05.00.mp4"), "whole").unwrap();
     std::fs::write(places.videos.join("2026-12-26 09.10.00.mp4"), "").unwrap();
     let mut user = User::starts_in(places, cx, nothing_wrong);
-    assert_eq!(count(&mut user), 70);
+    assert_eq!(count(&mut user), 71, "the rescued video is one of them");
+    let names =
+        user.studio.read_with(user.cx, |studio, _| studio.entries().iter().map(|e| e.name.clone()).collect::<Vec<_>>());
+    assert!(names.contains(&"2026-12-26 09.05.00".to_owned()));
     user.presses(Slot::Home, "Open the library");
     let known = |user: &User<'_>| user.desk.read_with(user.cx, |desk, cx| desk.thumbs.read(cx).count());
     assert_eq!(known(&user), 60);
@@ -1898,15 +1985,16 @@ fn a_long_gif_is_warned_of(cx: &mut TestAppContext) {
     user.got(&["copy files gif"]);
 }
 
-/// A video from the library is not on the clipboard, and nothing says that it is.
+/// A video is copied only when the person presses Copy, and only then it is said.
 #[gpui_kit::test]
-fn an_opened_video_does_not_claim_to_be_copied(cx: &mut TestAppContext) {
+fn a_video_is_copied_only_when_asked(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-honest", cx, nothing_wrong);
     user.presses(Slot::Home, "Record");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
-    assert!(user.can_press(Slot::Done, "Copied"), "it was just made and copied");
+    assert!(user.can_press(Slot::Done, "Copy") && !user.can_press(Slot::Done, "Copied"));
+    user.got_nothing_like("copy");
     user.presses(Slot::Done, "window-close");
     user.calls(Call::Open);
     user.machine.did();
@@ -2139,6 +2227,27 @@ fn there_is_always_a_way_out_of_the_frame(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Start");
     user.calls(Call::Escape);
     assert!(user.can_press(Slot::Bar, "Stop"));
+}
+
+/// The picture of the screen lies exactly over the screen, so nothing seems to jump when a region is asked for.
+#[gpui_kit::test]
+fn the_screen_does_not_jump_when_a_region_is_asked_for(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-no-jump", cx, nothing_wrong);
+    let whole = MONITOR.area;
+    let stands = |user: &mut User, slot: Slot| {
+        let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&slot]);
+        let number = isize::try_from(window.window_id().as_u64() & 0xffff_ffff).unwrap();
+        user.machine.places().get(&number).copied()
+    };
+    user.calls(Call::Deed(Deed::Picture));
+    assert_eq!(stands(&mut user, PICK), Some(whole));
+    // a window that nobody shows is there and cannot be seen: the picture was taken, and nothing came of it
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    assert_eq!(stands(&mut user, Slot::Edit), Some(whole), "the picture that was just taken is seen");
+    user.presses(Slot::Edit, "Done");
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    assert_eq!(stands(&mut user, Slot::Frame), Some(whole));
 }
 
 // ---- nothing in the app is without a use case ----

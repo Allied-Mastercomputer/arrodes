@@ -1,5 +1,5 @@
 //! The short sounds that say what the app does: the shutter, the start and the end of a recording, the count before them.
-//! They are made here, so no sound file has to be carried along.
+//! The shutter is that of a real camera, recorded and given to the public domain; the others are made here.
 
 use std::f32::consts::TAU;
 
@@ -7,6 +7,9 @@ use std::f32::consts::TAU;
 const RATE: u32 = 44_100;
 /// How loud the loudest of them is, from 0 to 1. They accompany work and never startle.
 const LOUD: f32 = 0.35;
+
+/// The shutter as a WAV file, as loud as the others.
+const SHUTTER: &[u8] = include_bytes!("../assets/shutter.wav");
 
 /// What is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,8 +31,7 @@ impl Cue {
     #[must_use]
     pub fn wav(self) -> Vec<u8> {
         let samples = match self {
-            // the curtain opens and closes
-            Self::Shutter => [click(0.03, 1), silence(0.05), click(0.045, 7)].concat(),
+            Self::Shutter => return SHUTTER.to_vec(),
             Self::Tick => tone(1000.0, 0.05),
             Self::Start => [tone(660.0, 0.09), tone(990.0, 0.14)].concat(),
             Self::Stop => [tone(990.0, 0.09), tone(660.0, 0.14)].concat(),
@@ -70,37 +72,12 @@ fn moments(seconds: f32) -> impl Iterator<Item = (f32, f32)> {
     (0..count).map(move |i| (f32::from(i) / rate, f32::from(i) / f32::from(count)))
 }
 
-fn silence(seconds: f32) -> Vec<f32> {
-    moments(seconds).map(|_| 0.0).collect()
-}
-
 /// A soft bell: it comes quickly and fades.
 fn tone(pitch: f32, seconds: f32) -> Vec<f32> {
     moments(seconds)
         .map(|(time, through)| {
             let rise = (time * 250.0).min(1.0);
             (time * pitch * TAU).sin() * rise * (1.0 - through).powi(2)
-        })
-        .collect()
-}
-
-/// A click of something small and solid. Bare noise sounds like breaking glass, so its high part is taken away and a low knock
-/// is put under it. The seed makes one unlike the other.
-fn click(seconds: f32, seed: u32) -> Vec<f32> {
-    /// How much of the high part is left, from 0 to 1.
-    const DULL: f32 = 0.16;
-    /// The pitch of the knock.
-    const KNOCK: f32 = 190.0;
-    let (mut state, mut smooth) = (seed.wrapping_mul(2_654_435_761) | 1, 0.0_f32);
-    moments(seconds)
-        .map(|(time, through)| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            let value = f32::from(i16::from_le_bytes([state.to_le_bytes()[1], state.to_le_bytes()[2]])) / 32_768.0;
-            smooth += (value - smooth) * DULL;
-            let rise = (time * 1500.0).min(1.0);
-            (smooth * 1.4 + (time * KNOCK * TAU).sin() * 0.5) * rise * (1.0 - through).powi(3)
         })
         .collect()
 }

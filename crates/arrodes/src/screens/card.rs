@@ -406,7 +406,7 @@ impl Render for ReplayCard {
         let gap = physical(&monitor, look.density.region_gap);
         let room = (look.part.popover_width, look.part.shell_header);
         let saved = self.saved.as_ref().map(|(_, picture)| {
-            let card = FloatingCard::new(words.saved_moments(seconds), words.paste_it())
+            let card = FloatingCard::new(words.saved_moments(seconds), words.in_videos())
                 .framed()
                 .action(small(words.watch_and_trim(), "watch", Icon::Play).on_click(act(
                     cx,

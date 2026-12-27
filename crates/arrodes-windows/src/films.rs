@@ -19,6 +19,7 @@ use windows::Storage::{CreationCollisionOption, StorageFile, StorageFolder};
 
 use windows_collections::IIterable;
 
+use crate::media::hardware_may;
 use crate::webcam::to_bitmap;
 
 /// A GIF with more pictures a second or a larger picture gets too large to send.
@@ -36,6 +37,14 @@ impl Films for MediaFoundation {
     fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>> {
         let reader = Reader::open(path, height).map_err(failed)?;
         reader.pictures(moments).map_err(failed)
+    }
+
+    fn copy(&self, parts: &[&Path], to: &Path) -> PortResult<Duration> {
+        let length = crate::media::copy(parts, to).map_err(|e| {
+            let _ = std::fs::remove_file(to);
+            failed(e)
+        })?;
+        Ok(Duration::from_nanos(length.unsigned_abs() * 100))
     }
 
     fn export(&self, from: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()> {
@@ -135,7 +144,7 @@ fn write_mp4(from: &Path, cut: Cut, quality: Quality, to: &Path) -> Result<Optio
         profile.Audio()?.SetBitrate(u32::try_from(quality.audio_bps).unwrap_or(u32::MAX))?;
     }
     let work = MediaTranscoder::new()?;
-    work.SetHardwareAccelerationEnabled(true)?;
+    work.SetHardwareAccelerationEnabled(hardware_may(width & !1, height & !1))?;
     work.SetAlwaysReencode(true)?;
     work.SetTrimStartTime(span(cut.from))?;
     // zero means the end of the video

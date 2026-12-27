@@ -2,19 +2,24 @@
 #![cfg(windows)]
 #![allow(unsafe_code, reason = "the Windows API is unsafe to call; each block says why it is sound")]
 
+mod browsers;
 mod clip;
 mod encoder;
 mod fall;
 mod files;
 mod films;
+mod guard;
+mod hide;
 mod input;
 mod letters;
+mod media;
 mod record;
 mod replay;
 mod screen;
 mod shell;
 mod sound;
 mod speaker;
+mod transcoder;
 mod watch;
 mod webcam;
 
@@ -26,6 +31,7 @@ pub use shell::{FirstCopy, WindowsShell};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use arrodes_common::{Folders, SettingsFile, TabRecorder};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::port::System;
 use windows::core::GUID;
@@ -89,6 +95,8 @@ pub fn log_memory() {
 #[must_use]
 pub fn system() -> System {
     let letters = Arc::new(letters::GdiLetters);
+    let (browsers, films, library) =
+        (Arc::new(browsers::InstalledBrowsers), Arc::new(films::MediaFoundation), Arc::new(Folders));
     System {
         capabilities: Capabilities {
             window_capture: Support::Ready,
@@ -100,7 +108,12 @@ pub fn system() -> System {
         clipboard: Arc::new(clip::SystemClipboard),
         recorder: Arc::new(record::WindowsRecorder::new(letters.clone())),
         letters,
-        films: Arc::new(films::MediaFoundation),
+        microphone: Arc::new(sound::DefaultMicrophone),
+        tabs: Arc::new(TabRecorder::new(browsers.clone(), films.clone(), library.clone())),
+        browsers,
+        films,
+        library,
+        settings: Arc::new(SettingsFile),
         watcher: Arc::new(watch::HookWatcher),
         files: Arc::new(files::Explorer),
         own_windows: Arc::new(window::AppWindows),

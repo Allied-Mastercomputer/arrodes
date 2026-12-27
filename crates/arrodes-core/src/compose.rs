@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::area::Area;
 use crate::bitmap::Bitmap;
 use crate::markup::Ink;
 use crate::port::Letters;
@@ -14,39 +15,82 @@ pub enum Direction {
     Column,
 }
 
+/// How large the pictures become.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sizing {
+    /// Each as it is, in the middle of the row or column.
+    #[default]
+    Keep,
+    /// All as high as the lowest one in a row, or as wide as the narrowest in a column.
+    Same,
+}
+
 /// How the pictures stand together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     pub direction: Direction,
+    pub sizing: Sizing,
     /// Between the pictures and around them, in pixels.
     pub gap: u32,
     pub numbered: bool,
 }
 
+/// Where every picture stands in the joined one. What is shown and what is saved both come from here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Places {
+    pub width: u32,
+    pub height: u32,
+    pub pictures: Vec<Area>,
+}
+
 const GROUND: [u8; 4] = [255; 4];
 const BADGE: i32 = 20;
 
-/// Every picture gets the height of the lowest one in a row, or the width of the narrowest in a column, so none is made
-/// larger. `None` without pictures.
+impl Layout {
+    /// Places pictures of these sizes. `None` without pictures, or when the result could not be counted in pixels.
+    #[must_use]
+    pub fn places(self, sizes: &[(u32, u32)]) -> Option<Places> {
+        let row = self.direction == Direction::Row;
+        // along the row or column first, then across it
+        let turn = |(a, b): (u32, u32)| if row { (a, b) } else { (b, a) };
+        let mut sizes: Vec<(u32, u32)> = sizes.iter().map(|size| turn(*size)).collect();
+        if self.sizing == Sizing::Same {
+            let across = sizes.iter().map(|(_, across)| *across).min()?;
+            for (long, short) in &mut sizes {
+                let scaled = u64::from(*long) * u64::from(across) / u64::from((*short).max(1));
+                (*long, *short) = (u32::try_from(scaled).ok()?.max(1), across);
+            }
+        }
+        let widest = sizes.iter().map(|(_, across)| *across).max()?;
+        let mut at = self.gap;
+        let mut pictures = Vec::with_capacity(sizes.len());
+        for (long, short) in sizes {
+            let (left, top) = turn((at, self.gap + (widest - short) / 2));
+            let (width, height) = turn((long, short));
+            pictures.push(Area { left: i32::try_from(left).ok()?, top: i32::try_from(top).ok()?, width, height });
+            at = at.checked_add(long)?.checked_add(self.gap)?;
+        }
+        let (width, height) = turn((at, widest.checked_add(2 * self.gap)?));
+        Some(Places { width, height, pictures })
+    }
+}
+
+/// `None` without pictures.
 #[must_use]
 pub fn join(pictures: &[&Bitmap], layout: Layout, letters: &dyn Letters) -> Option<Bitmap> {
-    let row = layout.direction == Direction::Row;
-    let across = pictures.iter().map(|p| if row { p.height() } else { p.width() }).min()?;
-    let resized: Vec<Bitmap> =
-        pictures.iter().map(|p| if row { p.fitted(u32::MAX, across) } else { p.fitted(across, u32::MAX) }).collect();
-    let along: u32 = resized.iter().map(|p| if row { p.width() } else { p.height() }).sum();
-    let gaps = layout.gap * (u32::try_from(resized.len()).ok()? + 1);
-    let (long, short) = (along + gaps, across + 2 * layout.gap);
-    let mut joined = if row { Bitmap::filled(long, short, GROUND) } else { Bitmap::filled(short, long, GROUND) };
-    let gap = layout.gap.cast_signed();
-    let mut at = gap;
-    for (i, picture) in resized.iter().enumerate() {
-        let (left, top) = if row { (at, gap) } else { (gap, at) };
-        joined.put(picture, left, top);
-        if layout.numbered {
-            badge(&mut joined, (left + BADGE + 8, top + BADGE + 8), i + 1, letters);
+    let sizes: Vec<_> = pictures.iter().map(|picture| (picture.width(), picture.height())).collect();
+    let places = layout.places(&sizes)?;
+    let mut joined = Bitmap::filled(places.width, places.height, GROUND);
+    for (i, (picture, place)) in pictures.iter().zip(&places.pictures).enumerate() {
+        if (picture.width(), picture.height()) == (place.width, place.height) {
+            joined.put(picture, place.left, place.top);
+        } else {
+            joined.put(&picture.fitted(place.width, place.height), place.left, place.top);
         }
-        at += gap + if row { picture.width() } else { picture.height() }.cast_signed();
+        if layout.numbered {
+            badge(&mut joined, (place.left + BADGE + 8, place.top + BADGE + 8), i + 1, letters);
+        }
     }
     Some(joined)
 }
@@ -75,24 +119,54 @@ mod tests {
         }
     }
 
-    fn sizes(direction: Direction) -> (u32, u32) {
+    const ALL: [(u32, u32); 3] = [(100, 50), (200, 100), (40, 300)];
+
+    fn layout(direction: Direction, sizing: Sizing) -> Layout {
+        Layout { direction, sizing, gap: 10, numbered: true }
+    }
+
+    #[test]
+    fn no_picture_covers_another_or_leaves_the_joined_one() {
+        for direction in [Direction::Row, Direction::Column] {
+            for sizing in [Sizing::Keep, Sizing::Same] {
+                let places = layout(direction, sizing).places(&ALL).unwrap();
+                let whole = Area { left: 0, top: 0, width: places.width, height: places.height };
+                for (i, place) in places.pictures.iter().enumerate() {
+                    assert_eq!(place.within(whole), Some(*place));
+                    assert!(places.pictures[..i].iter().all(|other| place.within(*other).is_none()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_picture_does_not_make_the_others_small() {
+        let places = layout(Direction::Column, Sizing::Keep).places(&ALL).unwrap();
+        assert_eq!((places.width, places.height), (200 + 20, 50 + 100 + 300 + 40));
+        assert!(places.pictures.iter().zip(ALL).all(|(place, size)| (place.width, place.height) == size));
+        assert_eq!(places.pictures[0].left, 10 + 50, "in the middle");
+    }
+
+    #[test]
+    fn pictures_of_the_same_size_share_the_smaller_one() {
+        let two = &ALL[..2];
+        let row = layout(Direction::Row, Sizing::Same).places(two).unwrap();
+        assert_eq!((row.width, row.height), (100 + 100 + 30, 50 + 20));
+        let column = layout(Direction::Column, Sizing::Same).places(two).unwrap();
+        assert_eq!((column.width, column.height), (100 + 20, 50 + 50 + 30));
+    }
+
+    #[test]
+    fn the_joined_picture_is_as_large_as_its_places_say() {
         let (a, b) = (Bitmap::filled(100, 50, [0; 4]), Bitmap::filled(200, 100, [0; 4]));
-        let joined = join(&[&a, &b], Layout { direction, gap: 10, numbered: true }, &NoLetters).unwrap();
-        (joined.width(), joined.height())
-    }
-
-    #[test]
-    fn pictures_in_a_row_share_the_smaller_height() {
-        assert_eq!(sizes(Direction::Row), (100 + 100 + 30, 50 + 20));
-    }
-
-    #[test]
-    fn pictures_in_a_column_share_the_smaller_width() {
-        assert_eq!(sizes(Direction::Column), (100 + 20, 50 + 50 + 30));
+        let layout = layout(Direction::Column, Sizing::Keep);
+        let joined = join(&[&a, &b], layout, &NoLetters).unwrap();
+        let places = layout.places(&ALL[..2]).unwrap();
+        assert_eq!((joined.width(), joined.height()), (places.width, places.height));
     }
 
     #[test]
     fn nothing_to_join_gives_nothing() {
-        assert!(join(&[], Layout { direction: Direction::Row, gap: 0, numbered: false }, &NoLetters).is_none());
+        assert!(join(&[], layout(Direction::Row, Sizing::Keep), &NoLetters).is_none());
     }
 }

@@ -6,24 +6,30 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy)]
 pub struct Pace {
     every: Duration,
-    last: Option<Duration>,
+    /// The moment for the next picture. It stands on an even beat: a picture that comes late does not push all those after it.
+    next: Duration,
 }
 
 impl Pace {
     #[must_use]
     pub fn new(fps: u32) -> Self {
-        // a little early, else a screen that is just as fast would lose every second picture
-        Self { every: Duration::from_secs(1) / fps.max(1) * 9 / 10, last: None }
+        Self { every: Duration::from_secs(1) / fps.max(1), next: Duration::ZERO }
     }
 
     /// `now` is the time since any fixed moment.
     #[must_use]
     pub fn is_due(&self, now: Duration) -> bool {
-        self.last.is_none_or(|last| now.saturating_sub(last) >= self.every)
+        // The picture nearest to the beat, not the first one after it: one that is a hair early would else be left out,
+        // and the next is a whole refresh of the screen later. A quarter is half a refresh at 30 pictures on 60 Hz.
+        now + self.every / 4 >= self.next
     }
 
     pub fn written(&mut self, now: Duration) {
-        self.last = Some(now);
+        self.next += self.every;
+        if self.next < now {
+            // nothing came for a while: the beat begins anew, and nothing is made up for
+            self.next = now + self.every;
+        }
     }
 }
 
@@ -48,9 +54,22 @@ mod tests {
     #[test]
     fn a_fast_screen_does_not_make_a_fast_video() {
         assert_eq!(written(60, 30), 30);
-        assert!(written(144, 30) <= 34);
-        assert!(written(240, 30) <= 34);
+        assert!((29..=31).contains(&written(144, 30)));
+        assert!((29..=31).contains(&written(240, 30)));
         assert_eq!(written(30, 30), 30);
         assert_eq!(written(10, 30), 10);
+    }
+
+    #[test]
+    fn pictures_that_come_unevenly_do_not_make_the_video_slower() {
+        let (mut pace, mut count) = (Pace::new(15), 0);
+        // every 20 ms somebody looks, as the sound does
+        for now in (0..5000).step_by(20).map(Duration::from_millis) {
+            if pace.is_due(now) {
+                pace.written(now);
+                count += 1;
+            }
+        }
+        assert!((74..=76).contains(&count), "{count} of 75");
     }
 }

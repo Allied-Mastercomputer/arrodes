@@ -10,8 +10,8 @@ use std::time::Duration;
 use arrodes_core::port::{PortError, PortResult};
 use windows::core::Error;
 
-use crate::encoder::{Encoder, Pixels};
-use crate::films;
+use crate::encoder::{Pixels, VideoWriter};
+use crate::media::Layout;
 use crate::record::{Format, Sink};
 
 /// How long one part is, in ticks of 100 nanoseconds.
@@ -76,10 +76,13 @@ impl Parts {
         if wanted.is_empty() {
             return Err(PortError::failed("replay", "nothing is kept yet"));
         }
-        films::join(&wanted, have.saturating_sub(length), to).inspect_err(|_| {
+        // from the beginning of a part, where a picture stands by itself: nothing has to be encoded again
+        let parts: Vec<&Path> = wanted.iter().map(PathBuf::as_path).collect();
+        let written = crate::media::copy(&parts, to).map_err(|e| {
             let _ = std::fs::remove_file(to);
+            PortError::failed("replay", e)
         })?;
-        Ok(have.min(length))
+        Ok(Duration::from_nanos(written.unsigned_abs() * 100))
     }
 }
 
@@ -100,7 +103,7 @@ pub struct Rolling {
 }
 
 struct Open {
-    encoder: Encoder,
+    encoder: Box<dyn VideoWriter>,
     path: PathBuf,
     first: i64,
     last: i64,
@@ -161,7 +164,7 @@ impl Sink for Rolling {
         if self.open.is_none() {
             let Some(format) = self.format else { return Ok(()) };
             let path = self.kept.0.folder.join(format!("{at:020}.mp4"));
-            self.open = Some(Open { encoder: format.encoder(&path)?, path, first: at, last: at });
+            self.open = Some(Open { encoder: format.encoder(&path, Layout::Whole)?, path, first: at, last: at });
         }
         self.open.as_mut().map_or(Ok(()), |open| {
             open.last = at;

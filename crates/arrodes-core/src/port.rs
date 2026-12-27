@@ -10,6 +10,9 @@ use crate::bitmap::Bitmap;
 use crate::capability::Capabilities;
 use crate::cue::Cue;
 use crate::export::ExportPlan;
+use crate::health::Health;
+use crate::part::Part;
+use crate::repository::{LibraryRepository, SettingsRepository};
 use crate::settings::{Deed, Hotkeys, KeysPlace};
 use crate::steps::Action;
 
@@ -20,6 +23,8 @@ pub enum PortError {
     EmptyArea,
     #[error("this system cannot do that")]
     Unsupported,
+    #[error("the disk is full")]
+    NoRoom,
     #[error("{what}: {why}")]
     Failed { what: &'static str, why: String },
 }
@@ -53,12 +58,45 @@ pub struct Shot {
     pub pointer: Option<(Bitmap, (i32, i32))>,
 }
 
+/// A window of another program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// The number the system has for the window.
+    pub window: u64,
+    pub process: u32,
+    pub title: String,
+    pub area: Area,
+}
+
+/// A browser that can share one of its tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Browser {
+    pub name: &'static str,
+    pub program: PathBuf,
+    /// The titles of its windows, the one in front first; none when it is installed and not open.
+    pub windows: Vec<String>,
+}
+
+/// What of a program is recorded: its window, or a part of it. Whatever covers it or wherever it is moved, only this is seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Host {
+    pub window: u64,
+    pub process: u32,
+    /// Where the window was when it was chosen.
+    pub frame: Area,
+    pub part: Part,
+    /// Of what the machine plays, only the sound of this program.
+    pub own_sound: bool,
+}
+
 /// Looks at the desktop.
 pub trait Screen: Send + Sync {
     /// The monitors from left to right.
     fn monitors(&self) -> Vec<Monitor>;
     /// The windows a person can see, the front one first.
     fn windows(&self) -> Vec<Area>;
+    /// The same windows with what is known of them.
+    fn programs(&self) -> Vec<Program>;
     fn capture(&self, area: Area) -> PortResult<Shot>;
     /// Where the pointer is.
     fn pointer(&self) -> (i32, i32);
@@ -101,8 +139,10 @@ pub struct Extras {
 #[derive(Debug, Clone)]
 pub struct RecordPlan {
     pub monitor: Monitor,
-    /// In desktop pixels; it is cut to the monitor.
+    /// In desktop pixels. That of a screen is cut to the monitor.
     pub area: Area,
+    /// The program that is recorded instead of the screen.
+    pub app: Option<Host>,
     pub path: PathBuf,
     pub fps: u32,
     pub video_bps: u32,
@@ -125,6 +165,10 @@ pub trait Take: Send {
     fn switch(&mut self, extras: Extras);
     /// Whether it ended by itself, for example because its monitor was unplugged.
     fn has_ended(&self) -> bool;
+    /// Puts the recorded app out of sight, where it goes on, or brings it back as it was. The end of the recording does so too.
+    fn hide_app(&mut self, hide: bool) -> PortResult<()>;
+    /// How it is doing. It is asked often and answers at once.
+    fn health(&self) -> Health;
     fn finish(self: Box<Self>) -> PortResult<Report>;
 }
 
@@ -137,10 +181,27 @@ pub trait Replay: Send {
 /// Records the screen.
 pub trait Recorder: Send + Sync {
     fn start(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>>;
-    /// Why the microphone cannot be heard: none is plugged in, or the system keeps it from the app. It may take a moment.
-    fn microphone_problem(&self) -> Option<String>;
     /// Keeps the last `keep` of `plan`; its path is not used.
     fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>>;
+}
+
+/// The microphone of the machine.
+pub trait Microphone: Send + Sync {
+    /// Why the microphone cannot be heard: none is plugged in, or the system keeps it from the app. It may take a moment.
+    fn problem(&self) -> Option<String>;
+}
+
+/// The browsers that can share one of their tabs.
+pub trait Browsers: Send + Sync {
+    /// Those that are open, the one used last first, and then those that are only installed.
+    fn all(&self) -> Vec<Browser>;
+    /// Opens an address in a new tab.
+    fn open(&self, browser: &Browser, address: &str) -> PortResult<()>;
+}
+
+/// Records one tab of a browser, which asks the person for it. The recording begins with that choice.
+pub trait TabRecording: Send + Sync {
+    fn start(&self, browser: &Browser, plan: RecordPlan) -> PortResult<Box<dyn Take>>;
 }
 
 /// What a video file holds.
@@ -157,6 +218,9 @@ pub trait Films: Send + Sync {
     /// The pictures at the given moments, each at most `height` pixels high.
     fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>>;
     fn export(&self, from: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()>;
+    /// Copies videos of the same format one after the other into one that every program can read, without encoding them again.
+    /// One that was cut off is copied up to where it ends. Tells how long the copy is.
+    fn copy(&self, parts: &[&Path], to: &Path) -> PortResult<Duration>;
 }
 
 /// Tells what the person does in other applications, for as long as the returned guard lives.
@@ -232,9 +296,9 @@ pub trait OwnWindows: Send + Sync {
     fn hide_from_capture(&self, window: isize);
     /// Lets clicks fall through to whatever is behind, or takes them again.
     fn let_clicks_through(&self, window: isize, through: bool);
-    /// Moves a window and gives it a size, in desktop pixels.
+    /// Moves a window and gives it a size, in desktop pixels. The area is that of its content; a border of the system comes on top.
     fn place(&self, window: isize, area: Area);
-    /// Gives a window a size and leaves it where it is.
+    /// Gives the content of a window a size and leaves the window where it is.
     fn resize(&self, window: isize, width: u32, height: u32);
     /// Shows a window that was opened hidden, over everything, and leaves the keyboard to whoever has it.
     fn show_quietly(&self, window: isize, area: Area);
@@ -256,6 +320,11 @@ pub struct System {
     pub clipboard: Arc<dyn Clipboard>,
     pub letters: Arc<dyn Letters>,
     pub recorder: Arc<dyn Recorder>,
+    pub microphone: Arc<dyn Microphone>,
+    pub browsers: Arc<dyn Browsers>,
+    pub tabs: Arc<dyn TabRecording>,
+    pub library: Arc<dyn LibraryRepository>,
+    pub settings: Arc<dyn SettingsRepository>,
     pub films: Arc<dyn Films>,
     pub watcher: Arc<dyn Watcher>,
     pub files: Arc<dyn Files>,

@@ -29,7 +29,7 @@ use super::merge::{MergeEvent, MergeScreen};
 use super::pick::{self, PickScreen};
 use super::preferences::PreferencesScreen;
 use super::steps::StepsScreen;
-use super::support::{floating, overlay};
+use super::support::{cover_monitor, floating, overlay};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
 use crate::studio::{Answer, Next, Notice, Picking, PickingEnd, Purpose, Studio, StudioEvent};
@@ -147,7 +147,7 @@ impl Desk {
             StudioEvent::RecordingChanged => self.follow_recording(cx),
             StudioEvent::Recorded(path) => {
                 self.from_home = false;
-                self.open_done(path.clone(), true, cx);
+                self.open_done(path.clone(), cx);
             }
             StudioEvent::ReplaySaved(path) => self.open_replay(Some(path.clone()), cx),
             StudioEvent::SettingsChanged => self.follow_appearance(cx),
@@ -219,11 +219,14 @@ impl Desk {
         if self.raise(slot, cx) || !self.opening.insert(slot) {
             return;
         }
-        let (hidden, takes_keyboard) = (!options.show, options.focus);
+        let system = self.studio.read(cx).system().clone();
+        // whatever is opened unseen has to be shown by somebody; here, so that none is forgotten
+        let covered = options.display_id.filter(|_| !options.show && options.focus);
+        let covered = covered.and_then(|id| system.screen.monitors().into_iter().find(|m| DisplayId::new(m.id) == id));
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = build(window, cx);
-            if hidden && takes_keyboard {
-                window.activate_window();
+            if let Some(monitor) = covered {
+                cover_monitor(window, &system, &monitor, true, cx);
             }
             view
         });
@@ -381,7 +384,7 @@ impl Desk {
     fn open_file(&mut self, kind: Kind, path: PathBuf, cx: &mut Context<'_, Self>) {
         match kind {
             Kind::Picture => self.studio.update(cx, |studio, cx| studio.open_picture(path, cx)),
-            Kind::Video => self.open_done(path, false, cx),
+            Kind::Video => self.open_done(path, cx),
             Kind::Steps => self.studio.update(cx, |studio, cx| studio.show(&path, cx)),
         }
     }
@@ -429,11 +432,11 @@ impl Desk {
         .detach();
     }
 
-    fn open_done(&mut self, path: PathBuf, copied: bool, cx: &mut Context<'_, Self>) {
+    fn open_done(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         self.close(Slot::Done, cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Done, Self::page(cx), cx, move |_, cx| {
-            let screen = cx.new(|cx| DoneScreen::new(studio, path, copied, cx));
+            let screen = cx.new(|cx| DoneScreen::new(studio, path, cx));
             cx.subscribe(&screen, move |_, DoneEvent::RecordAnother, cx| {
                 let _ = desk.update(cx, |desk, cx| {
                     desk.close(Slot::Done, cx);
@@ -740,7 +743,7 @@ impl Desk {
         match event {
             CardEvent::Annotate(document, file) => self.open_edit(document.clone(), Some(file.clone()), cx),
             CardEvent::Merge(document) => self.merge_document(document, cx),
-            CardEvent::Watch(path) => self.open_done(path.clone(), true, cx),
+            CardEvent::Watch(path) => self.open_done(path.clone(), cx),
             CardEvent::ChooseFolder => self.choose_folder(cx),
             CardEvent::Closed | CardEvent::Stands(_) => {}
         }

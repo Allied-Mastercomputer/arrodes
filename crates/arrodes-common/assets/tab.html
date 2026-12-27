@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Arrodes: record a tab</title>
+<h1>Choose the tab to record</h1>
+<p id="say">Press the button, then pick a tab in the window of the browser. Keep this page open while it is recorded.</p>
+<button id="choose">Choose a tab</button>
+<button id="stop" hidden>Stop</button>
+<script type="module">
+const say = (text) => { document.getElementById("say").textContent = text };
+const choose = document.getElementById("choose"), stop = document.getElementById("stop");
+const post = (place, body) => fetch(place, { method: "POST", body });
+const KIND = ["video/mp4;codecs=avc1.640033,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4"]
+  .find((kind) => window.MediaRecorder?.isTypeSupported(kind));
+
+if (!KIND || !navigator.mediaDevices?.getDisplayMedia) {
+  choose.hidden = true;
+  say("This browser cannot record a tab. Use a newer Chrome or Edge.");
+}
+
+choose.onclick = async () => {
+  let tab;
+  try {
+    tab = await navigator.mediaDevices.getDisplayMedia({
+      video: { displaySurface: "browser", frameRate: { ideal: {fps} } },
+      audio: { suppressLocalAudioPlayback: false },
+      selfBrowserSurface: "exclude",
+      surfaceSwitching: "include",
+      monitorTypeSurfaces: "exclude",
+    });
+  } catch {
+    say("No tab was chosen. Press the button to try again.");
+    return;
+  }
+  choose.hidden = true;
+  stop.hidden = false;
+  say("Recording this tab. Go on working elsewhere, and keep this page open.");
+
+  const recorder = new MediaRecorder(tab, { mimeType: KIND, videoBitsPerSecond: 9_000_000 });
+  // one piece after the other, so none overtakes another on its way
+  let sent = post("begun");
+  recorder.ondataavailable = ({ data }) => {
+    if (data.size) {
+      sent = sent.then(() => post("piece", data)).then((answer) => {
+        if (!answer.ok) end();
+      });
+    }
+  };
+  const end = () => { if (recorder.state !== "inactive") recorder.stop() };
+  recorder.onstop = async () => {
+    tab.getTracks().forEach((track) => track.stop());
+    stop.hidden = true;
+    await sent;
+    await post("ended");
+    say("Done. The video is in Arrodes; this page can be closed.");
+    window.close();
+  };
+  // the tab was closed, or sharing was ended in the bar of the browser
+  tab.getVideoTracks()[0].onended = end;
+  stop.onclick = end;
+  recorder.start(1000);
+
+  // an answer comes as soon as there is news; a timer would be slowed down while the page is not seen
+  for (let known = 0; recorder.state !== "inactive";) {
+    let answer;
+    try {
+      answer = await fetch("news?" + known).then((it) => it.text());
+    } catch {
+      end();
+      break;
+    }
+    const [number, wish] = answer.split(" ");
+    known = Number(number);
+    if (wish === "stop") end();
+    if (wish === "pause" && recorder.state === "recording") recorder.pause();
+    if (wish === "go" && recorder.state === "paused") recorder.resume();
+  }
+};
+</script>
+</html>
