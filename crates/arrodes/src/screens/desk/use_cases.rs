@@ -12,7 +12,7 @@ use super::user::User;
 use super::*;
 use crate::screens::tests::MONITOR;
 use crate::studio::tests::places_left;
-use crate::studio::Warning;
+use crate::studio::{Target, Warning};
 
 const PICK: Slot = Slot::Pick(1);
 
@@ -31,7 +31,8 @@ fn count(user: &mut User<'_>) -> usize {
 #[gpui_kit::test]
 fn capture_a_region_from_the_main_window(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-region", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take the picture");
     user.sees(&["Pick(1)"]);
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.sees(&["Edit"]);
@@ -45,8 +46,8 @@ fn capture_a_region_from_the_main_window(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn capture_a_window_by_clicking_it(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-window", cx, nothing_wrong);
-    user.presses(Slot::Home, "Window");
-    user.presses(Slot::Home, "Capture");
+    user.presses(Slot::Home, "App");
+    user.takes_a_picture();
     user.clicks(PICK, (400.0, 300.0));
     user.presses(Slot::Edit, "Done");
     user.got(&["copy picture 800x420"]);
@@ -55,10 +56,9 @@ fn capture_a_window_by_clicking_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn capture_the_window_in_use_without_picking(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-front", cx, nothing_wrong);
-    user.presses(Slot::Home, "Window");
-    user.presses(Slot::Home, "target");
-    user.presses(Slot::Home, "The window in use");
-    user.presses(Slot::Home, "Capture");
+    user.presses(Slot::Home, "App");
+    user.targets(Target::FrontWindow);
+    user.takes_a_picture();
     user.sees(&["Card"]);
     user.got(&["copy picture 800x420", "save picture"]);
 }
@@ -67,7 +67,7 @@ fn capture_the_window_in_use_without_picking(cx: &mut TestAppContext) {
 fn capture_the_only_screen_at_once(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-screen", cx, nothing_wrong);
     user.presses(Slot::Home, "Screen");
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.sees(&["Card"]);
     user.got(&["copy picture 1280x800"]);
 }
@@ -76,14 +76,13 @@ fn capture_the_only_screen_at_once(cx: &mut TestAppContext) {
 fn capture_one_of_two_screens_or_both(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-two", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
     user.presses(Slot::Home, "Screen");
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.clicks(PICK, (400.0, 300.0));
     user.presses(Slot::Edit, "Done");
     user.got(&["copy picture 1280x800"]);
     user.calls(Call::Open);
-    user.presses(Slot::Home, "target");
-    user.presses(Slot::Home, "All screens");
-    user.presses(Slot::Home, "Capture");
+    user.targets(Target::Everything);
+    user.takes_a_picture();
     user.got(&["copy picture 2560x800"]);
 }
 
@@ -99,9 +98,9 @@ fn capture_the_last_region_again(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn capture_with_a_delay_after_the_choice(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-delay", cx, nothing_wrong);
-    user.presses(Slot::Home, "delay");
-    user.presses(Slot::Home, "After 3 s");
-    user.presses(Slot::Home, "Capture");
+    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "3 s");
+    user.takes_a_picture();
     user.sees(&["Pick(1)"]);
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.sees(&["Wait"]);
@@ -115,7 +114,7 @@ fn capture_with_a_delay_after_the_choice(cx: &mut TestAppContext) {
 fn give_up_while_the_delay_runs(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-delay-esc", cx, nothing_wrong);
     user.settings(|settings| settings.delay = 5);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     assert!(user.tray.escape.get());
     user.calls(Call::Escape);
@@ -128,13 +127,13 @@ fn give_up_while_the_delay_runs(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn give_up_while_picking_in_every_way(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-pick-esc", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.types(PICK, "escape");
     user.sees(&["Home"]);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.presses(PICK, "Cancel (Esc)");
     user.sees(&["Home"]);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.presses(PICK, "Cancel (Esc)");
     user.sees(&["Home"]);
 }
@@ -155,7 +154,7 @@ fn switch_from_picture_to_video_after_the_hotkey(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn mark_a_picture_with_every_tool(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-marks", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (240.0, 160.0), (1040.0, 580.0));
     for (i, tool) in ["Line", "Box", "Arrow", "Blur"].into_iter().enumerate() {
         user.presses(Slot::Edit, tool);
@@ -177,7 +176,7 @@ fn mark_a_picture_with_every_tool(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn pick_another_region_from_the_marks(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-again", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Edit, "Pick again");
     user.sees(&["Pick(1)"]);
@@ -189,7 +188,7 @@ fn pick_another_region_from_the_marks(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn cancel_the_marks_with_the_button(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-edit-cancel", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Edit, "Cancel");
     user.sees(&["Home"]);
@@ -220,7 +219,8 @@ fn go_on_from_the_card(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn record_pause_and_stop(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-record", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.presses(Slot::Home, "Record video");
+    user.presses(Slot::Home, "Start recording");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.sees(&["Bar", "Frame"]);
     user.presses(Slot::Bar, "Start");
@@ -258,7 +258,7 @@ fn record_with_hotkeys_alone(cx: &mut TestAppContext) {
 fn record_with_a_delay(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-record-delay", cx, nothing_wrong);
     user.settings(|settings| settings.delay = 3);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     assert!(user.can_press(Slot::Bar, "Stop the count"));
     user.presses(Slot::Bar, "Stop the count");
@@ -268,11 +268,11 @@ fn record_with_a_delay(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn give_a_prepared_video_up(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-record-cancel", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Cancel");
     user.sees(&["Home"]);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.types(Slot::Bar, "escape");
     user.sees(&["Home"]);
@@ -281,7 +281,7 @@ fn give_a_prepared_video_up(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn trim_and_send_a_video(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-done", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -296,9 +296,11 @@ fn trim_and_send_a_video(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "15");
     user.presses(Slot::Done, "Copy and save");
     user.got(&["export 720p 15 fps"]);
+    user.lets_the_answer_go(Slot::Done);
     user.presses(Slot::Done, "GIF picture");
     user.presses(Slot::Done, "Copy and save");
     user.got(&["copy files gif"]);
+    user.lets_the_answer_go(Slot::Done);
     user.presses(Slot::Done, "Open the folder");
     user.got(&["show videos"]);
     user.presses(Slot::Done, "Record another video");
@@ -308,7 +310,7 @@ fn trim_and_send_a_video(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn quit_from_the_tray_while_recording(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-quit", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.calls(Call::Quit);
@@ -320,7 +322,7 @@ fn quit_from_the_tray_while_recording(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn keep_and_save_the_last_moments(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-replay", cx, nothing_wrong);
-    user.presses(Slot::Home, "Keep the last moments");
+    user.presses(Slot::Home, "Last moments");
     user.sees(&["Home", "Replay"]);
     user.presses(Slot::Replay, "Turn on");
     user.got(&["keep 30 s"]);
@@ -330,7 +332,8 @@ fn keep_and_save_the_last_moments(cx: &mut TestAppContext) {
     user.got(&["save the last 60 s"]);
     user.presses(Slot::Replay, "View and trim");
     user.sees(&["Done", "Home"]);
-    user.presses(Slot::Home, "Save the last moments");
+    user.presses(Slot::Home, "Last moments");
+    user.presses(Slot::Replay, "Save the last 60 s");
     user.got(&["save the last 60 s"]);
     user.sees(&["Done", "Home", "Replay"]);
 }
@@ -362,7 +365,7 @@ fn join_pictures(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn record_steps_and_send_them(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-steps", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record steps");
+    user.presses(Slot::Home, "Steps");
     user.presses(Slot::Steps, "Start");
     user.machine.elsewhere(Action::Click { at: (400, 300), target: Some("Order".into()) });
     user.machine.elsewhere(Action::Shortcut("Ctrl + S".into()));
@@ -386,7 +389,7 @@ fn find_choose_and_use_what_was_made(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-library", cx, nothing_wrong);
     user.has_a_picture();
     user.presses(Slot::Card, "Close the card");
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     user.sees(&["Home", "Library"]);
     let name = newest(&mut user);
     user.presses(Slot::Library, &name);
@@ -416,7 +419,7 @@ fn open_a_recent_thing_from_the_main_window(cx: &mut TestAppContext) {
     user.has_a_picture();
     user.presses(Slot::Card, "Close the card");
     let name = newest(&mut user);
-    user.presses(Slot::Home, &name);
+    user.opens(&name);
     user.sees(&["Edit", "Home"]);
     user.presses(Slot::Edit, "Cancel");
     // the two would have the same name, and the person of this test finds things by their names
@@ -427,8 +430,7 @@ fn open_a_recent_thing_from_the_main_window(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Stop");
     user.presses(Slot::Done, "window-close");
     let name = newest(&mut user);
-    assert!(!user.can_press(Slot::Home, "toast"), "it would lie over the tile");
-    user.presses(Slot::Home, &name);
+    user.opens(&name);
     user.sees(&["Done", "Home"]);
 }
 
@@ -453,7 +455,7 @@ fn change_the_settings(cx: &mut TestAppContext) {
     user.presses(Slot::Preferences, "Light");
     user.presses(Slot::Preferences, "language");
     user.presses(Slot::Preferences, "Tiếng Việt");
-    assert!(user.can_press(Slot::Home, "Chụp"), "the other windows change their language too");
+    assert!(user.can_press(Slot::Home, "Chụp ảnh"), "the other windows change their language too");
     let settings = user.studio.read_with(user.cx, |studio, _| studio.settings().clone());
     assert_eq!((settings.limit_mb, settings.keep_days, settings.open_at_login), (50, 30, true));
     user.presses(Slot::Preferences, "window-close");
@@ -502,7 +504,7 @@ fn a_full_disk_is_told_and_the_picture_can_still_be_pasted(cx: &mut TestAppConte
 fn a_refused_screenshot_leads_back(cx: &mut TestAppContext) {
     let mut user =
         User::starts("uc-black", cx, |machine, _| machine.faults.no_screenshot.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.sees(&["Home", "Notice"]);
 }
 
@@ -510,7 +512,7 @@ fn a_refused_screenshot_leads_back(cx: &mut TestAppContext) {
 fn a_recording_that_cannot_start_leads_back(cx: &mut TestAppContext) {
     let mut user =
         User::starts("uc-no-record", cx, |machine, _| machine.faults.no_recording.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.sees(&["Home", "Notice"]);
@@ -519,7 +521,7 @@ fn a_recording_that_cannot_start_leads_back(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_recording_that_ends_by_itself_is_kept(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-dies", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.machine.faults.recording_dies.store(true, Ordering::Relaxed);
@@ -532,7 +534,7 @@ fn a_recording_that_ends_by_itself_is_kept(cx: &mut TestAppContext) {
 fn one_app_is_recorded_and_not_the_place_where_it_stands(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-app", cx, nothing_wrong);
     user.settings(|settings| settings.source = Source::Window);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (400.0, 300.0), (400.0, 300.0));
     user.sees(&["Bar", "Frame"]);
     user.presses(Slot::Bar, "Start");
@@ -547,7 +549,7 @@ fn one_app_is_recorded_and_not_the_place_where_it_stands(cx: &mut TestAppContext
 fn a_part_of_an_app_is_chosen_with_the_frame(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-app-part", cx, nothing_wrong);
     user.settings(|settings| settings.source = Source::Window);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (400.0, 300.0), (400.0, 300.0));
     user.drags(Slot::Frame, (240.0, 300.0), (640.0, 300.0));
     user.presses(Slot::Bar, "Start");
@@ -563,7 +565,7 @@ fn a_region_over_an_app_stays_a_region(cx: &mut TestAppContext) {
 /// A recording is running on a region.
 fn recording_on<'a>(name: &str, cx: &'a mut TestAppContext) -> User<'a> {
     let mut user = User::starts(name, cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user
@@ -589,7 +591,7 @@ fn nothing_is_recorded_onto_a_full_disk(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-disk-start", cx, |machine, _| {
         *machine.health.lock().unwrap() = Health { free: Some(GB / 4), ..Health::default() };
     });
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.got_nothing_like("record ");
@@ -780,7 +782,7 @@ fn anything_can_be_pressed_in_any_order(cx: &mut TestAppContext) {
             user.calls(call);
         } else {
             let slot = open[chance.below(open.len())];
-            let there: Vec<&str> = EVERYTHING.iter().copied().filter(|label| user.can_press(slot, label)).collect();
+            let there: Vec<&str> = EVERYTHING.iter().copied().filter(|label| user.has_in_sight(slot, label)).collect();
             if choice == 1 || there.is_empty() {
                 last.push(format!("{slot:?}: drag"));
                 user.drags(slot, (300.0, 220.0), (620.0, 430.0));
@@ -827,7 +829,7 @@ fn choose_by_drawing_around_and_drag_out_of_the_library(cx: &mut TestAppContext)
         user.has_a_picture();
         user.presses(Slot::Card, "Close the card");
     }
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     let names = user
         .studio
         .read_with(user.cx, |studio, _| studio.entries().iter().map(|entry| entry.name.clone()).collect::<Vec<_>>());
@@ -857,7 +859,7 @@ fn put_joined_pictures_in_order(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn pull_the_region_and_the_tools_out_of_the_way(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-edit-drag", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.drags(Slot::Edit, (700.0, 350.0), (800.0, 350.0));
     let before = user.finds(Slot::Edit, "Done").unwrap();
@@ -877,7 +879,7 @@ fn drag_the_card_and_the_bar_out_of_the_way(cx: &mut TestAppContext) {
     user.got(&["move the window"]);
     user.presses(Slot::Card, "Folder");
     user.got(&["reveal png"]);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.drags_onto(Slot::Bar, "Keys", "Clicks");
     user.got(&["move the window"]);
@@ -888,7 +890,7 @@ fn drag_the_card_and_the_bar_out_of_the_way(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-frame-drag", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.drags(Slot::Frame, (700.0, 350.0), (800.0, 350.0));
     for switch in ["Microphone", "System sound", "Keys", "Clicks", "Webcam"] {
@@ -909,7 +911,7 @@ fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn put_a_step_into_other_words(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-step-words", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record steps");
+    user.presses(Slot::Home, "Steps");
     user.presses(Slot::Steps, "Start");
     user.machine.elsewhere(Action::Click { at: (400, 300), target: None });
     user.settle();
@@ -921,7 +923,7 @@ fn put_a_step_into_other_words(cx: &mut TestAppContext) {
     user.got(&["Order twice"]);
     user.presses(Slot::Steps, "Save as a folder");
     user.presses(Slot::Steps, "window-close");
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     let name = newest(&mut user);
     user.double_presses(Slot::Library, &name);
     user.got(&[&format!("show {name}")]);
@@ -930,13 +932,13 @@ fn put_a_step_into_other_words(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn open_a_video_from_the_library(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-library-video", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
     user.presses(Slot::Done, "window-close");
     user.calls(Call::Open);
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     let name = newest(&mut user);
     user.double_presses(Slot::Library, &name);
     user.sees(&["Done", "Home", "Library"]);
@@ -978,9 +980,7 @@ fn choose_where_pictures_are_kept(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn every_window_can_be_closed_and_opened_again(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-close", cx, nothing_wrong);
-    for (button, slot) in
-        [("Settings", Slot::Preferences), ("Open the library", Slot::Library), ("Record steps", Slot::Steps)]
-    {
+    for (button, slot) in [("Settings", Slot::Preferences), ("Library", Slot::Library), ("Steps", Slot::Steps)] {
         for _ in 0..2 {
             user.presses(Slot::Home, button);
             assert!(user.windows().contains(&format!("{slot:?}")));
@@ -995,7 +995,7 @@ fn the_main_window_holds_everything_it_shows(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-fit", cx, |_, tray| tray.refused.borrow_mut().push(Deed::Picture));
     user.has_a_picture();
     let name = newest(&mut user);
-    user.presses(Slot::Home, &name);
+    user.opens(&name);
 }
 
 // ---- the ways into and out of picking ----
@@ -1007,10 +1007,10 @@ fn settings(user: &mut User<'_>) -> arrodes_core::settings::Settings {
 #[gpui_kit::test]
 fn pick_with_the_keyboard_and_give_up_with_the_right_button(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-pick-keys", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.clicks_right(PICK, (400.0, 300.0));
     user.sees(&["Home"]);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.types(PICK, "enter");
     user.sees(&["Edit"]);
     user.types(Slot::Edit, "enter");
@@ -1051,14 +1051,13 @@ fn a_delay_with_every_kind_of_source(cx: &mut TestAppContext) {
     user.cx.simulate_display_added(DisplayId::new(2), None);
     user.settings(|settings| settings.delay = 3);
     for (source, target, size) in [
-        ("Window", "The window in use", "copy picture 800x420"),
-        ("Screen", "Screen 1, 1280 × 800", "copy picture 1280x800"),
-        ("Screen", "All screens", "copy picture 2560x800"),
+        ("App", Target::FrontWindow, "copy picture 800x420"),
+        ("Screen", Target::Monitor(1), "copy picture 1280x800"),
+        ("Screen", Target::Everything, "copy picture 2560x800"),
     ] {
         user.presses(Slot::Home, source);
-        user.presses(Slot::Home, "target");
-        user.presses(Slot::Home, target);
-        user.presses(Slot::Home, "Capture");
+        user.targets(target);
+        user.takes_a_picture();
         user.sees(&["Wait"]);
         user.got_nothing_like("copy");
         user.waits(4);
@@ -1073,7 +1072,7 @@ fn a_delay_with_every_kind_of_source(cx: &mut TestAppContext) {
 fn the_hotkey_ends_the_count_too(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-delay-key", cx, nothing_wrong);
     user.settings(|settings| settings.delay = 5);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.calls(Call::Deed(Deed::Picture));
     user.sees(&["Home"]);
@@ -1084,9 +1083,8 @@ fn record_a_whole_screen_and_the_one_beside_it(cx: &mut TestAppContext) {
     let mut user =
         User::starts("uc-record-screen", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
     user.presses(Slot::Home, "Screen");
-    user.presses(Slot::Home, "target");
-    user.presses(Slot::Home, "Screen 1, 1280 × 800");
-    user.presses(Slot::Home, "Record");
+    user.targets(Target::Monitor(1));
+    user.records();
     user.studio.read_with(user.cx, |studio, _| assert_eq!(studio.plan().unwrap().area, MONITOR.area));
     user.calls(Call::Deed(Deed::Video));
     user.got(&["record 1280x800"]);
@@ -1099,7 +1097,7 @@ fn record_a_whole_screen_and_the_one_beside_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn mark_with_the_keyboard_and_change_ones_mind(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-mark-keys", cx, |machine, _| machine.pointer.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
     for key in ["l", "r", "a", "b", "v", "t"] {
         user.types(Slot::Edit, key);
@@ -1127,7 +1125,7 @@ fn mark_with_the_keyboard_and_change_ones_mind(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn marks_that_cannot_be_dropped_by_accident_with_the_button(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-mark-drop", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
     user.presses(Slot::Edit, "Box");
     user.drags(Slot::Edit, (400.0, 250.0), (600.0, 350.0));
@@ -1142,7 +1140,7 @@ fn marks_that_cannot_be_dropped_by_accident_with_the_button(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn a_video_that_is_too_long_for_the_limit(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-long", cx, |machine, _| machine.seconds.store(4 * 3600, Ordering::Relaxed));
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1163,7 +1161,7 @@ fn a_video_that_is_too_long_for_the_limit(cx: &mut TestAppContext) {
 fn a_damaged_video_does_not_keep_the_person_waiting(cx: &mut TestAppContext) {
     let mut user =
         User::starts("uc-damaged", cx, |machine, _| machine.faults.unreadable.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1176,7 +1174,7 @@ fn a_damaged_video_does_not_keep_the_person_waiting(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_export_that_fails_can_be_tried_again(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-export-full", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1193,7 +1191,7 @@ fn an_export_that_fails_can_be_tried_again(cx: &mut TestAppContext) {
 fn a_video_that_cannot_be_written_is_told(cx: &mut TestAppContext) {
     let mut user =
         User::starts("uc-video-full", cx, |machine, _| machine.faults.disk_full.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1213,7 +1211,7 @@ fn turn_the_last_moments_off_again(cx: &mut TestAppContext) {
     user.presses(Slot::Replay, "Turn off");
     assert!(!settings(&mut user).replay);
     user.presses(Slot::Replay, "Close the card");
-    assert!(user.can_press(Slot::Home, "Keep the last moments"));
+    assert!(user.can_press(Slot::Home, "Last moments"));
 }
 
 // ---- the main window ----
@@ -1222,7 +1220,7 @@ fn turn_the_last_moments_off_again(cx: &mut TestAppContext) {
 fn every_switch_of_the_main_window(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-switches", cx, nothing_wrong);
     let before = settings(&mut user);
-    for switch in ["mic", "sound", "keys", "clicks", "pointer", "webcam"] {
+    for switch in ["mic", "sound", "Keys", "Clicks", "Pointer", "webcam"] {
         user.presses(Slot::Home, switch);
     }
     let after = settings(&mut user);
@@ -1238,8 +1236,8 @@ fn what_was_set_is_still_set_after_a_restart(cx: &mut TestAppContext) {
     {
         let mut user = User::starts(name, cx, nothing_wrong);
         user.presses(Slot::Home, "webcam");
-        user.presses(Slot::Home, "delay");
-        user.presses(Slot::Home, "After 5 s");
+        user.presses(Slot::Home, "Take picture");
+        user.presses(Slot::Home, "5 s");
         user.settings(|settings| settings.delay = 0);
         user.has_a_picture();
         user.settings(|settings| settings.delay = 5);
@@ -1301,15 +1299,6 @@ fn every_choice_of_the_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_dropdown_closes_when_it_is_pressed_again(cx: &mut TestAppContext) {
-    let mut user = User::starts("uc-dropdown", cx, nothing_wrong);
-    user.presses(Slot::Home, "delay");
-    assert!(user.can_press(Slot::Home, "After 3 s"));
-    user.presses(Slot::Home, "delay");
-    assert!(!user.can_press(Slot::Home, "After 3 s"));
-}
-
-#[gpui_kit::test]
 fn a_folder_dialog_that_is_given_up_changes_nothing(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-folder-no", cx, nothing_wrong);
     user.presses(Slot::Home, "Settings");
@@ -1329,7 +1318,7 @@ fn search_filter_and_join_from_the_library(cx: &mut TestAppContext) {
         user.has_a_picture();
         user.presses(Slot::Card, "Close the card");
     }
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     let name = newest(&mut user);
     user.presses(Slot::Library, "Find by name");
     user.writes(Slot::Library, "zzz");
@@ -1361,7 +1350,7 @@ fn a_file_that_is_gone_or_damaged_is_told(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-gone", cx, nothing_wrong);
     user.has_a_picture();
     user.presses(Slot::Card, "Close the card");
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     let name = newest(&mut user);
     user.machine.faults.unreadable.store(true, Ordering::Relaxed);
     user.double_presses(Slot::Library, &name);
@@ -1382,7 +1371,7 @@ fn a_busy_clipboard_is_told(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn steps_stop_when_their_window_is_closed(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-steps-close", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record steps");
+    user.presses(Slot::Home, "Steps");
     user.presses(Slot::Steps, "Start");
     user.machine.elsewhere(Action::Typing);
     user.machine.elsewhere(Action::Typing);
@@ -1390,7 +1379,7 @@ fn steps_stop_when_their_window_is_closed(cx: &mut TestAppContext) {
     user.presses(Slot::Steps, "window-close");
     user.got(&["watch no more"]);
     // what was recorded is still there
-    user.presses(Slot::Home, "Record steps");
+    user.presses(Slot::Home, "Steps");
     user.presses(Slot::Steps, "step 1");
     user.presses(Slot::Steps, "Add details of this machine");
     user.presses(Slot::Steps, "Copy as Markdown");
@@ -1406,7 +1395,7 @@ fn steps_stop_when_their_window_is_closed(cx: &mut TestAppContext) {
 fn the_count_of_a_video_runs_out_and_it_records(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-count-out", cx, nothing_wrong);
     user.settings(|settings| settings.delay = 1);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.got_nothing_like("record");
     // the count of a video goes by the real clock
@@ -1421,7 +1410,7 @@ fn the_count_of_a_video_runs_out_and_it_records(cx: &mut TestAppContext) {
 fn the_tools_find_a_place_wherever_the_region_is(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-places", cx, nothing_wrong);
     for (from, to) in [((300.0, 500.0), (700.0, 795.0)), ((2.0, 2.0), (1278.0, 798.0)), ((10.0, 10.0), (60.0, 60.0))] {
-        user.presses(Slot::Home, "Capture");
+        user.takes_a_picture();
         user.drags(PICK, from, to);
         user.fits_the_monitor(Slot::Edit);
         user.presses(Slot::Edit, "Arrow");
@@ -1434,7 +1423,7 @@ fn the_tools_find_a_place_wherever_the_region_is(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn every_corner_and_edge_of_the_region_is_pulled(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-corners", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     for (from, to) in [
         ((700.0, 200.0), (710.0, 190.0)),
@@ -1453,6 +1442,7 @@ fn every_corner_and_edge_of_the_region_is_pulled(cx: &mut TestAppContext) {
 fn the_app_in_vietnamese(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-vi", cx, |machine, _| machine.pointer.store(true, Ordering::Relaxed));
     user.settings(|settings| settings.language = arrodes_core::settings::Language::Vietnamese);
+    user.presses(Slot::Home, "Chụp ảnh");
     user.presses(Slot::Home, "Chụp");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Edit, "Mũi tên");
@@ -1460,13 +1450,13 @@ fn the_app_in_vietnamese(cx: &mut TestAppContext) {
     user.presses(Slot::Edit, "Xong");
     user.presses(Slot::Card, "Đóng thẻ");
     user.calls(Call::Open);
-    user.presses(Slot::Home, "Quay");
+    user.presses(Slot::Home, "Bắt đầu quay");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Bắt đầu");
     user.presses(Slot::Bar, "Dừng");
     user.presses(Slot::Done, "window-close");
     user.calls(Call::Open);
-    user.presses(Slot::Home, "Ghi từng bước");
+    user.presses(Slot::Home, "Từng bước");
     user.presses(Slot::Steps, "Bắt đầu");
     user.machine.elsewhere(Action::Click { at: (400, 300), target: None });
     user.machine.elsewhere(Action::Click { at: (400, 300), target: Some("Lưu".into()) });
@@ -1477,7 +1467,7 @@ fn the_app_in_vietnamese(cx: &mut TestAppContext) {
     user.presses(Slot::Steps, "Chép Markdown");
     user.got(&["Bấm vào chỗ được khoanh"]);
     user.presses(Slot::Steps, "window-close");
-    user.presses(Slot::Home, "Giữ đoạn vừa xảy ra");
+    user.presses(Slot::Home, "Vừa xảy ra");
     user.presses(Slot::Replay, "Bật lên");
     user.presses(Slot::Home, "Cài đặt");
     user.presses(Slot::Preferences, "Quay và xuất");
@@ -1512,7 +1502,7 @@ fn two_faults_of_a_recording_are_both_told(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-problems", cx, |machine, _| {
         *machine.problems.lock().unwrap() = vec!["webcam: no camera".into(), "microphone: unplugged".into()];
     });
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1523,7 +1513,7 @@ fn two_faults_of_a_recording_are_both_told(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn faults_that_come_later(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-later", cx, |machine, _| machine.faults.no_hooks.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Record steps");
+    user.presses(Slot::Home, "Steps");
     user.presses(Slot::Steps, "Start");
     assert!(user.windows().contains("Notice"));
     assert!(user.can_press(Slot::Steps, "Start"), "it can be tried again");
@@ -1531,7 +1521,7 @@ fn faults_that_come_later(cx: &mut TestAppContext) {
     user.presses(Slot::Notice, "Close the card");
     // the screen is refused when the count is over
     user.settings(|settings| settings.delay = 2);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.machine.faults.no_screenshot.store(true, Ordering::Relaxed);
     user.waits(3);
@@ -1541,16 +1531,15 @@ fn faults_that_come_later(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_last_region_as_the_choice_of_the_main_window(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-last-target", cx, nothing_wrong);
-    user.presses(Slot::Home, "target");
-    user.presses(Slot::Home, "Last region");
+    user.targets(Target::LastRegion);
     // there is none yet, so it is picked
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Edit, "Done");
     user.machine.did();
     user.presses(Slot::Card, "Close the card");
     user.calls(Call::Open);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.sees(&["Card"]);
     user.got(&["copy picture 400x300"]);
 }
@@ -1559,7 +1548,7 @@ fn the_last_region_as_the_choice_of_the_main_window(cx: &mut TestAppContext) {
 fn take_the_named_screen_with_its_button(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-take", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
     user.presses(Slot::Home, "Screen");
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.types(PICK, "x");
     user.lets_go(PICK, (400.0, 300.0));
     user.sees(&["Pick(1)"]);
@@ -1568,7 +1557,7 @@ fn take_the_named_screen_with_its_button(cx: &mut TestAppContext) {
     user.presses(Slot::Edit, "Done");
     user.got(&["copy picture 1280x800"]);
     user.calls(Call::Open);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.presses(PICK, "Record");
     user.sees(&["Bar", "Frame"]);
 }
@@ -1609,14 +1598,14 @@ fn the_rest_of_the_choices(cx: &mut TestAppContext) {
     user.settle();
     user.presses(Slot::Preferences, "window-close");
     // the microphone cannot be heard: said in the frame, and the video is made all the same
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     user.presses(Slot::Done, "window-close");
     user.calls(Call::Open);
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     let name = newest(&mut user);
     user.types(Slot::Library, "x");
     user.presses(Slot::Library, &name);
@@ -1630,7 +1619,8 @@ fn the_rest_of_the_choices(cx: &mut TestAppContext) {
 fn put_the_saved_moments_away_and_keep_the_card(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-hide", cx, nothing_wrong);
     user.settings(|settings| settings.replay = true);
-    user.presses(Slot::Home, "Save the last moments");
+    user.presses(Slot::Home, "Last moments");
+    user.presses(Slot::Replay, "Save the last 30 s");
     user.presses(Slot::Replay, "Hide this card");
     assert!(!user.can_press(Slot::Replay, "Hide this card"));
     user.sees(&["Home", "Replay"]);
@@ -1681,16 +1671,15 @@ fn a_monitor_that_the_interface_does_not_know(cx: &mut TestAppContext) {
     // the second monitor is there for the machine, but GPUI has no display for it
     let mut user = User::starts("uc-unknown", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
     user.presses(Slot::Home, "Screen");
-    user.presses(Slot::Home, "target");
-    user.presses(Slot::Home, "Screen 2, 1280 × 800");
-    user.presses(Slot::Home, "Record");
+    user.targets(Target::Monitor(2));
+    user.records();
     user.sees(&["Bar"]);
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
     user.sees(&["Done"]);
     user.presses(Slot::Done, "window-close");
     user.calls(Call::Open);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.sees(&["Card"]);
     user.presses(Slot::Card, "Annotate");
     user.presses(Slot::Edit, "Done");
@@ -1717,23 +1706,23 @@ fn every_copy_is_answered(cx: &mut TestAppContext) {
     let name = newest(&mut user);
     let broken = |user: &User<'_>, broken: bool| user.machine.faults.no_clipboard.store(broken, Ordering::Relaxed);
 
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     user.presses(Slot::Library, &name);
     broken(&user, true);
     user.presses(Slot::Library, "Copy");
-    assert!(!user.can_press(Slot::Library, "toast"));
+    assert!(!user.is_answered(Slot::Library));
     broken(&user, false);
     user.presses(Slot::Library, "Copy");
-    assert!(user.can_press(Slot::Library, "toast"));
+    assert!(user.is_answered(Slot::Library));
     user.leaves(Slot::Library);
     user.waits(12);
-    assert!(!user.can_press(Slot::Library, "toast"), "it goes by itself");
+    assert!(!user.is_answered(Slot::Library), "it goes by itself");
     user.types(Slot::Library, "escape ctrl-c");
-    assert!(!user.can_press(Slot::Library, "toast"), "nothing was chosen, so nothing was copied");
+    assert!(!user.is_answered(Slot::Library), "nothing was chosen, so nothing was copied");
     user.types(Slot::Library, "ctrl-a ctrl-c");
-    assert!(user.can_press(Slot::Library, "toast"));
+    assert!(user.is_answered(Slot::Library));
 
-    user.presses(Slot::Home, "Record steps");
+    user.presses(Slot::Home, "Steps");
     user.presses(Slot::Steps, "Start");
     user.machine.elsewhere(Action::Typing);
     user.settle();
@@ -1743,7 +1732,7 @@ fn every_copy_is_answered(cx: &mut TestAppContext) {
     assert!(!user.can_press(Slot::Steps, "Copied"));
     broken(&user, false);
     user.presses(Slot::Steps, "Copy as Markdown");
-    assert!(user.can_press(Slot::Steps, "Copied") && user.can_press(Slot::Steps, "toast"));
+    assert!(user.can_press(Slot::Steps, "Copied") && user.is_answered(Slot::Steps));
     user.presses(Slot::Steps, "Save as a folder");
     user.presses(Slot::Steps, "Open the folder");
     user.got(&["show pictures"]);
@@ -1756,7 +1745,7 @@ fn take_back_what_was_thrown_away(cx: &mut TestAppContext) {
         user.has_a_picture();
         user.presses(Slot::Card, "Close the card");
     }
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     user.types(Slot::Library, "ctrl-a");
     user.presses(Slot::Library, "Move to the bin");
     assert_eq!(count(&mut user), 0);
@@ -1785,21 +1774,22 @@ fn a_card_goes_when_its_picture_was_taken(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn drag_a_recent_thing_into_a_chat(cx: &mut TestAppContext) {
+fn drag_something_out_of_the_library_into_a_chat(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-drag-recent", cx, nothing_wrong);
     user.has_a_picture();
     user.presses(Slot::Card, "Close the card");
     let name = newest(&mut user);
     user.machine.did();
-    user.drags_onto(Slot::Home, &name, "Capture");
+    user.presses(Slot::Home, "Library");
+    user.drags_onto(Slot::Library, &name, "Videos");
     user.got(&["drag png with picture true"]);
-    user.sees(&["Home"]);
+    user.sees(&["Home", "Library"]);
 }
 
 #[gpui_kit::test]
 fn a_changed_video_is_not_closed_by_accident(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-close-changed", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1832,7 +1822,7 @@ fn what_is_done_can_be_heard(cx: &mut TestAppContext) {
     user.got(&["sound Shutter"]);
     user.presses(Slot::Card, "Close the card");
     user.settings(|settings| settings.delay = 2);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.got_nothing_like("Shutter");
     user.waits(3);
@@ -1840,7 +1830,7 @@ fn what_is_done_can_be_heard(cx: &mut TestAppContext) {
     user.presses(Slot::Edit, "Cancel");
 
     user.settings(|settings| settings.delay = 0);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.machine.did();
     user.presses(Slot::Bar, "Start");
@@ -1868,7 +1858,7 @@ fn what_is_done_can_be_heard(cx: &mut TestAppContext) {
 fn a_notice_goes_by_itself_when_nobody_touches_it(cx: &mut TestAppContext) {
     let mut user =
         User::starts("uc-notice", cx, |machine, _| machine.faults.no_screenshot.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.sees(&["Home", "Notice"]);
     // the pointer lies on it
     user.waits(20);
@@ -1929,7 +1919,7 @@ fn the_picture_flies_to_its_card(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn cards_stand_above_each_other_and_close_in_any_order(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-stack", cx, nothing_wrong);
-    user.presses(Slot::Home, "Keep the last moments");
+    user.presses(Slot::Home, "Last moments");
     user.machine.faults.no_clipboard.store(true, Ordering::Relaxed);
     user.has_a_picture();
     user.sees(&["Card", "Home", "Notice", "Replay"]);
@@ -1966,7 +1956,7 @@ fn a_large_library_is_shown_a_page_at_a_time(cx: &mut TestAppContext) {
     let names =
         user.studio.read_with(user.cx, |studio, _| studio.entries().iter().map(|e| e.name.clone()).collect::<Vec<_>>());
     assert!(names.contains(&"2026-12-26 09.05.00".to_owned()));
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     let known = |user: &User<'_>| user.desk.read_with(user.cx, |desk, cx| desk.thumbs.read(cx).count());
     assert_eq!(known(&user), 60);
     assert!(user.finds(Slot::Library, "Show more").is_some());
@@ -1976,7 +1966,7 @@ fn a_large_library_is_shown_a_page_at_a_time(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_long_gif_is_warned_of(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-long-gif", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1989,7 +1979,7 @@ fn a_long_gif_is_warned_of(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_video_is_copied_only_when_asked(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-honest", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
@@ -1999,7 +1989,7 @@ fn a_video_is_copied_only_when_asked(cx: &mut TestAppContext) {
     user.calls(Call::Open);
     user.machine.did();
     let name = newest(&mut user);
-    user.presses(Slot::Home, &name);
+    user.opens(&name);
     assert!(!user.can_press(Slot::Done, "Copied"));
     user.got_nothing_like("copy");
     user.presses(Slot::Done, "Copy");
@@ -2007,6 +1997,9 @@ fn a_video_is_copied_only_when_asked(cx: &mut TestAppContext) {
     assert!(did.iter().any(|did| did == "copy files mp4") && !did.iter().any(|did| did.contains("export")), "{did:?}");
     assert!(user.can_press(Slot::Done, "Copied"));
     // looked at only, so it closes without a question
+    // the answer comes down from above, and stands below the title bar then
+    user.waits(1);
+    assert!(user.is_answered(Slot::Done));
     user.presses(Slot::Done, "window-close");
     user.sees(&["Home"]);
 }
@@ -2017,7 +2010,7 @@ fn keeping_never_starts_by_itself(cx: &mut TestAppContext) {
     let name = "uc-keep-restart";
     {
         let mut user = User::starts(name, cx, nothing_wrong);
-        user.presses(Slot::Home, "Keep the last moments");
+        user.presses(Slot::Home, "Last moments");
         user.presses(Slot::Replay, "15 s");
         user.presses(Slot::Replay, "Turn on");
         user.got(&["keep 15 s"]);
@@ -2031,7 +2024,7 @@ fn keeping_never_starts_by_itself(cx: &mut TestAppContext) {
     user.got_nothing_like("keep");
     user.sees(&["Home"]);
     // how long is remembered, only not that it runs
-    user.presses(Slot::Home, "Keep the last moments");
+    user.presses(Slot::Home, "Last moments");
     user.presses(Slot::Replay, "Turn on");
     user.got(&["keep 15 s"]);
 }
@@ -2040,7 +2033,7 @@ fn keeping_never_starts_by_itself(cx: &mut TestAppContext) {
 fn the_keys_everybody_knows(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-known-keys", cx, nothing_wrong);
     for done in ["ctrl-c", "ctrl-s"] {
-        user.presses(Slot::Home, "Capture");
+        user.takes_a_picture();
         user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
         user.types(Slot::Edit, "left ctrl-up shift-right ctrl-shift-down right down");
         user.machine.did();
@@ -2049,7 +2042,7 @@ fn the_keys_everybody_knows(cx: &mut TestAppContext) {
         user.presses(Slot::Card, "Close the card");
         user.calls(Call::Open);
     }
-    user.presses(Slot::Home, "Open the library");
+    user.presses(Slot::Home, "Library");
     user.types(Slot::Library, "delete");
     assert_eq!(count(&mut user), 2, "nothing was chosen");
     user.types(Slot::Library, "ctrl-a delete");
@@ -2061,7 +2054,7 @@ fn the_keys_everybody_knows(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_mark_is_moved_and_taken_away(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-move-mark", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
     user.presses(Slot::Edit, "Arrow");
     user.drags(Slot::Edit, (400.0, 300.0), (600.0, 300.0));
@@ -2092,14 +2085,14 @@ fn the_last_region_on_an_unplugged_monitor(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_old_picture_opens_in_a_window(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-old-picture", cx, nothing_wrong);
-    user.presses(Slot::Home, "Capture");
+    user.takes_a_picture();
     user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
     assert!(!user.can_press(Slot::Edit, "window-close"), "a new one lies right where it was taken");
     user.presses(Slot::Edit, "Done");
     user.presses(Slot::Card, "Close the card");
     user.calls(Call::Open);
     let name = newest(&mut user);
-    user.presses(Slot::Home, &name);
+    user.opens(&name);
     user.sees(&["Edit", "Home"]);
     user.presses(Slot::Edit, "Arrow");
     user.presses(Slot::Edit, "Select");
@@ -2111,7 +2104,7 @@ fn an_old_picture_opens_in_a_window(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_bar_says_that_the_video_is_being_saved(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-saving", cx, nothing_wrong);
-    user.presses(Slot::Home, "Record");
+    user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     assert!(user.can_press(Slot::Bar, "Start"));
     user.presses(Slot::Bar, "Start");
@@ -2160,7 +2153,7 @@ fn choose_what_the_last_moments_are_kept_of(cx: &mut TestAppContext) {
     let size =
         |i: usize| format!("{}x{} at {}", monitors[i].area.width, monitors[i].area.height, monitors[i].area.left);
     let main = monitors.iter().position(|monitor| monitor.primary).unwrap();
-    user.presses(Slot::Home, "Keep the last moments");
+    user.presses(Slot::Home, "Last moments");
     user.presses(Slot::Replay, "Turn on");
     user.got(&[&format!("keep 30 s of {}", size(main))]);
     let other = 1 - main;
@@ -2189,7 +2182,7 @@ fn the_last_moments_of_a_monitor_that_is_gone(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-moments-gone", cx, nothing_wrong);
     let gone = Area { left: 9000, top: 0, width: 800, height: 600 };
     user.settings(|settings| settings.replay_area = Some(gone.into()));
-    user.presses(Slot::Home, "Keep the last moments");
+    user.presses(Slot::Home, "Last moments");
     user.presses(Slot::Replay, "Turn on");
     let main = user.studio.read_with(user.cx, |studio, _| studio.system().screen.monitors()[0].area);
     user.got(&[&format!("keep 30 s of {}x{}", main.width, main.height)]);

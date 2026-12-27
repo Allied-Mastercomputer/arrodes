@@ -140,8 +140,8 @@ fn draw_all(album: &mut Album) {
     let system = album.cx.update(|cx| studio.read(cx).system().clone());
     let small = album.cx.new(|_| thumbs::Thumbs::new(system));
 
-    let (s, t) = (studio.clone(), small.clone());
-    album.take("01-home", dialog, |window, cx| cx.new(|cx| home::HomeScreen::new(s, t, window, cx)));
+    let s = studio.clone();
+    album.take("01-home", dialog, |window, cx| cx.new(|cx| home::HomeScreen::new(s, window, cx)));
     for (name, source, at) in [("02-pick", Source::Region, (420, 300)), ("12-monitors", Source::Monitor, (420, 300))] {
         let other = Monitor { id: 2, area: Area { left: 1280, ..DESKTOP }, primary: false, ..MONITOR };
         let picking = Picking {

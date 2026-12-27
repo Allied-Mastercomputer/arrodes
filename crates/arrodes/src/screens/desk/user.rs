@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use arrodes_core::port::Call;
 use arrodes_core::settings::{Settings, Source};
+use gpui_kit::component::WindowExt;
 use gpui_kit::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
@@ -13,7 +14,7 @@ use crate::screens::machine::{Machine, Tray};
 use crate::screens::place::View;
 use crate::screens::tests::MONITOR;
 use crate::studio::tests::places;
-use crate::studio::Places;
+use crate::studio::{Places, Target};
 
 pub struct User<'a> {
     pub cx: &'a mut TestAppContext,
@@ -120,6 +121,27 @@ impl<'a> User<'a> {
     /// Whether the button is there and can be pressed.
     pub fn can_press(&mut self, slot: Slot, label: &str) -> bool {
         self.finds(slot, label).is_some()
+    }
+
+    /// Whether it is there and not scrolled away.
+    pub fn has_in_sight(&mut self, slot: Slot, label: &str) -> bool {
+        let Some(bounds) = self.finds(slot, label) else { return false };
+        let window = self.window(slot);
+        let room = self.cx.update_window(window, |_, window, _| window.viewport_size()).unwrap();
+        Bounds { origin: Default::default(), size: room }.contains(&bounds.center())
+    }
+
+    /// Whether something is being answered in the window.
+    pub fn is_answered(&mut self, slot: Slot) -> bool {
+        let window = self.window(slot);
+        self.cx.update_window(window, |_, window, cx| !window.notifications(cx).is_empty()).unwrap()
+    }
+
+    /// Waits until the answer has gone: it lies over a part of the window.
+    pub fn lets_the_answer_go(&mut self, slot: Slot) {
+        self.leaves(slot);
+        self.waits(12);
+        assert!(!self.is_answered(slot), "it goes by itself");
     }
 
     #[track_caller]
@@ -279,6 +301,34 @@ impl<'a> User<'a> {
     pub fn got_nothing_like(&mut self, unwanted: &str) {
         let did = self.machine.did();
         assert!(!did.iter().any(|did| did.contains(unwanted)), "{did:?}");
+    }
+
+    /// Begins a picture at the main window.
+    #[track_caller]
+    pub fn takes_a_picture(&mut self) {
+        self.presses(Slot::Home, "Take picture");
+        self.presses(Slot::Home, "Take the picture");
+    }
+
+    /// Begins a recording at the main window.
+    #[track_caller]
+    pub fn records(&mut self) {
+        self.presses(Slot::Home, "Record video");
+        self.presses(Slot::Home, "Start recording");
+    }
+
+    /// Chooses what is taken of the source, which the main window does not ask.
+    pub fn targets(&mut self, target: Target) {
+        self.studio.update(self.cx, |studio, cx| studio.set_target(target, cx));
+        self.settle();
+    }
+
+    /// Opens something out of the library.
+    #[track_caller]
+    pub fn opens(&mut self, name: &str) {
+        self.presses(Slot::Home, "Library");
+        self.double_presses(Slot::Library, name);
+        self.presses(Slot::Library, "window-close");
     }
 
     /// Takes a picture of a region with the hotkey and is done with it.

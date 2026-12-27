@@ -212,7 +212,7 @@ impl Render for StepsScreen {
             ))
             .end(
                 Button::new("save", words.save_folder())
-                    .icon(Icon::Save)
+                    .icon(Icon::Download)
                     .tone(Tone::Secondary)
                     .disabled(empty)
                     .on_click(act(cx, |screen: &mut Self, _, cx| {

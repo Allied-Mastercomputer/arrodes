@@ -487,7 +487,7 @@ impl Render for ReplayCard {
             )
             .action(
                 Button::new("save", words.save_moments(seconds))
-                    .icon(Icon::Save)
+                    .icon(Icon::Download)
                     .size(ButtonSize::Small)
                     .disabled(!ready)
                     .on_click(act(cx, |card: &mut Self, _, cx| {

@@ -29,6 +29,21 @@ macro_rules! words {
 
 words! {
     capture: "Chụp", "Capture";
+    record_video: "Quay video", "Record video";
+    take_picture: "Chụp ảnh", "Take picture";
+    start_recording: "Bắt đầu quay", "Start recording";
+    take_the_picture: "Chụp", "Take the picture";
+    app: "Ứng dụng", "App";
+    drag_a_box: "Kéo một khung", "Drag a box";
+    none_open: "Không có", "None open";
+    record_with: "Quay kèm", "Record with it";
+    on_the_picture: "Trên ảnh", "On the picture";
+    in_the_picture: "Có trong ảnh", "In the picture";
+    not_in_the_picture: "Không có trong ảnh", "Not in the picture";
+    delay: "Hẹn giờ", "Delay";
+    none: "Không", "None";
+    count_down: "Đếm 3, 2, 1", "Count 3, 2, 1";
+    last_moments: "Vừa xảy ra", "Last moments";
     record: "Quay", "Record";
     stop: "Dừng", "Stop";
     pause: "Tạm dừng", "Pause";
@@ -234,8 +249,21 @@ impl Words {
     }
 
     #[must_use]
-    pub fn after(self, n: u64) -> String {
-        say!(self, "Sau {n} giây", "After {n} s")
+    pub fn size(self, width: u32, height: u32) -> String {
+        say!(self, "{width} × {height}", "{width} × {height}")
+    }
+
+    #[must_use]
+    pub fn connected(self, n: usize) -> String {
+        say!(self, "{n} màn hình", "{n} connected")
+    }
+
+    #[must_use]
+    pub fn open_apps(self, n: usize) -> String {
+        if n == 0 {
+            return self.none_open().to_owned();
+        }
+        say!(self, "{n} đang mở", "{n} open")
     }
 
     #[must_use]

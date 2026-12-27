@@ -336,19 +336,16 @@ impl Desk {
     pub fn open_home(&mut self, cx: &mut Context<'_, Self>) {
         let look = Look::of(cx);
         let options = Self::windowed(size(look.part.window_dialog_width, look.part.window_dialog_height), cx);
-        let (studio, thumbs, desk) = (self.studio.clone(), self.thumbs.clone(), cx.weak_entity());
+        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Home, options, cx, move |window, cx| {
-            let screen = cx.new(|cx| HomeScreen::new(studio, thumbs, window, cx));
+            let screen = cx.new(|cx| HomeScreen::new(studio, window, cx));
             cx.subscribe(&screen, move |_, event: &HomeEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
                     HomeEvent::Begin(purpose) => desk.begin_from_home(*purpose, cx),
                     HomeEvent::Settings => desk.open_preferences(cx),
-                    HomeEvent::Open(kind, path) => desk.open_file(*kind, path.clone(), cx),
                     HomeEvent::Library => desk.open_library(cx),
                     HomeEvent::Steps => desk.open_steps(cx),
-                    HomeEvent::Replay if desk.studio.read(cx).keeps_replay() => {
-                        desk.studio.update(cx, Studio::save_replay);
-                    }
+                    HomeEvent::Join => drop(desk.merge_screen(cx)),
                     HomeEvent::Replay => desk.open_replay(None, cx),
                     HomeEvent::Closed => desk.tell_of_tray(cx),
                 });

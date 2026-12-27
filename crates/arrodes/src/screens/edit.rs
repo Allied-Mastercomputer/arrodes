@@ -320,7 +320,7 @@ impl EditScreen {
             .child(
                 ToolButton::new(
                     "undo",
-                    Icon::Undo,
+                    Icon::Undo2,
                     words.undo_key(),
                     act(cx, |screen: &mut Self, _, cx| screen.undo(cx)),
                 )
