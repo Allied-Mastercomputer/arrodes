@@ -124,9 +124,14 @@ impl EditorScreen {
                 let choose = act(cx, move |screen: &mut Self, _, cx| screen.choose(chosen, cx));
                 let id = format!("{chosen:?}-{from}");
                 blocks.push(
-                    TimelineBlock::new(gpui_kit::SharedString::from(id), label.clone(), (along(from, length), along(to, length)), choose)
-                        .tone(tone)
-                        .selected(self.chosen == Some(chosen)),
+                    TimelineBlock::new(
+                        gpui_kit::SharedString::from(id),
+                        label.clone(),
+                        (along(from, length), along(to, length)),
+                        choose,
+                    )
+                    .tone(tone)
+                    .selected(self.chosen == Some(chosen)),
                 );
             }
         }
@@ -148,7 +153,8 @@ impl EditorScreen {
             let pictures = film.strip.get(index(from)..(index(to) + 1).min(count)).unwrap_or_default().to_vec();
             let span = (along(from, length), along(to, length));
             let label = words.part_number(i + 1);
-            let block = TimelineBlock::new(("clip", i), label, span, choose).selected(self.chosen == Some(Chosen::Clip(i)));
+            let block =
+                TimelineBlock::new(("clip", i), label, span, choose).selected(self.chosen == Some(Chosen::Clip(i)));
             Some(if pictures.is_empty() {
                 block
             } else {
@@ -171,7 +177,12 @@ impl EditorScreen {
             TimelineRow::new(Icon::Zoom, words.zoom()).children(self.blocks(edit, NoteTone::Info, zooms, cx)),
         ];
         if film.has_camera {
-            rows.push(TimelineRow::new(Icon::Webcam, words.webcam()).children(self.blocks(edit, NoteTone::Success, faces, cx)));
+            rows.push(TimelineRow::new(Icon::Webcam, words.webcam()).children(self.blocks(
+                edit,
+                NoteTone::Success,
+                faces,
+                cx,
+            )));
         }
         let point = |at: u64, label: String, id: String, tone: NoteTone| {
             let from = edit.shown_at(at)?;
@@ -190,9 +201,8 @@ impl EditorScreen {
         rows.push(TimelineRow::new(Icon::Keys, words.keys_and_clicks()).children(pressed));
         rows.push(TimelineRow::new(Icon::Blur, words.hidden()).children(self.blocks(edit, NoteTone::Info, veils, cx)));
         let marks = film.events.iter().filter(|event| event.what == Happening::Mark).enumerate();
-        let marks = marks.filter_map(|(i, event)| {
-            point(event.at, words.mark_number(i + 1), format!("mark-{i}"), NoteTone::Success)
-        });
+        let marks = marks
+            .filter_map(|(i, event)| point(event.at, words.mark_number(i + 1), format!("mark-{i}"), NoteTone::Success));
         rows.push(TimelineRow::new(Icon::Flag, words.marks()).children(marks));
         for (icon, name, levels, volume) in [
             (Icon::Microphone, words.microphone(), &film.microphone, edit.microphone),

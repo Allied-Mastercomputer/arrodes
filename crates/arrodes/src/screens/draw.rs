@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use allied_gpui::Look;
-use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::hand::{Asked, Hand, Handle, Held, Tool};
 use arrodes_core::drawing::mark::Mark;
@@ -22,8 +21,8 @@ use arrodes_core::port::Monitor;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AppContext, Bounds, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollWheelEvent,
-    Subscription, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, Subscription,
+    Window,
 };
 use kurbo::Rect;
 
@@ -234,9 +233,9 @@ impl DrawScreen {
     /// Reads picture files and puts them on the sheet, one after the other.
     fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
         let files = self.studio.read(cx).system().files.clone();
-        let job = cx.background_executor().spawn(async move {
-            paths.iter().map(|path| files.load_picture(path)).collect::<Vec<_>>()
-        });
+        let job = cx
+            .background_executor()
+            .spawn(async move { paths.iter().map(|path| files.load_picture(path)).collect::<Vec<_>>() });
         cx.spawn(async move |screen, cx| {
             for picture in job.await {
                 let _ = screen.update(cx, |screen, cx| match picture {
@@ -249,8 +248,7 @@ impl DrawScreen {
     }
 
     fn choose_files(&mut self, cx: &mut Context<'_, Self>) {
-        let options =
-            gpui_kit::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None };
+        let options = gpui_kit::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None };
         let answer = cx.prompt_for_paths(options);
         cx.spawn(async move |screen, cx| {
             if let Ok(Ok(Some(paths))) = answer.await {
@@ -314,7 +312,7 @@ impl DrawScreen {
         cx.notify();
     }
 
-    fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.place != Place::Window {
             return;
         }
@@ -348,6 +346,10 @@ impl DrawScreen {
         }
         let writer = self.writer.clone();
         let reach = self.reach(cx);
+        if let Some(side) = self.frame_side(at, reach) {
+            self.drag = Some(Drag::Frame { side: Some(side), from: at, before: self.work.frame() });
+            return;
+        }
         if event.click_count == 2 && self.work.hand.tool() == Tool::Choose {
             let there = self.work.hand.sheet.at(at, reach);
             if there.is_some_and(|id| self.work.hand.open_words(id)) {
@@ -383,6 +385,17 @@ impl DrawScreen {
         }
     }
 
+    /// The side of the frame at this place, as long as no mark lies there and no tool is taken. Only where the picture was just
+    /// taken: in a window the frame is the edge of the picture.
+    fn frame_side(&self, at: kurbo::Point, reach: f64) -> Option<usize> {
+        let hand = &self.work.hand;
+        let free = self.place != Place::Window && hand.tool() == Tool::Choose && hand.sheet.chosen().is_empty();
+        if !free || hand.sheet.at(at, reach).is_some() {
+            return None;
+        }
+        stage::side_at(self.work.frame(), at, reach)
+    }
+
     fn move_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<'_, Self>) {
         match self.drag {
             Some(Drag::View { from, origin }) => {
@@ -394,7 +407,12 @@ impl DrawScreen {
             }
             Some(Drag::Frame { side, from, before }) => {
                 let to = self.at(event.position);
-                self.crop = Some(stage::pull_frame(before, side, to - from, self.ratio, self.work.whole()));
+                let frame = stage::pull_frame(before, side, to - from, self.ratio, self.work.whole());
+                if self.crop.is_some() {
+                    self.crop = Some(frame);
+                } else {
+                    self.work.reframe(frame);
+                }
                 cx.notify();
             }
             None if self.work.hand.is_busy() => {
@@ -590,6 +608,10 @@ impl DrawScreen {
             (false, "space") => self.space = true,
             (false, "delete" | "backspace") => self.change_sheet(|work| work.hand.sheet.remove_chosen(), cx),
             (false, "enter") if self.crop.is_some() => self.agree_crop(cx),
+            // the tools over the desktop are done with one key
+            (false, "enter") if self.place != Place::Window && self.work.hand.sheet.chosen().is_empty() => {
+                self.copy(cx)
+            }
             (false, "enter") => {
                 let one = self.work.hand.sheet.only_chosen().map(|(id, _)| id);
                 if one.is_some_and(|id| self.work.hand.open_words(id)) {
@@ -629,11 +651,5 @@ impl DrawScreen {
             }
         })
         .detach();
-    }
-
-    /// The part that is kept, in pixels of the desktop.
-    fn there(&self) -> Option<Area> {
-        let (shot, kept) = (self.work.shot()?.area, self.work.kept());
-        Some(Area { left: shot.left + kept.left, top: shot.top + kept.top, ..kept })
     }
 }

@@ -35,7 +35,7 @@ use crate::studio::Studio;
 
 /// A mark that fades stays so long as it was drawn, and is gone a moment later.
 const STAYS: Duration = Duration::from_secs(3);
-const FADES: Duration = Duration::from_millis(600);
+const FADES: Duration = POLL.saturating_mul(15);
 
 /// The bar, which also holds everything that is drawn.
 pub struct LiveBar {
@@ -82,7 +82,13 @@ impl Drawn for LiveBar {
 }
 
 impl LiveBar {
-    pub fn new(studio: Entity<Studio>, monitor: Monitor, area: Area, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(
+        studio: Entity<Studio>,
+        monitor: Monitor,
+        area: Area,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let system = studio.read(cx).system().clone();
         keep_out(window, &system);
         let own_windows = system.own_windows.clone();
@@ -162,7 +168,7 @@ impl LiveBar {
 
     /// Marks that were drawn long enough ago go by themselves.
     fn fade(&mut self, cx: &mut Context<'_, Self>) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let old: Vec<(Id, f64)> = self
             .fading
             .iter()
@@ -195,7 +201,8 @@ impl LiveBar {
         if self.studio.read(cx).settings().ink_fades {
             let known: Vec<Id> = self.fading.iter().map(|(id, _)| *id).collect();
             let new = self.hand.sheet.items().iter().map(|item| item.id).filter(|id| !known.contains(id));
-            let new: Vec<_> = new.map(|id| (id, Instant::now())).collect();
+            let now = cx.background_executor().now();
+            let new: Vec<_> = new.map(|id| (id, now)).collect();
             self.fading.extend(new);
         }
         // on a picture a mark is changed right after it was drawn; here the next one follows
@@ -274,8 +281,9 @@ impl Render for LiveBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx).clone();
         let words = self.studio.read(cx).words();
-        let hand = (self.hand.tool() != Tool::Choose || self.hand.sheet.only_chosen().is_some())
-            .then(|| tools::in_hand(self, words, cx).framed());
+        // the menu of the bar stands right beside it, in the place of what is in hand
+        let in_hand = self.hand.tool() != Tool::Choose || self.hand.sheet.only_chosen().is_some();
+        let hand = (in_hand && !self.set_up).then(|| tools::in_hand(self, words, cx).framed());
         let beside = tools::beside(self, words, cx);
         let ways = self.set_up.then(|| self.ways(words, cx));
         let bar = self.tools(words, cx);
@@ -446,8 +454,11 @@ impl LiveScreen {
     fn handles(&self, cx: &Context<'_, Self>) -> Vec<AnyElement> {
         let hand = &self.bar.read(cx).hand;
         let view = self.view;
-        let mut all: Vec<AnyElement> =
-            hand.band().map(|band| SelectionFrame::new(ink::bounds(view, band)).into_any_element()).into_iter().collect();
+        let mut all: Vec<AnyElement> = hand
+            .band()
+            .map(|band| SelectionFrame::new(ink::bounds(view, band)).into_any_element())
+            .into_iter()
+            .collect();
         let Some((_, mark)) = hand.sheet.only_chosen().filter(|_| self.words.is_none()) else { return all };
         let screen = cx.weak_entity();
         let grabbed = move |names: Vec<Handle>| {
@@ -515,10 +526,15 @@ impl Render for LiveScreen {
             .size_full()
             .track_focus(&self.focus)
             .cursor(if tool == Tool::Text { CursorStyle::IBeam } else { CursorStyle::Crosshair })
-            .on_mouse_down(MouseButton::Left, cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| {
-                screen.press(event, window, cx);
-            }))
-            .on_key_down(cx.listener(|screen: &mut Self, event: &KeyDownEvent, window, cx| screen.key(event, window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| {
+                    screen.press(event, window, cx);
+                }),
+            )
+            .on_key_down(
+                cx.listener(|screen: &mut Self, event: &KeyDownEvent, window, cx| screen.key(event, window, cx)),
+            )
             .child(everywhere(move |event: &MouseMoveEvent, _, cx| {
                 let _ = moves.update(cx, |screen: &mut Self, cx| screen.move_to(event, cx));
             }))

@@ -1,8 +1,9 @@
 //! The panel at the right of the editor: what can be changed about the chosen part, the camera, the keys, the zooms, the sound and
 //! the hidden places.
 
-use allied_gpui::{Styling, 
-    Button, ChipGroup, Icon, Look, OptionList, OptionRow, PanelSide, PlacePicker, Segmented, SliderRow, Switch, WindowPanel,
+use allied_gpui::{
+    Button, ChipGroup, Icon, Look, OptionList, OptionRow, PanelSide, PlacePicker, Segmented, SliderRow, Styling,
+    Switch, WindowPanel,
 };
 use arrodes_core::camera::FaceShape;
 use arrodes_core::project::{Edit, FacePart, Happening, Stretch, Zoom};
@@ -230,7 +231,13 @@ impl EditorScreen {
                 ChipGroup::new("face-shape", [words.round(), words.square(), words.wide()], shapes, shape),
                 cx,
             ),
-            self.flag("mirrored", words.mirrored(), edit.face_look.mirrored, |edit, on| edit.face_look.mirrored = on, cx),
+            self.flag(
+                "mirrored",
+                words.mirrored(),
+                edit.face_look.mirrored,
+                |edit, on| edit.face_look.mirrored = on,
+                cx,
+            ),
             Self::press("split-face", Icon::Cut, words.from_here_on(), Self::split_face, cx),
         ]
     }
@@ -273,9 +280,10 @@ impl EditorScreen {
             rows.push(hint(words.zoom_hint(), cx).into_any_element());
         }
         rows.push(Self::press("add-zoom", Icon::Zoom, words.zoom_here(), Self::add_zoom, cx));
-        let clicked = self.film.as_ref().is_some_and(|film| {
-            film.events.iter().any(|event| matches!(event.what, Happening::Press { .. }))
-        });
+        let clicked = self
+            .film
+            .as_ref()
+            .is_some_and(|film| film.events.iter().any(|event| matches!(event.what, Happening::Press { .. })));
         // the system may not tell where was clicked
         if clicked {
             rows.push(Self::press("zoom-clicks", Icon::Click, words.zoom_at_clicks(), Self::zoom_at_clicks, cx));

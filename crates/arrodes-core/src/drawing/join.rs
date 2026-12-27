@@ -66,8 +66,13 @@ impl Way {
                 Self::Steps => [3.0 + i * 40.0 / rest, 3.0 + i * 40.0 / rest, 54.0, 54.0],
                 Self::Corner if first => [3.0, 3.0, 94.0, 94.0],
                 Self::Corner => [69.0 - (i - 1.0) * 27.0 % 81.0, 68.0, 25.0, 26.0],
-                Self::Free => [[6.0, 10.0, 42.0, 40.0], [54.0, 18.0, 38.0, 38.0], [30.0, 56.0, 36.0, 34.0]]
-                    [if first { 0 } else if i % 2.0 == 0.0 { 2 } else { 1 }],
+                Self::Free => [[6.0, 10.0, 42.0, 40.0], [54.0, 18.0, 38.0, 38.0], [30.0, 56.0, 36.0, 34.0]][if first {
+                    0
+                } else if i % 2.0 == 0.0 {
+                    2
+                } else {
+                    1
+                }],
             }
         };
         (0..count).map(cell).collect()
@@ -138,7 +143,11 @@ fn beside(sizes: &[Size], order: Order) -> (Vec<Rect>, Size) {
         .iter()
         .map(|size| {
             let (along, across) = turn(*size);
-            if order.same_size { (along * largest / across.max(1.0), largest) } else { (along, across) }
+            if order.same_size {
+                (along * largest / across.max(1.0), largest)
+            } else {
+                (along, across)
+            }
         })
         .collect();
     let mut at = GAP;

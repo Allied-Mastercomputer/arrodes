@@ -22,11 +22,19 @@ pub const PROJECT: &str = "project.json";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Happening {
-    Pointer { x: i32, y: i32 },
-    Press { x: i32, y: i32 },
+    Pointer {
+        x: i32,
+        y: i32,
+    },
+    Press {
+        x: i32,
+        y: i32,
+    },
     Release,
     /// The keys as they are shown, such as `Ctrl + S`.
-    Keys { shown: String },
+    Keys {
+        shown: String,
+    },
     /// The person marked this moment.
     Mark,
 }
@@ -324,6 +332,12 @@ impl Edit {
     }
 }
 
+/// A time of so many milliseconds.
+#[must_use]
+pub fn time(millis: u64) -> Duration {
+    Duration::from_millis(millis)
+}
+
 /// Milliseconds of a time.
 #[must_use]
 pub fn millis(time: Duration) -> u64 {
@@ -335,7 +349,8 @@ mod tests {
     use super::*;
 
     fn edit(clips: &[(u64, u64, f64)]) -> Edit {
-        let clip = |(from, to, speed): &(u64, u64, f64)| Clip { source: Stretch { from: *from, to: *to }, speed: *speed };
+        let clip =
+            |(from, to, speed): &(u64, u64, f64)| Clip { source: Stretch { from: *from, to: *to }, speed: *speed };
         Edit { clips: clips.iter().map(clip).collect(), ..Edit::default() }
     }
 

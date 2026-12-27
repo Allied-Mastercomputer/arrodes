@@ -19,8 +19,8 @@ use arrodes_core::health::{self, Disk, Watch};
 use arrodes_core::library::{self, Entry};
 use arrodes_core::part::Part;
 use arrodes_core::port::{
-    Browser, Call, Extras, Film, Host, Monitor, PortError, PortResult, RecordPlan, Replay, Report, Shell, Shot, Speaker, System,
-    Take, POLL,
+    Browser, Call, Extras, Film, Host, Monitor, PortError, PortResult, RecordPlan, Replay, Report, Shell, Shot,
+    Speaker, System, Take, POLL,
 };
 use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::session::{Effect, Session};
@@ -52,6 +52,7 @@ pub enum Purpose {
 
 /// What of the source is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(not(test), allow(dead_code, reason = "no screen asks for it now; hotkeys and tests choose it"))]
 pub enum Target {
     /// The person picks it on the screen.
     #[default]
@@ -645,11 +646,7 @@ impl Studio {
         }
     }
 
-    #[must_use]
-    pub fn target(&self) -> Target {
-        self.target
-    }
-
+    #[cfg(test)]
     pub fn set_target(&mut self, target: Target, cx: &mut Context<'_, Self>) {
         self.target = target;
         cx.emit(StudioEvent::SettingsChanged);
@@ -673,13 +670,17 @@ impl Studio {
             return;
         };
         self.cue(Cue::Shutter);
-        let (edit, file) = match self.settings.after_picture {
+        // while something is recorded the tools would stand in the way of it
+        let recording = !self.recording.session.is_idle();
+        let after = if recording { AfterPicture::Save } else { self.settings.after_picture };
+        let (edit, file) = match after {
             AfterPicture::Tools => (true, None),
             AfterPicture::Copy => {
                 self.copy_work(&work, cx);
                 (false, None)
             }
-            AfterPicture::Save => (false, Some(self.save_work(&work, cx))),
+            // its card says it
+            AfterPicture::Save => (false, Some(self.write_work(&work, false, cx))),
         };
         cx.emit(StudioEvent::Captured { work, file, edit });
     }
@@ -692,11 +693,7 @@ impl Studio {
             move || files.load_picture(&path),
             |_, picture, cx| {
                 if let Some(picture) = Self::report(picture, cx) {
-                    cx.emit(StudioEvent::Captured {
-                        work: Work::of_picture(picture),
-                        file: Some(file),
-                        edit: true,
-                    });
+                    cx.emit(StudioEvent::Captured { work: Work::of_picture(picture), file: Some(file), edit: true });
                 }
             },
         );
@@ -717,22 +714,29 @@ impl Studio {
 
     /// Writes the picture into the folder as a new file and says which.
     pub fn save_work(&mut self, work: &Work, cx: &mut Context<'_, Self>) -> PathBuf {
+        self.write_work(work, true, cx)
+    }
+
+    /// `told`: it is said when it is there.
+    fn write_work(&mut self, work: &Work, told: bool, cx: &mut Context<'_, Self>) -> PathBuf {
         let (system, work) = (self.system.clone(), work.clone());
         let path = self.new_path("png");
         let file = path.clone();
         Self::work(
             cx,
             move || system.files.save_picture(&easel::render(&work, &*system.writer), &path),
-            |studio, saved, cx| match saved {
+            move |studio, saved, cx| match saved {
                 Ok(()) => {
                     studio.unsaved = false;
-                    let next = Next::Folder(studio.picture_folder().to_owned());
-                    studio.answer(studio.words().picture_saved(), next, cx);
+                    if told {
+                        let next = Next::Folder(studio.picture_folder().to_owned());
+                        studio.answer(studio.words().picture_saved(), next, cx);
+                    }
                     studio.refresh_library(cx);
                 }
                 Err(error) => {
                     studio.unsaved = true;
-                    let text = format!("{error}. {}", studio.words().still_on_clipboard());
+                    let text = format!("{error}. {}", studio.words().try_another_folder());
                     cx.emit(StudioEvent::Notice(Notice::NotSaved(text)));
                     cx.emit(StudioEvent::LibraryChanged);
                 }
@@ -1228,7 +1232,9 @@ impl Studio {
         let job = move || -> PortResult<usize> {
             let mut rescued = 0;
             for cut_off in system.library.cut_off(&folder) {
-                if let Some(folder) = cut_off.parent().filter(|_| cut_off.ends_with(format!("{}{SCREEN}", library::UNFINISHED))) {
+                if let Some(folder) =
+                    cut_off.parent().filter(|_| cut_off.ends_with(format!("{}{SCREEN}", library::UNFINISHED)))
+                {
                     match rescue_project(&system, &cut_off, folder) {
                         Ok(()) => rescued += 1,
                         Err(error) => {
@@ -1542,12 +1548,6 @@ impl Studio {
         if std::mem::replace(&mut self.recording.warning, warning) != warning {
             cx.emit(StudioEvent::RecordingChanged);
         }
-    }
-
-    /// How large the running recording is, in bytes.
-    #[must_use]
-    pub fn recorded_bytes(&self) -> u64 {
-        self.recording.take.as_ref().map_or(0, |take| take.health().bytes)
     }
 
     /// What is wrong with the running recording now.

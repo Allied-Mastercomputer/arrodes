@@ -138,7 +138,9 @@ impl Hotkeys {
 
     /// Sets a hotkey, unless another deed already has it: then that deed is returned and nothing changes.
     pub fn set(&mut self, deed: Deed, keys: String) -> Result<(), Deed> {
-        if let Some(taken) = Deed::ALL.into_iter().find(|d| *d != deed && !keys.is_empty() && self.get(*d).eq_ignore_ascii_case(&keys)) {
+        if let Some(taken) =
+            Deed::ALL.into_iter().find(|d| *d != deed && !keys.is_empty() && self.get(*d).eq_ignore_ascii_case(&keys))
+        {
             return Err(taken);
         }
         *match deed {

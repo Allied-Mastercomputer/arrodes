@@ -1,8 +1,8 @@
 //! The panel at the right of the drawing: the sheet with its pictures, and the marks as layers.
 
-use allied_gpui::{Styling, 
+use allied_gpui::{
     Button, ChipGroup, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow, PanelSide,
-    Segmented, Switch, Tone, WindowPanel,
+    Segmented, Styling, Switch, Tone, WindowPanel,
 };
 use arrodes_core::drawing::align::Edge;
 use arrodes_core::drawing::join::{Order, Way};
@@ -184,8 +184,7 @@ impl DrawScreen {
                 );
             });
             let hold = act(cx, move |screen: &mut Self, _, cx| {
-                screen
-                    .change_sheet(|work| work.hand.sheet.change(id, |mark| Mark { fast: !fast, ..mark.clone() }), cx);
+                screen.change_sheet(|work| work.hand.sheet.change(id, |mark| Mark { fast: !fast, ..mark.clone() }), cx);
             });
             let row = LayerRow::new(format!("layer-{}", id.0), icon, name.clone(), choose)
                 .selected(sheet.chosen().contains(&id))
@@ -214,7 +213,8 @@ impl DrawScreen {
         if let Some((id, size)) = one {
             self.sizes.show(id, size, window, cx);
         }
-        let picture = self.work.hand.sheet.only_chosen().is_some_and(|(_, mark)| matches!(mark.kind, Kind::Picture { .. }));
+        let picture =
+            self.work.hand.sheet.only_chosen().is_some_and(|(_, mark)| matches!(mark.kind, Kind::Picture { .. }));
         let mut page = div().id("sheet").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().gap(d.region_gap);
         if one.is_some() {
             let fields = div()
@@ -235,16 +235,22 @@ impl DrawScreen {
         }
         let more = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::TakeOne));
         let add = act(cx, |screen: &mut Self, _, cx| screen.choose_files(cx));
-        page.child(div().flex_1())
+        // the two stand below what is scrolled, so they are always seen
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(d.row_gap)
+            .child(page)
             .child(Button::new("take-one", words.take_one_more()).icon(Icon::Camera).wide().on_click(more))
             .child(Button::new("add", words.add_picture()).icon(Icon::Plus).wide().on_click(add))
     }
 
     /// What can be done with one picture on the sheet.
     fn picture_tools(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
-        let button = |id: &'static str, icon, name: &'static str| {
-            Button::new(id, name).icon_only(icon).tone(Tone::Secondary)
-        };
+        let button =
+            |id: &'static str, icon, name: &'static str| Button::new(id, name).icon_only(icon).tone(Tone::Secondary);
         let turn = |by: f64| {
             act(cx, move |screen: &mut Self, _, cx| {
                 let angle = by.to_radians();
@@ -252,10 +258,24 @@ impl DrawScreen {
             })
         };
         let flip = act(cx, |screen: &mut Self, _, cx| {
-            screen.change_picture(|kind| if let Kind::Picture { flipped, .. } = kind { *flipped = !*flipped }, cx);
+            screen.change_picture(
+                |kind| {
+                    if let Kind::Picture { flipped, .. } = kind {
+                        *flipped = !*flipped
+                    }
+                },
+                cx,
+            );
         });
         let tip = act(cx, |screen: &mut Self, _, cx| {
-            screen.change_picture(|kind| if let Kind::Picture { tipped, .. } = kind { *tipped = !*tipped }, cx);
+            screen.change_picture(
+                |kind| {
+                    if let Kind::Picture { tipped, .. } = kind {
+                        *tipped = !*tipped
+                    }
+                },
+                cx,
+            );
         });
         let own = act(cx, |screen: &mut Self, _, cx| {
             screen.change_picture(
@@ -330,7 +350,8 @@ impl DrawScreen {
                     screen.reorder(|order| order.align = edge, cx);
                 });
                 let chosen = EDGES.iter().position(|edge| *edge == order.align).unwrap_or_default();
-                let edges = ChipGroup::new("align", [words.at_start(), words.at_middle(), words.at_end()], chosen, edges);
+                let edges =
+                    ChipGroup::new("align", [words.at_start(), words.at_middle(), words.at_end()], chosen, edges);
                 page = page.child(section(words.align(), edges, cx));
             }
         }

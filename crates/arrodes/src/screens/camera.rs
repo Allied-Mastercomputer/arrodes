@@ -4,14 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use allied_gpui::{Styling, 
+use allied_gpui::{
     Button, Chip, ChipGroup, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide, PlacePicker,
-    ScreenNote, Segmented, Select, SliderRow, Switch, Tone, WindowBar, WindowFrame, WindowPanel, WindowStage,
+    ScreenNote, Segmented, Select, SliderRow, Styling, Switch, Tone, WindowBar, WindowFrame, WindowPanel, WindowStage,
 };
 use arrodes_common::mixer::face_picture;
 use arrodes_core::area::Area;
 use arrodes_core::camera::{Camera, CameraInfo, CameraMode, CameraState, Control, ControlRange, FaceShape, Flicker};
-use arrodes_core::port::Seen;
+use arrodes_core::port::{Seen, POLL};
 use arrodes_core::settings::FaceSettings;
 use gpui_kit::{
     div, img, AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ObjectFit, ParentElement,
@@ -22,7 +22,7 @@ use super::support::{act, change, hint, title_bar, to_clear_image, to_image};
 use crate::studio::{face_in, Studio, StudioEvent};
 use crate::words::Words;
 
-const TURN: Duration = Duration::from_millis(33);
+const TURN: Duration = POLL;
 /// The picture of the desktop behind the face.
 const DESKTOP: (u32, u32) = (1280, 800);
 /// The face is between a twentieth and half of the width of the video.
@@ -80,7 +80,7 @@ impl CameraScreen {
                 break;
             }
         });
-        let mut screen = Self {
+        let screen = Self {
             studio,
             page: Page::Camera,
             cameras: Vec::new(),
@@ -161,7 +161,9 @@ impl CameraScreen {
             CameraState::Starting => ScreenNote::new(words.starting_camera()).mark(Icon::Clock, NoteTone::Info),
             CameraState::Missing => ScreenNote::new(words.no_camera()).mark(Icon::Webcam, NoteTone::Warning),
             CameraState::Busy => ScreenNote::new(words.camera_is_busy()).mark(Icon::Webcam, NoteTone::Warning),
-            CameraState::Forbidden => ScreenNote::new(words.camera_is_forbidden()).mark(Icon::Webcam, NoteTone::Warning),
+            CameraState::Forbidden => {
+                ScreenNote::new(words.camera_is_forbidden()).mark(Icon::Webcam, NoteTone::Warning)
+            }
             CameraState::Failed => ScreenNote::new(words.camera_failed()).mark(Icon::Webcam, NoteTone::Warning),
         }
     }
@@ -243,8 +245,9 @@ impl CameraScreen {
             .collect();
         rates.sort_unstable_by(|a, b| b.cmp(a));
         rates.dedup();
-        let size_names: Vec<String> =
-            std::iter::once(words.automatic().to_owned()).chain(sizes.iter().map(|(w, h)| words.size(*w, *h))).collect();
+        let size_names: Vec<String> = std::iter::once(words.automatic().to_owned())
+            .chain(sizes.iter().map(|(w, h)| words.size(*w, *h)))
+            .collect();
         let size_at = mode.and_then(|mode| sizes.iter().position(|size| *size == (mode.width, mode.height)));
         let rate_names: Vec<String> =
             std::iter::once(words.automatic().to_owned()).chain(rates.iter().map(u32::to_string)).collect();
@@ -340,12 +343,7 @@ impl CameraScreen {
         cx.notify();
     }
 
-    fn switch(
-        id: &'static str,
-        on: bool,
-        set: fn(&mut FaceSettings, bool),
-        cx: &Context<'_, Self>,
-    ) -> Switch {
+    fn switch(id: &'static str, on: bool, set: fn(&mut FaceSettings, bool), cx: &Context<'_, Self>) -> Switch {
         let flip = change(cx, move |screen: &mut Self, on: &bool, _, cx| {
             let on = *on;
             screen.shown = None;
@@ -373,7 +371,8 @@ impl CameraScreen {
         let part = (width - WIDTHS.0) / (WIDTHS.1 - WIDTHS.0);
         let mut rows = vec![
             Self::section(words.shape(), shapes, cx),
-            SliderRow::new("width", words.size_of_it(), format!("{:.0} %", width / 10.0), part, size).into_any_element(),
+            SliderRow::new("width", words.size_of_it(), format!("{:.0} %", width / 10.0), part, size)
+                .into_any_element(),
         ];
         if face.look.shape != FaceShape::Round {
             let round = change(cx, |screen: &mut Self, to: &f32, _, cx| {
@@ -396,8 +395,14 @@ impl CameraScreen {
                     words.upside_down(),
                     Self::switch("turned", look.upside_down, |face, on| face.look.upside_down = on, cx),
                 ),
-                OptionRow::new(words.border(), Self::switch("border", look.border, |face, on| face.look.border = on, cx)),
-                OptionRow::new(words.shadow(), Self::switch("shadow", look.shadow, |face, on| face.look.shadow = on, cx)),
+                OptionRow::new(
+                    words.border(),
+                    Self::switch("border", look.border, |face, on| face.look.border = on, cx),
+                ),
+                OptionRow::new(
+                    words.shadow(),
+                    Self::switch("shadow", look.shadow, |face, on| face.look.shadow = on, cx),
+                ),
             ])
             .into_any_element(),
         );

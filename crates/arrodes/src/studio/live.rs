@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::camera::{Camera, CameraInfo, CameraState, Control, Face, Flicker};
+use arrodes_core::camera::{Camera, CameraState, Control, Face, Flicker};
 use arrodes_core::part::Part;
-use arrodes_core::port::{Browser, Host, Monitor, PortError, Program, RecordPlan, Seen};
+use arrodes_core::port::{Browser, Host, Monitor, PortError, Program, RecordPlan};
 use arrodes_core::settings::{AppSound, CameraTuning, FaceSettings, Settings, Source};
 use gpui_kit::Context;
 
-use super::{Notice, Purpose, Studio, StudioEvent};
+use super::{Purpose, Studio, StudioEvent};
 
 /// What was chosen in the window for it.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,12 +113,6 @@ impl Studio {
         self.recording.take.as_ref().is_some_and(|take| take.health().choosing)
     }
 
-    /// The app that is recorded, for its small picture.
-    #[must_use]
-    pub fn recorded_app(&self) -> Option<Seen> {
-        self.recording.plan.as_ref()?.app.map(|app| Seen::Window(app.window))
-    }
-
     #[must_use]
     pub fn is_app_hidden(&self) -> bool {
         self.recording.hidden
@@ -202,14 +196,13 @@ impl Studio {
         }
     }
 
-    #[must_use]
-    pub fn cameras(&self) -> Vec<CameraInfo> {
-        self.system.cameras.all()
-    }
-
     /// The name under which the settings of the camera are kept.
     fn camera_key(&self) -> String {
-        if self.settings.camera.is_empty() { "first".to_owned() } else { self.settings.camera.clone() }
+        if self.settings.camera.is_empty() {
+            "first".to_owned()
+        } else {
+            self.settings.camera.clone()
+        }
     }
 
     #[must_use]
@@ -348,19 +341,6 @@ impl Studio {
     pub fn change_face(&mut self, change: impl FnOnce(&mut FaceSettings), cx: &mut Context<'_, Self>) {
         self.change_settings(|settings| change(&mut settings.face), cx);
         self.follow_face(cx);
-    }
-
-    /// Something of a recording that did not work, said without ending it.
-    pub(super) fn tell_of_camera(&mut self, cx: &mut Context<'_, Self>) {
-        let words = self.words();
-        let text = match self.camera_state() {
-            Some(CameraState::Missing) => words.camera_unplugged(),
-            Some(CameraState::Busy) => words.camera_is_busy(),
-            Some(CameraState::Forbidden) => words.camera_is_forbidden(),
-            Some(CameraState::Failed) => words.camera_failed(),
-            _ => return,
-        };
-        cx.emit(StudioEvent::Notice(Notice::Failed(text.to_owned())));
     }
 }
 

@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 
 use allied_gpui::{Button, Icon, Look, OptionList, OptionRow, Select, Styling, Switch, Tone, WindowFrame, WindowNav};
 use am_tokens::window::THEMES;
-use arrodes_core::settings::{hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysPlace, Language, Naming, Settings};
+use arrodes_core::settings::{
+    hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysPlace, Language, Naming, Settings,
+};
 use gpui_kit::{
-    div, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions,
-    Render, StatefulInteractiveElement, Styled, Window,
+    div, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::support::{act, change, hint, title_bar};
@@ -211,11 +213,13 @@ impl PreferencesScreen {
             Page::Look => self.look_rows(words, cx),
             Page::Camera => {
                 let open = act(cx, |_: &mut Self, _, cx| cx.emit(PreferencesEvent::Camera));
-                let open = Button::new("camera", words.set_up_camera()).icon(Icon::Gear).tone(Tone::Secondary).on_click(open);
+                let open =
+                    Button::new("camera", words.set_up_camera()).icon(Icon::Gear).tone(Tone::Secondary).on_click(open);
                 vec![
                     Self::flag("webcam", words.webcam(), s.webcam, |s, v| s.webcam = v, cx),
                     OptionRow::new(words.camera_details(), open).detail(words.camera_details_hint()),
-                    Self::flag("keys", words.keys(), s.keys, |s, v| s.keys = v, cx).detail(words.keys_off_for_passwords()),
+                    Self::flag("keys", words.keys(), s.keys, |s, v| s.keys = v, cx)
+                        .detail(words.keys_off_for_passwords()),
                     Self::choice(
                         "keys-place",
                         words.keys_place(),

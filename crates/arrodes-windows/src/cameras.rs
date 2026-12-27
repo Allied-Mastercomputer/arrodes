@@ -133,7 +133,7 @@ fn run(camera: &Weak<WindowsCamera>, id: Option<&str>, mode: Option<CameraMode>,
     loop {
         let opened = Open::new(id, Some(mode));
         let Some(shared) = camera.upgrade() else { return };
-        let mut open = match opened {
+        let open = match opened {
             Ok(Some(open)) => open,
             other => {
                 let state = other.err().map_or(CameraState::Missing, |error| fault(&error));
@@ -276,11 +276,8 @@ impl Open {
     fn picture(&self) -> Option<Bitmap> {
         let new = self.reader.as_ref()?.TryAcquireLatestFrame().and_then(|frame| {
             let picture = frame.VideoMediaFrame()?.SoftwareBitmap()?;
-            let bgra = SoftwareBitmap::ConvertWithAlpha(
-                &picture,
-                BitmapPixelFormat::Bgra8,
-                BitmapAlphaMode::Premultiplied,
-            )?;
+            let bgra =
+                SoftwareBitmap::ConvertWithAlpha(&picture, BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied)?;
             to_bitmap(&bgra)
         });
         new.ok().flatten()

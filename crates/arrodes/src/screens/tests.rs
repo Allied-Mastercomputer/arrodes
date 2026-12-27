@@ -16,9 +16,9 @@ use arrodes_core::drawing::mark::{
 };
 use arrodes_core::drawing::scene::{sign_size, text_size};
 use arrodes_core::drawing::work::Work;
+use arrodes_core::port::{Monitor, PortResult, Program, Screen, Seen, Shot};
 use arrodes_core::project::{Event, Happening, Project, Stretch, Veil, Zoom, CAMERA, EVENTS};
 use arrodes_core::reshape::Block;
-use arrodes_core::port::{Monitor, PortResult, Program, Screen, Seen, Shot};
 use arrodes_core::settings::{Language, Source};
 use arrodes_core::steps::Action;
 use gpui_kit::{
@@ -29,7 +29,8 @@ use gpui_kit::{
 use super::draw::DrawEvent;
 use super::place::View;
 use super::{
-    bar, camera, card, choose, done, draw, editor, face, home, library, live, pick, preferences, shortcuts, steps, thumbs, welcome,
+    bar, camera, card, choose, done, draw, editor, face, home, library, live, pick, preferences, shortcuts, steps,
+    thumbs, welcome,
 };
 use crate::studio::tests::{places, system, Asked, PretendShell};
 use crate::studio::{Picking, Purpose, Studio};
@@ -274,7 +275,9 @@ fn draw_all(album: &mut Album) {
     let (s, t) = (studio.clone(), small);
     album.take("10-library", page_size, |window, cx| cx.new(|cx| library::LibraryScreen::new(s, t, window, cx)));
     let s = studio.clone();
-    album.take("11-settings", page_size, |window, cx| cx.new(|cx| preferences::PreferencesScreen::new(s, preferences::Page::Recording, window, cx)));
+    album.take("11-settings", page_size, |window, cx| {
+        cx.new(|cx| preferences::PreferencesScreen::new(s, preferences::Page::Recording, window, cx))
+    });
     // a region is chosen, and nothing records yet
     album.cx.update(|cx| {
         studio.update(cx, |studio, cx| {
@@ -360,7 +363,7 @@ fn a_mark_is_drawn_moved_pulled_and_taken_back(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("r");
     drag(cx, (400.0, 300.0), (600.0, 400.0));
     // it is chosen now: its line moves it, and its corner makes it larger
-    drag(cx, (500.0, 300.0), (520.0, 320.0));
+    drag(cx, (450.0, 300.0), (470.0, 320.0));
     drag(cx, (620.0, 420.0), (720.0, 520.0));
     cx.simulate_keystrokes("ctrl-c");
     // a chosen mark is copied as a mark; without one it is the picture

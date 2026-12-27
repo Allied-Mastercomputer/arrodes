@@ -17,9 +17,9 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO,
-    MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT,
+    DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON,
+    ICONINFO, MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT,
 };
 
 /// A window smaller than this is a helper of some program, not something a person picks.
@@ -94,13 +94,13 @@ impl Screen for Desktop {
     }
 }
 
-/// The number of the process a window belongs to; zero for a window that is gone.
 /// What a window shows, also while others cover it. `None` for one that is minimised or that draws nothing.
 fn picture_of(window: HWND) -> Option<Bitmap> {
     // SAFETY: the calls only read; a window that is gone makes them fail.
     if unsafe { IsIconic(window) }.as_bool() {
         return None;
     }
+    // SAFETY: the rectangle lives for the call.
     let (whole, seen) = unsafe {
         let mut rect = RECT::default();
         GetWindowRect(window, &raw mut rect).ok()?;

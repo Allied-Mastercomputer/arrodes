@@ -1,6 +1,8 @@
 //! The tools and bars around the drawing.
 
-use allied_gpui::{Button, Chip, ChipGroup, Icon, Look, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator, Tone, WindowBar};
+use allied_gpui::{
+    Button, Chip, ChipGroup, Icon, Look, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator, WindowBar,
+};
 use arrodes_core::drawing::hand::{PenTool, Tool};
 use gpui_kit::{div, AnyElement, Context, IntoElement, ParentElement, Styled};
 
@@ -58,8 +60,7 @@ impl DrawScreen {
 
     /// Fewer of them, beside the place where a picture was just taken.
     pub(super) fn kit(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
-        let kinds =
-            [Tool::Shape, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sign, Tool::Hide, Tool::Stress, Tool::Crop];
+        let kinds = [Tool::Shape, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sign, Tool::Hide, Tool::Stress, Tool::Crop];
         Toolbar::new()
             .upright()
             .child(tools::tool(self, Tool::Choose, words, cx))
@@ -147,11 +148,24 @@ impl DrawScreen {
         });
         let kept = self.work.kept();
         let looking: [AnyElement; 7] = [
-            Button::new("smaller", words.smaller()).icon_only(Icon::Minus).tone(Tone::Ghost).on_click(by(-0.25)).into_any_element(),
-            Button::new("real", format!("{:.0} %", self.view.zoom * 100.0)).tone(Tone::Ghost).on_click(real).into_any_element(),
-            Button::new("larger", words.larger()).icon_only(Icon::Zoom).tone(Tone::Ghost).on_click(by(0.25)).into_any_element(),
+            Button::new("smaller", words.smaller())
+                .icon_only(Icon::Minus)
+                .tone(Tone::Ghost)
+                .on_click(by(-0.25))
+                .into_any_element(),
+            Button::new("real", format!("{:.0} %", self.view.zoom * 100.0))
+                .tone(Tone::Ghost)
+                .on_click(real)
+                .into_any_element(),
+            Button::new("larger", words.larger())
+                .icon_only(Icon::Zoom)
+                .tone(Tone::Ghost)
+                .on_click(by(0.25))
+                .into_any_element(),
             Chip::new("fit", words.fit(), self.zoom.is_none(), fit).into_any_element(),
-            Chip::new("grid", words.grid(), self.work.hand.grid.is_some(), grid).icon(Icon::LayoutGrid).into_any_element(),
+            Chip::new("grid", words.grid(), self.work.hand.grid.is_some(), grid)
+                .icon(Icon::LayoutGrid)
+                .into_any_element(),
             Chip::new("rulers", words.rulers(), self.rulers, rulers).icon(Icon::Ruler).into_any_element(),
             hint(words.size(kept.width, kept.height), cx).into_any_element(),
         ];

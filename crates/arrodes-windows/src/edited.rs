@@ -17,8 +17,8 @@ use arrodes_core::project::{Project, CAMERA, MICROPHONE, SCREEN, SYSTEM};
 use windows::core::{Error, Interface, Result, GUID, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFCreateSourceReaderFromURL, MFGetAttributeSize,
-    MFMediaType_Audio, MFMediaType_Video, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
+    IMF2DBuffer, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFCreateSourceReaderFromURL, MFMediaType_Audio,
+    MFMediaType_Video, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
     MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM,
@@ -105,13 +105,15 @@ unsafe impl Send for Pictures {}
 impl Pictures {
     fn open(path: &Path) -> Result<Self> {
         let reader = reader(path, true)?;
-        let (mut width, mut height) = (0, 0);
         // SAFETY: the pointers live for the call.
-        unsafe {
+        let size = unsafe {
             let kind = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0.cast_unsigned())?;
-            MFGetAttributeSize(&kind, &MF_MT_FRAME_SIZE, &raw mut width, &raw mut height)?;
-        }
-        Ok(Self { reader, size: (width, height), now: None, next: None, ended: false })
+            kind.GetUINT64(&MF_MT_FRAME_SIZE)?
+        };
+        // the width stands in the upper half
+        #[allow(clippy::cast_possible_truncation, reason = "each half is a number of its own")]
+        let size = ((size >> 32) as u32, size as u32);
+        Ok(Self { reader, size, now: None, next: None, ended: false })
     }
 
     fn read(&mut self) -> Result<Option<(i64, Bitmap)>> {
@@ -276,13 +278,7 @@ impl Parts {
 /// The recording that is edited now stays open: opening it for every picture would make the preview crawl.
 static OPEN: Mutex<Option<Parts>> = Mutex::new(None);
 
-pub fn picture(
-    folder: &Path,
-    project: &Project,
-    at: Duration,
-    height: u32,
-    writer: &dyn Writer,
-) -> PortResult<Bitmap> {
+pub fn picture(folder: &Path, project: &Project, at: Duration, height: u32, writer: &dyn Writer) -> PortResult<Bitmap> {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     if open.as_ref().is_none_or(|parts| parts.folder != folder) {
         *open = Some(Parts::open(folder).map_err(failed)?);
@@ -340,7 +336,12 @@ impl<'a> Mix<'a> {
                         sounds.go_to(clip.source.from)?;
                     }
                 }
-                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "moments")]
+                #[allow(
+                    clippy::cast_precision_loss,
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "moments"
+                )]
                 let length = (clip.source.length() as f64 / clip.speed.max(0.01) * f64::from(RATE) / 1000.0) as usize;
                 length
             };
@@ -474,7 +475,9 @@ pub fn loudness(path: &Path, count: usize) -> PortResult<Vec<f32>> {
             return Err(Error::new(E_FAIL, "there is no sound"));
         }
         let part = |i: usize| (i * peaks.len() / count).min(peaks.len() - 1);
-        Ok((0..count).map(|i| peaks[part(i)..part(i + 1).max(part(i) + 1)].iter().copied().fold(0.0, f32::max)).collect())
+        Ok((0..count)
+            .map(|i| peaks[part(i)..part(i + 1).max(part(i) + 1)].iter().copied().fold(0.0, f32::max))
+            .collect())
     };
     work().map_err(failed)
 }

@@ -6,13 +6,15 @@ use std::sync::Mutex;
 
 use arrodes_common::easel::Pen;
 use arrodes_common::{Folders, SettingsFile};
-use arrodes_core::camera::{Camera, CameraInfo, CameraMode, Cameras, CameraState, Control, ControlRange, Face, Flicker};
+use arrodes_core::camera::{
+    Camera, CameraInfo, CameraMode, CameraState, Cameras, Control, ControlRange, Face, Flicker,
+};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::cue::Cue;
 use arrodes_core::health::Health;
 use arrodes_core::port::{
-    Browser, Browsers, Clipboard, Files, Films, Microphone, OwnWindows, Program, Recorder, Screen, Seen,
-    Speaker, TabRecording, TrayWords, Watcher,
+    Browser, Browsers, Clipboard, Files, Films, Microphone, OwnWindows, Program, Recorder, Screen, Seen, Speaker,
+    TabRecording, TrayWords, Watcher,
 };
 use arrodes_core::settings::Hotkeys;
 use gpui_kit::{AppContext, Entity, TestAppContext};
@@ -160,7 +162,8 @@ impl Camera for Still {
     }
 
     fn controls(&self) -> Vec<ControlRange> {
-        let range = |control, automatic| ControlRange { control, least: 0, most: 100, step: 1, usual: 50, now: 50, automatic };
+        let range =
+            |control, automatic| ControlRange { control, least: 0, most: 100, step: 1, usual: 50, now: 50, automatic };
         vec![range(Control::Brightness, None), range(Control::Focus, Some(true))]
     }
 
@@ -547,7 +550,7 @@ fn a_recording_is_paused_switched_and_finished(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let asked = stage.asked.all();
     let order: Vec<&str> = asked.iter().map(String::as_str).filter(|a| !a.starts_with("record")).collect();
-    assert_eq!(order, ["pause false", "pause true", "keys false", "finish"]);
+    assert_eq!(order, ["pause false", "no face", "pause true", "keys false", "finish"]);
     assert!(stage.studio.read_with(cx, |studio, _| studio.session().is_idle() && studio.plan().is_none()));
 }
 
@@ -568,6 +571,7 @@ fn a_recording_stopped_while_it_opens_is_still_closed(cx: &mut TestAppContext) {
 fn a_known_target_needs_no_picking(cx: &mut TestAppContext) {
     let stage = stage("target", cx);
     stage.studio.update(cx, |studio, cx| {
+        studio.change_settings(|settings| settings.after_picture = AfterPicture::Save, cx);
         studio.set_source(Source::Monitor, cx);
         studio.set_target(Target::Monitor(1), cx);
         studio.begin(Purpose::Picture, cx);
@@ -576,7 +580,7 @@ fn a_known_target_needs_no_picking(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let (asked, events) = (stage.asked.all(), stage.events.borrow());
-    assert!(asked.contains(&"copy 300x100".to_owned()), "what was taken last is on the clipboard: {asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("copy")), "nobody asked for a copy: {asked:?}");
     let names: HashSet<&String> = asked.iter().filter(|a| a.starts_with("name ")).collect();
     assert_eq!(names.len(), 2, "two pictures in one second are two files: {asked:?}");
     assert!(!events.iter().any(|e| matches!(e, StudioEvent::PickingStarted(_))));
@@ -586,7 +590,10 @@ fn a_known_target_needs_no_picking(cx: &mut TestAppContext) {
 fn a_file_can_be_named_after_the_window(cx: &mut TestAppContext) {
     let stage = stage("name", cx);
     stage.studio.update(cx, |studio, cx| {
-        studio.change_settings(|settings| settings.naming = Naming::WindowAndTime, cx);
+        studio.change_settings(
+            |settings| (settings.naming, settings.after_picture) = (Naming::WindowAndTime, AfterPicture::Save),
+            cx,
+        );
         studio.set_source(Source::Monitor, cx);
         studio.set_target(Target::Monitor(2), cx);
         studio.begin(Purpose::Picture, cx);

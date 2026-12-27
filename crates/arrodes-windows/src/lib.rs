@@ -97,8 +97,11 @@ pub fn log_memory() {
 #[must_use]
 pub fn system() -> System {
     let writer = Arc::new(Pen::new("Segoe UI", []));
-    let (browsers, films, library) =
-        (Arc::new(browsers::InstalledBrowsers), Arc::new(films::MediaFoundation { writer: writer.clone() }), Arc::new(Folders));
+    let (browsers, films, library) = (
+        Arc::new(browsers::InstalledBrowsers),
+        Arc::new(films::MediaFoundation { writer: writer.clone() }),
+        Arc::new(Folders),
+    );
     System {
         capabilities: Capabilities {
             window_capture: Support::Ready,

@@ -13,7 +13,7 @@ use gpui_kit::component::input::Textarea;
 use gpui_kit::{
     canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, CursorStyle, ExternalPaths,
     InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, ScrollWheelEvent, Styled, Window,
+    MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent, Styled, Window,
 };
 use kurbo::{Rect, Vec2};
 
@@ -42,6 +42,16 @@ pub const SIDES: [Side; 8] = [
 pub fn in_ratio(frame: Rect, ratio: f64, whole: Rect) -> Rect {
     let width = frame.width().min(whole.x1 - frame.x0).min((whole.y1 - frame.y0) * ratio).max(LEAST);
     Rect::new(frame.x0, frame.y0, frame.x0 + width, frame.y0 + width / ratio)
+}
+
+/// The side or corner of a frame that is so near, counted as in [`SIDES`].
+pub fn side_at(frame: Rect, at: kurbo::Point, reach: f64) -> Option<usize> {
+    let near = |a: f64, b: f64| (a - b).abs() <= reach;
+    let along = |at: f64, from: f64, to: f64| at > from - reach && at < to + reach;
+    let across = if near(at.x, frame.x0) { -1 } else { i8::from(near(at.x, frame.x1)) };
+    let down = if near(at.y, frame.y0) { -1 } else { i8::from(near(at.y, frame.y1)) };
+    let there = along(at.x, frame.x0, frame.x1) && along(at.y, frame.y0, frame.y1) && (across, down) != (0, 0);
+    SIDES.iter().position(|side| there && (side.across, side.down) == (across, down))
 }
 
 /// The frame after one of its handles, or all of it, was pulled so far.
@@ -105,10 +115,12 @@ impl DrawScreen {
             )
             .children(self.work.hand.grid.map(|step| SheetGrid::new(view.length(narrow(step)))));
         let inks = self.inks.draw(view, frame);
-        let press = cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
-        let middle = cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
+        let press =
+            cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
+        let middle =
+            cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
         let other = cx.listener(|screen: &mut Self, event: &MouseDownEvent, _, cx| screen.press_other(event, cx));
-        let wheel = cx.listener(|screen: &mut Self, event: &ScrollWheelEvent, window, cx| screen.wheel(event, window, cx));
+        let wheel = cx.listener(|screen: &mut Self, event: &ScrollEvent, window, cx| screen.wheel(event, window, cx));
         div()
             .id("drawing")
             .absolute()
@@ -119,7 +131,7 @@ impl DrawScreen {
             .on_mouse_down(MouseButton::Left, press)
             .on_mouse_down(MouseButton::Middle, middle)
             .on_mouse_down(MouseButton::Right, other)
-            .on_scroll_wheel(wheel)
+            .on_scroll(wheel)
             .child(ground)
             .child(inks)
             .children(self.handles(cx))
@@ -162,7 +174,8 @@ impl DrawScreen {
         let mut all: Vec<AnyElement> = band.into_iter().collect();
         let chosen = hand.sheet.chosen();
         if chosen.len() > 1 {
-            let rooms: Vec<Rect> = chosen.iter().filter_map(|id| hand.sheet.get(*id)).map(|mark| mark.bounds()).collect();
+            let rooms: Vec<Rect> =
+                chosen.iter().filter_map(|id| hand.sheet.get(*id)).map(|mark| mark.bounds()).collect();
             all.extend(rooms.iter().map(|room| SelectionFrame::new(ink::bounds(view, *room)).into_any_element()));
         }
         if let Some((_, mark)) = hand.sheet.only_chosen().filter(|(_, mark)| self.words.is_none() && !mark.fast) {
@@ -182,7 +195,8 @@ impl DrawScreen {
                 (Kind::Arrow { from, to, bend, .. }, _) => {
                     let names = vec![Handle::From, Handle::To, Handle::Bend];
                     let at = bend.unwrap_or_else(|| from.midpoint(*to));
-                    let ends = MarkHandles::ends("mark", ink::place(view, *from), ink::place(view, *to), grabbed(names));
+                    let ends =
+                        MarkHandles::ends("mark", ink::place(view, *from), ink::place(view, *to), grabbed(names));
                     Some(ends.bending(ink::place(view, at)))
                 }
                 (kind, Some(block)) => {
@@ -255,10 +269,9 @@ impl DrawScreen {
             let level = Ruler::level(self.room.size.width, start.x, self.view.zoom);
             let upright = Ruler::upright(self.room.size.height, start.y, self.view.zoom);
             match reach {
-                Some(room) => (
-                    level.reach(narrow(room.x0), narrow(room.x1)),
-                    upright.reach(narrow(room.y0), narrow(room.y1)),
-                ),
+                Some(room) => {
+                    (level.reach(narrow(room.x0), narrow(room.x1)), upright.reach(narrow(room.y0), narrow(room.y1)))
+                }
                 None => (level, upright),
             }
         })
@@ -328,12 +341,16 @@ impl DrawScreen {
         self.look_from(Bounds { origin: gpui_kit::Point::default(), size: room }, window.scale_factor());
         let frame = ink::bounds(self.view, self.work.frame());
         let kept = self.work.kept();
-        let shade = self.crop.is_none().then(|| SelectionFrame::new(frame).shade());
+        let shade = self.crop.is_none().then(|| SelectionFrame::new(frame).handles(true).shade());
         // the tools stand at the right, and inside of the picture when it reaches the edge of the screen
         let (wide, tall) = (d.control_height * 2.0, d.control_height * 4.0);
         let fits_right = frame.right() + wide < room.width;
         let kit = div().absolute().top(frame.top().max(d.inset)).map(|s| {
-            if fits_right { s.left(frame.right() + d.inset_wide) } else { s.right(room.width - frame.right() + d.inset_wide) }
+            if fits_right {
+                s.left(frame.right() + d.inset_wide)
+            } else {
+                s.right(room.width - frame.right() + d.inset_wide)
+            }
         });
         let kit = kit.child(self.kit(words, cx));
         let fits_below = frame.bottom() + tall < room.height;
@@ -400,6 +417,14 @@ mod tests {
     use super::*;
 
     const WHOLE: Rect = Rect::new(0.0, 0.0, 1000.0, 500.0);
+
+    #[test]
+    fn a_side_is_found_from_inside_and_outside() {
+        let frame = Rect::new(100.0, 100.0, 300.0, 200.0);
+        let side = |x: f64, y: f64| side_at(frame, kurbo::Point::new(x, y), 6.0);
+        assert_eq!((side(97.0, 103.0), side(300.0, 150.0), side(200.0, 205.0)), (Some(0), Some(6), Some(7)));
+        assert_eq!((side(200.0, 150.0), side(97.0, 300.0)), (None, None));
+    }
 
     #[test]
     fn a_frame_stays_in_the_picture_and_keeps_its_shape() {

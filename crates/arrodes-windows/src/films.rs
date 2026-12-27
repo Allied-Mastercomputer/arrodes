@@ -22,9 +22,9 @@ use windows::Storage::{CreationCollisionOption, StorageFile, StorageFolder};
 
 use windows_collections::IIterable;
 
-use crate::media::hardware_may;
 use crate::cameras::to_bitmap;
 use crate::edited;
+use crate::media::hardware_may;
 
 /// A GIF with more pictures a second or a larger picture gets too large to send.
 const GIF_FPS: u32 = 10;

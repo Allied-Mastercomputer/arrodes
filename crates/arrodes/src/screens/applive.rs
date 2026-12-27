@@ -8,7 +8,7 @@ use std::time::Duration;
 use allied_gpui::{Button, ButtonSize, FloatingCard, Icon, Look, MediaPlaceholder, NoteTone, Tone};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::port::{Monitor, Seen};
+use arrodes_core::port::{Monitor, Seen, POLL};
 use gpui_kit::{
     div, img, Context, Entity, IntoElement, ObjectFit, ParentElement, Render, RenderImage, Styled, StyledImage, Task,
     Window,
@@ -19,7 +19,7 @@ use super::support::{act, keep_out, to_image, Floating};
 use crate::studio::{Studio, Warning};
 
 /// Often enough to see that it lives, seldom enough to cost nothing.
-const TURN: Duration = Duration::from_millis(700);
+const TURN: Duration = POLL.saturating_mul(18);
 /// How large the picture of the whole app is made before its part is cut out.
 const SIZE: (u32, u32) = (1280, 800);
 
@@ -38,7 +38,8 @@ fn part_of(picture: &Bitmap, area: Area, frame: Area) -> Option<Bitmap> {
     };
     let across = |x: i32| scaled(i64::from(x - frame.left), frame.width, picture.width());
     let down = |y: i32| scaled(i64::from(y - frame.top), frame.height, picture.height());
-    let (right, bottom) = (area.left.saturating_add_unsigned(area.width), area.top.saturating_add_unsigned(area.height));
+    let (right, bottom) =
+        (area.left.saturating_add_unsigned(area.width), area.top.saturating_add_unsigned(area.height));
     let part = Area::between((across(area.left), down(area.top)), (across(right), down(bottom)));
     picture.crop(part.within(picture.bounds())?)
 }

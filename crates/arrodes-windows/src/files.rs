@@ -189,6 +189,8 @@ impl Files for Explorer {
     }
 
     fn discard(&self, path: &Path) -> PortResult<()> {
+        // the editor may still hold its parts open
+        crate::edited::close(path);
         ask_shell(|| throw_away(path))
     }
 

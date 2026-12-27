@@ -10,7 +10,7 @@ use arrodes_core::bitmap::Bitmap;
 use arrodes_core::port::Monitor;
 use gpui_kit::{
     div, img, prelude::FluentBuilder, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, RenderImage, ScrollWheelEvent,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, RenderImage, ScrollEvent,
     StatefulInteractiveElement, Styled, Window,
 };
 
@@ -49,7 +49,8 @@ impl PinScreen {
         let floating = Floating::new(studio.read(cx).system(), monitor);
         let size = (picture.width(), picture.height());
         #[allow(clippy::cast_precision_loss, reason = "the size of a picture")]
-        let fits = (monitor.area.width as f32 * 0.8 / size.0 as f32).min(monitor.area.height as f32 * 0.8 / size.1 as f32);
+        let fits =
+            (monitor.area.width as f32 * 0.8 / size.0 as f32).min(monitor.area.height as f32 * 0.8 / size.1 as f32);
         Self {
             studio,
             picture: to_image(picture),
@@ -86,7 +87,7 @@ impl Render for PinScreen {
                 screen.over = *over;
                 cx.notify();
             }))
-            .on_scroll_wheel(cx.listener(|screen, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|screen, event: &ScrollEvent, window, cx| {
                 let up = f32::from(event.delta.pixel_delta(window.line_height()).y) > 0.0;
                 screen.scale = (screen.scale * if up { 1.1 } else { 1.0 / 1.1 }).clamp(SIZES.0, SIZES.1);
                 cx.notify();
@@ -105,9 +106,7 @@ impl Render for PinScreen {
                     cx.emit(Unpinned);
                 }
             }))
-            .when(self.over, |s| {
-                s.child(div().absolute().top_0().right_0().p(look.density.inset).child(close))
-            });
+            .when(self.over, |s| s.child(div().absolute().top_0().right_0().p(look.density.inset).child(close)));
         let (from, monitor) = (self.from, self.monitor.area);
         self.floating.hold(div().child(content), move |content, _| {
             let (left, top) = match from {

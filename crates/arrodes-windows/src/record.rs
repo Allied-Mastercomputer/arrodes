@@ -15,10 +15,8 @@ use arrodes_core::health::Health;
 use arrodes_core::library::UNFINISHED;
 use arrodes_core::pace::Pace;
 use arrodes_core::paint::flip_rows;
+use arrodes_core::port::{Extras, Host, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take};
 use arrodes_core::project::{Project, SCREEN};
-use arrodes_core::port::{
-    Extras, Host, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take,
-};
 use arrodes_core::repository::LibraryRepository;
 use arrodes_core::sound::mix;
 use windows::core::Error;

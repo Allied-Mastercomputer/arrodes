@@ -3,11 +3,10 @@
 use std::collections::BTreeSet;
 
 use arrodes_core::settings::Source;
-use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::TestAppContext;
 
 use super::*;
-use crate::screens::place::View;
-use crate::screens::tests::{Desktop, MONITOR, REGION};
+use crate::screens::tests::{Desktop, REGION};
 use crate::studio::tests::{places, system, Asked, PretendShell};
 
 struct Walk<'a> {
@@ -70,13 +69,6 @@ impl<'a> Walk<'a> {
     /// What the main window does when a button is pressed.
     fn press_on_home(&mut self, purpose: Purpose) {
         self.desk(|desk, cx| desk.begin_from_home(purpose, cx));
-    }
-
-    fn point_at(&mut self, slot: Slot, place: (f32, f32)) {
-        let window = self.desk.read_with(self.cx, |desk, _| desk.windows[&slot]);
-        let at = View::of_monitor(&MONITOR, (0, 0)).to_window(place);
-        VisualTestContext::from_window(window, self.cx).simulate_mouse_move(at, None, Modifiers::default());
-        self.settle();
     }
 
     fn see(&mut self, wanted: &[&str]) {

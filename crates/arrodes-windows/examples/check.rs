@@ -90,9 +90,10 @@ mod windows_check {
 
     fn letters(system: &System) -> Outcome {
         for text in ["A", "Ctrl + S", "ế", "Space", "漢字", "🙂", "", " "] {
-            let shape = system.letters.draw(text, 22);
-            if shape.is_none() != text.trim().is_empty() {
-                return Err(format!("“{text}” gives {}", if shape.is_some() { "a shape" } else { "nothing" }));
+            let writing = system.writer.write(text, 22.0);
+            let empty = writing.letters.elements().is_empty() && writing.pictures.is_empty();
+            if empty != text.trim().is_empty() {
+                return Err(format!("“{text}” gives {}", if empty { "nothing" } else { "a shape" }));
             }
         }
         Ok("all drawn".to_owned())

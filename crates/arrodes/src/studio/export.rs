@@ -16,8 +16,14 @@ use super::{Studio, StudioEvent};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Export {
     /// `part` goes from 0 to 1. The time that is left is told once it can be guessed.
-    Running { part: f32, left: Option<Duration> },
-    Done { path: PathBuf, bytes: u64 },
+    Running {
+        part: f32,
+        left: Option<Duration>,
+    },
+    Done {
+        path: PathBuf,
+        bytes: u64,
+    },
     Failed(String),
 }
 

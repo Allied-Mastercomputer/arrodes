@@ -9,16 +9,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use allied_gpui::{Styling, 
-    Button, ChipGroup, Icon, Look, MarkHandles, SelectionFrame, ToolButton, Toolbar, ToolbarSeparator, ToolbarStatus,
-    Tone, WindowBar, WindowFrame, WindowStage,
+use allied_gpui::{
+    Button, ChipGroup, Icon, Look, MarkHandles, SelectionFrame, Styling, Tone, ToolButton, Toolbar, ToolbarSeparator,
+    ToolbarStatus, WindowBar, WindowFrame, WindowStage,
 };
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::project::{Cut, Edit, Event, FacePart, Happening, Project, Stretch, Veil, CAMERA, EVENTS, MICROPHONE, SYSTEM};
+use arrodes_core::port::POLL;
+use arrodes_core::project::{
+    Cut, Edit, Event, FacePart, Happening, Project, Stretch, Veil, CAMERA, EVENTS, MICROPHONE, SYSTEM,
+};
 use gpui_kit::{
     canvas, div, img, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, RenderImage, StatefulInteractiveElement, Styled, Task, Window,
+    Render, RenderImage, Styled, Task, Window,
 };
 use kurbo::Rect;
 
@@ -35,9 +38,9 @@ const HEIGHT: u32 = 720;
 const STRIP: u32 = 12;
 const STRIP_HEIGHT: u32 = 72;
 /// From one picture to the next while it plays.
-const TURN: Duration = Duration::from_millis(40);
+const TURN: Duration = POLL;
 /// Changes are written after a short rest, not at every step of a drag.
-const REST: Duration = Duration::from_millis(400);
+const REST: Duration = POLL.saturating_mul(10);
 /// The bars that show how loud it is.
 const BARS: usize = 120;
 /// The shapes the picture can be cut to; the first is free.
@@ -213,7 +216,7 @@ impl EditorScreen {
                 let (microphone, system) = (loud(MICROPHONE), loud(SYSTEM));
                 let length = project.edit.length();
                 let strip = (0..STRIP).filter_map(|i| {
-                    let at = Duration::from_millis(length * u64::from(i) / u64::from(STRIP));
+                    let at = arrodes_core::project::time(length * u64::from(i) / u64::from(STRIP));
                     films.edited_picture(&folder, &project, at, STRIP_HEIGHT).ok()
                 });
                 (microphone, system, strip.collect::<Vec<Bitmap>>())
@@ -245,7 +248,7 @@ impl EditorScreen {
             project.edit.cut = None;
         }
         let films = self.studio.read(cx).system().films.clone();
-        let (folder, at) = (self.folder.clone(), Duration::from_millis(self.at));
+        let (folder, at) = (self.folder.clone(), arrodes_core::project::time(self.at));
         self.making = Some(false);
         let job = cx.background_executor().spawn(async move { films.edited_picture(&folder, &project, at, HEIGHT) });
         cx.spawn(async move |screen, cx| {
@@ -376,7 +379,12 @@ impl EditorScreen {
 
     fn cut_here(&mut self, cx: &mut Context<'_, Self>) {
         let at = self.at;
-        self.change(|edit| drop(edit.split(at)), cx);
+        self.change(
+            |edit| {
+                edit.split(at);
+            },
+            cx,
+        );
         let clip = self.film.as_ref().and_then(|film| film.project.edit.source_at(at)).map(|(clip, _)| clip);
         self.chosen = clip.map(Chosen::Clip);
     }
@@ -403,7 +411,9 @@ impl EditorScreen {
         let Some(chosen) = self.chosen.take() else { return };
         self.change(
             |edit| match chosen {
-                Chosen::Clip(i) => drop(edit.remove(i)),
+                Chosen::Clip(i) => {
+                    edit.remove(i);
+                }
                 Chosen::Zoom(i) if i < edit.zooms.len() => drop(edit.zooms.remove(i)),
                 Chosen::Veil(i) if i < edit.veils.len() => drop(edit.veils.remove(i)),
                 Chosen::Face(i) if i < edit.faces.len() => drop(edit.faces.remove(i)),
@@ -458,7 +468,14 @@ impl EditorScreen {
             let words = self.studio.read(cx).words();
             self.step();
             let when = Stretch { from: source, to: (source + 5000).min(length) };
-            let veil = Veil { name: words.hidden_place().to_owned(), when, left: from.0, top: from.1, width: 0.0, height: 0.0 };
+            let veil = Veil {
+                name: words.hidden_place().to_owned(),
+                when,
+                left: from.0,
+                top: from.1,
+                width: 0.0,
+                height: 0.0,
+            };
             if let Some(film) = self.film.as_mut() {
                 film.project.edit.veils.push(veil);
                 self.chosen = Some(Chosen::Veil(film.project.edit.veils.len() - 1));
@@ -494,10 +511,8 @@ impl EditorScreen {
             Some(Hold::Frame { side, from, before }) => {
                 let (seen, view) = self.picture_view();
                 let way = event.position - from;
-                let way = kurbo::Vec2::new(
-                    f64::from(f32::from(way.x) / view.zoom),
-                    f64::from(f32::from(way.y) / view.zoom),
-                );
+                let way =
+                    kurbo::Vec2::new(f64::from(f32::from(way.x) / view.zoom), f64::from(f32::from(way.y) / view.zoom));
                 self.crop = Some(shaped(pull_frame(before, side, way, 0, seen), RATIOS[self.ratio], seen));
                 cx.notify();
             }
@@ -560,12 +575,7 @@ impl EditorScreen {
             });
         };
         let picture = self.picture.clone().map(|picture| {
-            img(picture)
-                .absolute()
-                .left(shown.origin.x)
-                .top(shown.origin.y)
-                .w(shown.size.width)
-                .h(shown.size.height)
+            img(picture).absolute().left(shown.origin.x).top(shown.origin.y).w(shown.size.width).h(shown.size.height)
         });
         let mut over: Vec<AnyElement> = Vec::new();
         if let Some(frame) = self.crop {
@@ -597,7 +607,11 @@ impl EditorScreen {
             .children(picture)
             .children(over);
         let stage = WindowStage::new(content);
-        if self.crop.is_some() { stage } else { stage.tools(self.play_bar(words, cx)) }
+        if self.crop.is_some() {
+            stage
+        } else {
+            stage.tools(self.play_bar(words, cx))
+        }
     }
 
     fn play_bar(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
@@ -723,7 +737,10 @@ impl Render for EditorScreen {
             let (above, below) = self.crop_bars(crop, words, cx);
             frame.child(above).child(self.stage(words, cx)).child(below)
         } else if self.broken {
-            let state = allied_gpui::EmptyState { title: words.unreadable_video().into(), hint: words.unreadable_hint().into() };
+            let state = allied_gpui::EmptyState {
+                title: words.unreadable_video().into(),
+                hint: words.unreadable_hint().into(),
+            };
             frame.child(div().flex().flex_1().items_center().justify_center().child(state))
         } else {
             let panel = self.side_panel(words, cx);

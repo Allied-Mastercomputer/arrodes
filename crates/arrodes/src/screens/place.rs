@@ -27,16 +27,6 @@ impl View {
         Self { origin, zoom: 1.0 / monitor.scale }
     }
 
-    /// A picture in the middle of a window, as large as fits and never larger than it is.
-    pub fn centered(picture: Area, window: Bounds<Pixels>, scale: f32) -> Self {
-        let (width, height) = (float(picture.width.cast_signed()), float(picture.height.cast_signed()));
-        let (across, down) = (f32::from(window.size.width), f32::from(window.size.height));
-        // three quarters leave room for the tools
-        let zoom = (across * 0.75 / width).min(down * 0.75 / height).min(1.0 / scale);
-        let origin = ((width - across / zoom) / 2.0, (height - down / zoom) / 2.0);
-        Self { origin, zoom }
-    }
-
     /// A part of a picture in the middle of a room, as large as fits and never larger than it is.
     pub fn fitted(part: kurbo::Rect, room: Size<Pixels>, scale: f32) -> Self {
         #[allow(clippy::cast_possible_truncation, reason = "the size of a picture")]
@@ -50,11 +40,6 @@ impl View {
         #[allow(clippy::cast_possible_truncation, reason = "a place in a picture")]
         let (x, y) = (part.center().x as f32, part.center().y as f32);
         (x - f32::from(room.width) / zoom / 2.0, y - f32::from(room.height) / zoom / 2.0)
-    }
-
-    /// The same picture, further down in the window.
-    pub fn lowered(self, by: Pixels) -> Self {
-        Self { origin: (self.origin.0, self.origin.1 - f32::from(by) / self.zoom), ..self }
     }
 
     pub fn to_picture(self, place: Point<Pixels>) -> Place {
@@ -132,7 +117,8 @@ mod tests {
     fn a_large_picture_is_made_smaller_and_centered() {
         let window = Bounds { origin: Point::default(), size: size(px(1000.0), px(800.0)) };
         let picture = Area { left: 0, top: 0, width: 3000, height: 1000 };
-        let bounds = View::centered(picture, window, 1.0).bounds(picture);
-        assert_eq!((bounds.origin.x, bounds.size.width), (px(125.0), px(750.0)));
+        let bounds = View::fitted(kurbo::Rect::new(0.0, 0.0, 3000.0, 1000.0), window.size, 1.0).bounds(picture);
+        assert_eq!((bounds.origin.x, bounds.size.width), (px(0.0), px(1000.0)));
+        assert!((f32::from(bounds.center().y) - 400.0).abs() < 0.01);
     }
 }

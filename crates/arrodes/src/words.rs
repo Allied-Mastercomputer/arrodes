@@ -2,7 +2,7 @@
 
 use arrodes_core::camera::Control;
 use arrodes_core::port::TrayWords;
-use arrodes_core::settings::{Deed, KeysPlace, Language};
+use arrodes_core::settings::{Deed, Language};
 
 /// The texts in one language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,8 @@ macro_rules! words {
 }
 
 words! {
+    make_the_video: "Tạo video", "Make the video";
+    try_another_folder: "Chọn thư mục khác rồi lưu lại", "Choose another folder and save it again";
     picture_quality: "Chất lượng", "Quality";
     redo: "Làm lại", "Redo";
     record_or_stop: "Quay, hoặc dừng", "Record, or stop";
@@ -59,10 +61,7 @@ words! {
     window: "Cửa sổ", "Window";
     region: "Vùng", "Region";
     all_monitors: "Tất cả màn hình", "All screens";
-    pick_when_capturing: "Kéo chọn khi chụp", "Drag when capturing";
     last_region: "Vùng lần trước", "Last region";
-    no_delay: "Không hẹn giờ", "No delay";
-    include: "Ghi kèm", "Include";
     microphone: "Micro", "Microphone";
     system_sound: "Tiếng máy", "System sound";
     keys: "Phím bấm", "Keys";
@@ -70,33 +69,23 @@ words! {
     pointer: "Con trỏ chuột", "Mouse pointer";
     webcam: "Webcam", "Webcam";
     off: "Tắt", "Off";
-    recent: "Gần đây", "Recent";
-    open_library: "Mở thư viện", "Open the library";
     record_steps: "Ghi từng bước", "Record steps";
     save_last_moments: "Lưu đoạn vừa xảy ra", "Save the last moments";
     pick_hint: "Kéo để chọn vùng, hoặc bấm vào một cửa sổ. Esc: hủy", "Drag a region, or click a window. Esc: cancel";
-    select: "Chọn", "Select";
     line: "Đường", "Line";
-    frame: "Khung", "Box";
     arrow: "Mũi tên", "Arrow";
     text: "Chữ", "Text";
     blur: "Làm mờ", "Blur";
-    pick_again: "Chọn lại", "Pick again";
     copy: "Chép", "Copy";
     copied: "Đã chép", "Copied";
     undo: "Lấy lại", "Undo";
     copied_text: "Đã chép chữ", "Text copied";
     drop_changes: "Chưa lưu bản đã chỉnh. Đóng luôn?", "The changed version is not saved. Close anyway?";
     close_anyway: "Đóng", "Close";
-    done_hint: "Kéo cạnh để đổi vùng. Xong là chép và lưu vào Ảnh\\Arrodes; Esc để hủy", "Pull an edge to change the region. Done copies it and saves it in Pictures\\Arrodes; Esc cancels";
     annotate: "Đánh dấu", "Annotate";
     merge: "Ghép ảnh", "Join pictures";
     add_picture: "Thêm ảnh", "Add a picture";
     number_pictures: "Đánh số ảnh", "Number the pictures";
-    row: "Ngang", "Side by side";
-    column: "Dọc", "Stacked";
-    gap: "Khoảng cách", "Gap";
-    recording: "Đang quay", "Recording";
     paused: "Đang tạm dừng", "Paused";
     hide_keys: "Ẩn phím", "Hide keys";
     keys_hidden: "Đang ẩn phím, gõ mật khẩu được", "Keys are hidden; it is safe to type a password";
@@ -168,21 +157,13 @@ words! {
     keys_short: "Phím", "Keys";
     clicks_short: "Click", "Clicks";
     stop_countdown: "Dừng đếm", "Stop the count";
-    remove_picture: "Bỏ ảnh này", "Remove this picture";
-    gap_none: "Không", "None";
-    gap_medium: "Vừa", "Medium";
-    gap_wide: "Rộng", "Wide";
     show_more: "Hiện thêm", "Show more";
     long_gif: "GIF dài sẽ mất nhiều thời gian và rất nặng. Nên cắt ngắn trước", "A long GIF takes long to make and gets very large. Trim it first";
-    drag_to_order: "Kéo ảnh để đổi thứ tự", "Drag a picture to change the order";
     pointer_short: "Con trỏ", "Pointer";
-    undo_key: "Hoàn tác (Ctrl Z)", "Undo (Ctrl Z)";
-    redo_key: "Làm lại (Ctrl Y)", "Redo (Ctrl Y)";
     cancel_key: "Hủy (Esc)", "Cancel (Esc)";
     drag_or_paste: "Kéo ảnh thả vào chat", "Drag it into a chat";
     in_videos: "Nằm trong thư mục Video", "In the Videos folder";
     join: "Ghép", "Join";
-    copied_and_saved: "Đã chép và lưu", "Copied and saved";
     hide_this: "Ẩn thẻ này", "Hide this card";
     close_card: "Đóng thẻ", "Close the card";
     watch_and_trim: "Xem và cắt", "View and trim";
@@ -207,24 +188,15 @@ words! {
     yesterday: "Hôm qua", "Yesterday";
     library_hint: "Bấm để chọn, bấm đúp để mở, kéo để thả vào chat", "Click to pick, double-click to open, drag into a chat";
     nothing_found_hint: "Thử tên khác, hoặc chọn Tất cả", "Try another name, or choose All";
-    pick_monitor: "Chọn khi chụp", "Pick when capturing";
-    pick_window: "Chọn khi chụp", "Pick when capturing";
-    front_window: "Cửa sổ đang dùng", "The window in use";
     default_microphone: "Micro mặc định", "Default microphone";
     default_speaker: "Loa mặc định", "Default speaker";
-    ring: "Vòng sáng", "Bright ring";
-    in_pictures: "Ảnh và video", "Pictures and videos";
-    lower_left: "Góc trái", "Left corner";
     monitor_with_pointer: "Màn có chuột", "With the mouse";
     window_hint: "Bấm vào một cửa sổ. Esc: hủy", "Click a window. Esc: cancel";
-    drop_marks: "Bấm Esc lần nữa để bỏ các nét đã vẽ", "Press Esc again to drop your marks";
-    keep_last_moments: "Giữ đoạn vừa xảy ra", "Keep the last moments";
     still_running: "Arrodes vẫn đang chạy", "Arrodes is still running";
     no_microphone: "Không nghe được micro. Kiểm tra dây cắm và quyền dùng micro của Windows", "The microphone cannot be heard. Check the plug and the microphone permission of Windows";
     record_without_voice: "Không nghe được micro, video sẽ không có tiếng nói", "The microphone cannot be heard; the video will have no voice";
     last_not_saved: "Ảnh vừa rồi chưa lưu được", "The last picture was not saved";
     other_folder: "Chọn thư mục khác", "Choose another folder";
-    still_on_clipboard: "Ảnh vẫn đã chép, dán được", "The picture is still copied and can be pasted";
     monitor_hint: "Bấm vào một màn hình. Esc: hủy", "Click a screen. Esc: cancel";
     step_words: "Mô tả bước", "What was done";
     remove_step: "Xóa bước này", "Remove this step";
@@ -338,7 +310,6 @@ words! {
     ground: "Nền", "Ground";
     copied_no_file: "Đã chép. Không tạo file", "Copied. No file was made";
     picture_saved: "Đã lưu vào thư mục Ảnh", "Saved in the Pictures folder";
-    camera_unplugged: "Camera đã bị rút. Vẫn quay tiếp, không có khuôn mặt", "Camera unplugged. Recording goes on without it";
     camera_is_busy: "App khác đang dùng camera", "Another app is using the camera";
     camera_is_forbidden: "Windows không cho app dùng camera. Bật trong cài đặt quyền riêng tư", "The system keeps the camera from this app. Allow it in the privacy settings";
     camera_failed: "Camera không trả hình", "The camera sends no picture";
@@ -616,9 +587,7 @@ impl Words {
     #[must_use]
     pub const fn colours(self) -> [&'static str; 9] {
         match self.0 {
-            Language::Vietnamese => {
-                ["Đỏ", "Vàng", "Xanh lá", "Xanh dương", "Trắng", "Đen", "Cam", "Tím", "Xanh ngọc"]
-            }
+            Language::Vietnamese => ["Đỏ", "Vàng", "Xanh lá", "Xanh dương", "Trắng", "Đen", "Cam", "Tím", "Xanh ngọc"],
             Language::English => ["Red", "Amber", "Green", "Blue", "White", "Black", "Orange", "Violet", "Teal"],
         }
     }
@@ -728,12 +697,6 @@ impl Words {
     }
 
     #[must_use]
-    /// What is said beside the running time.
-    pub fn recording_at(self, fps: u32) -> String {
-        format!("{} · {fps} fps", self.recording())
-    }
-
-    #[must_use]
     pub fn rescued(self, n: usize) -> String {
         say!(self, "Đã cứu {n} video quay dở lần trước", "Rescued {n} recording(s) that were cut off last time")
     }
@@ -821,15 +784,6 @@ impl Words {
 }
 
 impl Words {
-    #[must_use]
-    pub const fn keys_where(self, place: KeysPlace) -> &'static str {
-        match place {
-            KeysPlace::Center => self.bottom_center(),
-            KeysPlace::Left => self.bottom_left(),
-            KeysPlace::Right => self.bottom_right(),
-        }
-    }
-
     /// A deed as the settings explain it.
     #[must_use]
     pub const fn deed_long(self, deed: Deed) -> &'static str {
@@ -900,9 +854,6 @@ mod tests {
         for words in [Words(Language::English), Words(Language::Vietnamese)] {
             for text in [words.how_to_quit("K"), words.keys_are_taken("K"), words.replay_hint("K")] {
                 assert!(text.contains('K'), "{text}");
-            }
-            for place in [KeysPlace::Left, KeysPlace::Center, KeysPlace::Right] {
-                assert_ne!(words.keys_where(place), "");
             }
             assert!(Deed::ALL.iter().all(|deed| !words.deed_long(*deed).is_empty()));
         }

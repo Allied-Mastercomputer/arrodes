@@ -150,8 +150,7 @@ fn record_camera(path: &Path, face: &Mutex<Option<Face>>, now: &AtomicI64, over:
     while !over.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(5));
         let at = now.load(Ordering::Relaxed);
-        let newest =
-            face.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|face| face.camera.newest());
+        let newest = face.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|face| face.camera.newest());
         let Some((number, picture)) = newest.filter(|(number, _)| *number != seen && at > last) else { continue };
         seen = number;
         let size = (picture.width() & !1, picture.height() & !1);

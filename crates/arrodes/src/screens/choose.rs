@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use allied_gpui::{Styling, 
-    Button, Chip, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note, NoteTone, ScreenNote, Segmented,
-    Select, SelectionFrame, Tone, WindowBar, WindowFrame, WindowStage,
+use allied_gpui::{
+    Button, Chip, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note, NoteTone, ScreenNote,
+    Segmented, Select, SelectionFrame, Styling, Tone, WindowBar, WindowFrame, WindowStage,
 };
 use arrodes_core::area::Area;
 use arrodes_core::port::{Browser, Monitor, Program, Seen};
@@ -303,12 +303,7 @@ impl ChooseScreen {
             });
         };
         let picture = closer.picture.clone().map(|picture| {
-            img(picture)
-                .absolute()
-                .left(shown.origin.x)
-                .top(shown.origin.y)
-                .w(shown.size.width)
-                .h(shown.size.height)
+            img(picture).absolute().left(shown.origin.x).top(shown.origin.y).w(shown.size.width).h(shown.size.height)
         });
         let frame = closer.part.map(|part| {
             let bounds = ink::bounds(view, part);
@@ -429,16 +424,31 @@ impl ChooseScreen {
         } else if self.kind != Kind::Tab {
             let source = if self.kind == Kind::Region { Source::Region } else { Source::Monitor };
             let point = act(cx, move |_: &mut Self, _, cx| cx.emit(ChooseEvent::OnTheScreen(source)));
-            let point = Button::new("point", words.pick_on_the_screen()).icon(Icon::Pointer).tone(Tone::Link).on_click(point);
+            let point =
+                Button::new("point", words.pick_on_the_screen()).icon(Icon::Pointer).tone(Tone::Link).on_click(point);
             bar = bar.child(point);
         }
         if self.kind != Kind::Tab {
             bar = bar
                 .end(Self::flag("camera", Icon::Webcam, words.webcam(), settings.webcam, |s| &mut s.webcam, cx))
-                .end(Self::flag("mic", Icon::Microphone, words.microphone(), settings.microphone, |s| &mut s.microphone, cx));
+                .end(Self::flag(
+                    "mic",
+                    Icon::Microphone,
+                    words.microphone(),
+                    settings.microphone,
+                    |s| &mut s.microphone,
+                    cx,
+                ));
         }
         if !app {
-            let flag = Self::flag("sound", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound, cx);
+            let flag = Self::flag(
+                "sound",
+                Icon::Sound,
+                words.system_sound(),
+                settings.system_sound,
+                |s| &mut s.system_sound,
+                cx,
+            );
             bar = bar.end(flag);
         }
         let begin = act(cx, |screen: &mut Self, _, cx| screen.start(cx));
@@ -507,12 +517,14 @@ impl Render for ChooseScreen {
         div()
             .size_full()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|screen: &mut Self, event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
-                "escape" if screen.closer.take().is_some() => cx.notify(),
-                "escape" => cx.emit(ChooseEvent::Closed),
-                "enter" => screen.start(cx),
-                _ => {}
-            }))
+            .on_key_down(cx.listener(
+                |screen: &mut Self, event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
+                    "escape" if screen.closer.take().is_some() => cx.notify(),
+                    "escape" => cx.emit(ChooseEvent::Closed),
+                    "enter" => screen.start(cx),
+                    _ => {}
+                },
+            ))
             .child(everywhere(move |event: &MouseMoveEvent, _, cx| {
                 let _ = moves.update(cx, |screen: &mut Self, cx| screen.pull(event, cx));
             }))

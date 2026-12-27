@@ -235,7 +235,8 @@ impl Work {
     /// After a picture was dragged: over another one the two change places, else the sheet is free from now on.
     pub fn dropped(&mut self, id: Id) {
         let Base::Sheet { order, .. } = &mut self.base else { return };
-        let Some(bounds) = self.hand.sheet.get(id).filter(|mark| matches!(mark.kind, Kind::Picture { .. })).map(Mark::bounds)
+        let Some(bounds) =
+            self.hand.sheet.get(id).filter(|mark| matches!(mark.kind, Kind::Picture { .. })).map(Mark::bounds)
         else {
             return;
         };
@@ -290,9 +291,12 @@ impl Work {
         let boldness = Boldness::Thick;
         let size = sign_size(boldness);
         let style = Style { colour: Colour([0xf0, 0x56, 0x56]), boldness, ..Style::default() };
-        let pictures = self.hand.sheet.items().iter().filter(|item| {
-            matches!(item.mark.kind, Kind::Picture { .. }) && !item.mark.hidden
-        });
+        let pictures = self
+            .hand
+            .sheet
+            .items()
+            .iter()
+            .filter(|item| matches!(item.mark.kind, Kind::Picture { .. }) && !item.mark.hidden);
         pictures
             .zip(1..)
             .map(|(item, number)| {

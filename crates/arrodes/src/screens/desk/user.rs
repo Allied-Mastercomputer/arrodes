@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrodes_core::port::Call;
-use arrodes_core::settings::{Settings, Source};
+use arrodes_core::settings::{AfterPicture, Settings, Source};
 use gpui_kit::component::WindowExt;
 use gpui_kit::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
@@ -113,6 +113,11 @@ impl<'a> User<'a> {
 
     pub fn finds(&mut self, slot: Slot, label: &str) -> Option<Bounds<Pixels>> {
         let window = self.window(slot);
+        if slot == Slot::Bar && label == "Stop" {
+            // the button also says how long it records
+            let label = (0..600u64).find_map(|s| self.finds(slot, &format!("Stop {}:{:02}", s / 60, s % 60)));
+            return label;
+        }
         // the selectors of a test live as long as the test
         let label: &'static str = Box::leak(label.to_owned().into_boxed_str());
         VisualTestContext::from_window(window, self.cx).debug_bounds(label)
@@ -156,13 +161,6 @@ impl<'a> User<'a> {
             middle.x <= room.width && middle.y <= room.height && middle.x >= Pixels::ZERO && middle.y >= Pixels::ZERO;
         assert!(inside, "“{label}” in {slot:?} lies at {middle:?}, outside of the window of {room:?}");
         middle
-    }
-
-    /// The window gets the size of the monitor of the test.
-    pub fn fits_the_monitor(&mut self, slot: Slot) {
-        let (window, view) = (self.window(slot), View::of_monitor(&MONITOR, (0, 0)));
-        self.cx.simulate_window_resize(window, view.bounds(MONITOR.area).size);
-        self.settle();
     }
 
     #[track_caller]
@@ -331,12 +329,13 @@ impl<'a> User<'a> {
         self.presses(Slot::Library, "window-close");
     }
 
-    /// Takes a picture of a region with the hotkey and is done with it.
+    /// Takes a picture of a region with the hotkey, which is saved at once and shown on its card.
     #[track_caller]
     pub fn has_a_picture(&mut self) {
+        self.settings(|settings| settings.after_picture = AfterPicture::Save);
         self.calls(Call::Deed(Deed::Picture));
         self.drags(Slot::Pick(1), (240.0, 160.0), (640.0, 460.0));
-        self.presses(Slot::Edit, "Done");
+        self.settings(|settings| settings.after_picture = AfterPicture::Tools);
     }
 }
 

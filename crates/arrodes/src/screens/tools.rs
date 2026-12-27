@@ -405,13 +405,10 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
             view.restyle(|style| style.colour = colour, cx);
         });
         let own = act(cx, |view: &mut T, _, cx| toggle(view, Open::Colour, cx));
-        bar = bar
-            .child(ToolbarSeparator)
-            .child(Swatches::new(swatches, known.unwrap_or(COLOURS.len()), pick))
-            .child(
-                ToolButton::new("own-colour", Icon::Palette, words.own_colour(), own)
-                    .pressed(open == Some(Open::Colour) || known.is_none()),
-            );
+        bar = bar.child(ToolbarSeparator).child(Swatches::new(swatches, known.unwrap_or(COLOURS.len()), pick)).child(
+            ToolButton::new("own-colour", Icon::Palette, words.own_colour(), own)
+                .pressed(open == Some(Open::Colour) || known.is_none()),
+        );
         if about != About::Fill {
             bar = bar.child(ToolbarSeparator).child(sizes(about, style.boldness, cx));
         }

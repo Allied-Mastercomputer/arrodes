@@ -26,8 +26,8 @@ use super::card::{CardEvent, CardPictures, NoticeCard, PictureCard, ReplayCard, 
 use super::choose::{ChooseEvent, ChooseScreen};
 use super::done::{DoneEvent, DoneScreen};
 use super::draw::{DrawEvent, DrawScreen, Place};
-use super::face::FaceScreen;
 use super::editor::{EditorEvent, EditorScreen};
+use super::face::FaceScreen;
 use super::fly::{FlyScreen, Landed};
 use super::home::{HomeEvent, HomeScreen};
 use super::library::{LibraryEvent, LibraryScreen};
@@ -41,7 +41,7 @@ use super::steps::StepsScreen;
 use super::support::{cover_monitor, floating, overlay};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
-use super::welcome::{Welcomed, WelcomeScreen};
+use super::welcome::{WelcomeScreen, Welcomed};
 use crate::studio::{Answer, Next, Notice, Picking, PickingEnd, Purpose, Studio, StudioEvent};
 
 /// After this long a new window has been drawn, also on a slow monitor.
@@ -500,7 +500,8 @@ impl Desk {
     }
 
     fn follow_picture(&mut self, work: &Work, file: Option<PathBuf>, edit: bool, cx: &mut Context<'_, Self>) {
-        self.from_home = false;
+        // with the tools it can still be given up, and then the main window comes back
+        self.from_home &= edit;
         let wanted = self.adding.take().and_then(|number| self.drawing(number));
         if let Some((number, drawing)) = wanted {
             let picture = render(work, &*self.studio.read(cx).system().writer);
@@ -604,10 +605,12 @@ impl Desk {
     fn follow_drawing(&mut self, slot: Slot, event: &DrawEvent, cx: &mut Context<'_, Self>) {
         match event {
             DrawEvent::Copy(work) => {
+                self.from_home = false;
                 self.close(slot, cx);
                 self.studio.update(cx, |studio, cx| studio.copy_work(work, cx));
             }
             DrawEvent::Save(work) => {
+                self.from_home = false;
                 self.close(slot, cx);
                 self.studio.update(cx, |studio, cx| {
                     studio.save_work(work, cx);
@@ -663,7 +666,14 @@ impl Desk {
             *other == window
                 && matches!(
                     slot,
-                    Slot::Home | Slot::Preferences | Slot::Library | Slot::Steps | Slot::Done | Slot::Drawing(_) | Slot::Editor | Slot::Camera
+                    Slot::Home
+                        | Slot::Preferences
+                        | Slot::Library
+                        | Slot::Steps
+                        | Slot::Done
+                        | Slot::Drawing(_)
+                        | Slot::Editor
+                        | Slot::Camera
                 )
         })
     }

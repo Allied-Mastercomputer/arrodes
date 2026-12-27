@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use allied_gpui::{Styling, 
-    Badge, BadgeTone, Button, EmptyState, Field, Icon, Look, MediaTile, Segmented, SelectionFrame, Tone, WindowBar, WindowFrame,
+use allied_gpui::{
+    Badge, BadgeTone, Button, EmptyState, Field, Icon, Look, MediaTile, Segmented, SelectionFrame, Styling, Tone,
+    WindowBar, WindowFrame,
 };
 use arrodes_core::library::{Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState};

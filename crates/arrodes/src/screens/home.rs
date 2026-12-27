@@ -110,16 +110,18 @@ impl HomeScreen {
         }
         tiles.push((Source::Region, Icon::Region, words.region(), words.drag_a_box().to_owned()));
         let (video, screens) = (self.purpose == Purpose::Video, monitors.len());
-        div().flex().gap(Look::of(cx).density.row_gap).children(tiles.into_iter().map(|(source, icon, label, detail)| {
-            let choose = act(cx, move |screen: &mut Self, _, cx| {
-                screen.studio.update(cx, |studio, cx| studio.set_source(source, cx));
-                // there is something to choose from, so it is shown at once
-                if video && (source != Source::Region && (source != Source::Monitor || screens > 1)) {
-                    cx.emit(HomeEvent::Choose(source));
-                }
-            });
-            ChoiceTile::new(label, icon, label, detail, choose).selected(source == chosen)
-        }))
+        div().flex().gap(Look::of(cx).density.row_gap).children(tiles.into_iter().map(
+            |(source, icon, label, detail)| {
+                let choose = act(cx, move |screen: &mut Self, _, cx| {
+                    screen.studio.update(cx, |studio, cx| studio.set_source(source, cx));
+                    // there is something to choose from, so it is shown at once
+                    if video && (source != Source::Region && (source != Source::Monitor || screens > 1)) {
+                        cx.emit(HomeEvent::Choose(source));
+                    }
+                });
+                ChoiceTile::new(label, icon, label, detail, choose).selected(source == chosen)
+            },
+        ))
     }
 
     fn switch(id: &'static str, on: bool, field: Field, cx: &Context<'_, Self>) -> Switch {
@@ -156,12 +158,12 @@ impl HomeScreen {
             .tone(Tone::Ghost)
             .size(ButtonSize::Small)
             .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Camera)));
-        let camera = div()
-            .flex()
-            .items_center()
-            .gap(look.density.inline_gap)
-            .child(gear)
-            .child(Self::switch("webcam", s.webcam, |s| &mut s.webcam, cx));
+        let camera = div().flex().items_center().gap(look.density.inline_gap).child(gear).child(Self::switch(
+            "webcam",
+            s.webcam,
+            |s| &mut s.webcam,
+            cx,
+        ));
         let rows = [
             OptionRow::new(words.webcam(), camera).icon(Icon::Webcam).detail(self.camera_name(words)),
             microphone,
@@ -328,10 +330,10 @@ impl Render for HomeScreen {
                     .child(kinds)
                     .child(self.sources(words, cx))
                     .child(extras)
-                    .children(self.troubles(words, cx))
-                    .child(div().flex_1())
-                    .child(begin),
+                    .children(self.troubles(words, cx)),
             )
+            // outside of what is scrolled: the one button that matters is always seen
+            .child(div().px(d.card_padding).pb(d.card_padding).child(begin))
             .child(Self::foot(words, cx))
     }
 }

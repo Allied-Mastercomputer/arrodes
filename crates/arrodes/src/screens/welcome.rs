@@ -1,8 +1,8 @@
 //! The first start: what is needed for a recording is looked at once, before it is needed.
 
-use allied_gpui::{Styling, 
-    Badge, BadgeTone, Button, Icon, Look, OptionList, OptionRow, ShortcutList, ShortcutRow, Switch, Tone, WindowBar,
-    WindowFrame,
+use allied_gpui::{
+    Badge, BadgeTone, Button, Icon, Look, OptionList, OptionRow, ShortcutList, ShortcutRow, Styling, Switch, Tone,
+    WindowBar, WindowFrame,
 };
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
@@ -66,8 +66,11 @@ impl Render for WelcomeScreen {
             },
         )
         .icon(Icon::Microphone);
-        let microphone =
-            if studio.is_mute() { microphone.warning(words.no_microphone()) } else { microphone.detail(words.default_microphone()) };
+        let microphone = if studio.is_mute() {
+            microphone.warning(words.no_microphone())
+        } else {
+            microphone.detail(words.default_microphone())
+        };
         let choose = act(cx, |_: &mut Self, _, cx| {
             let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
             let answer = cx.prompt_for_paths(options);
@@ -111,8 +114,9 @@ impl Render for WelcomeScreen {
                     .child(ShortcutList::new(words.two_keys(), keys)),
             )
             .child(
-                WindowBar::bottom()
-                    .end(Button::new("all-good", words.all_good()).icon(Icon::Check).tone(Tone::Accent).on_click(done())),
+                WindowBar::bottom().end(
+                    Button::new("all-good", words.all_good()).icon(Icon::Check).tone(Tone::Accent).on_click(done()),
+                ),
             )
     }
 }

@@ -65,7 +65,10 @@ pub enum Flicker {
 pub enum CameraState {
     Starting,
     /// `arriving`: the pictures a second that really come. In a dark room they are fewer.
-    Running { mode: CameraMode, arriving: u32 },
+    Running {
+        mode: CameraMode,
+        arriving: u32,
+    },
     /// None is connected, or this one was unplugged. It is looked for until it is back.
     Missing,
     /// Another program has it.
@@ -176,7 +179,8 @@ mod tests {
 
     #[test]
     fn automatic_is_720p_with_30_pictures() {
-        let all = [mode(1920, 1080, 60), mode(1920, 1080, 30), mode(1280, 720, 60), mode(1280, 720, 30), mode(640, 480, 30)];
+        let all =
+            [mode(1920, 1080, 60), mode(1920, 1080, 30), mode(1280, 720, 60), mode(1280, 720, 30), mode(640, 480, 30)];
         assert_eq!(nearest(&all, None), Some(mode(1280, 720, 30)));
         assert_eq!(nearest(&all[..2], None), Some(mode(1920, 1080, 30)));
         assert_eq!(nearest(&[], None), None);
@@ -186,6 +190,10 @@ mod tests {
     fn a_mode_that_is_not_offered_becomes_the_nearest() {
         let all = [mode(1920, 1080, 30), mode(1280, 720, 30), mode(2592, 1944, 5)];
         assert_eq!(nearest(&all, Some(mode(1920, 1080, 60))), Some(mode(1920, 1080, 30)));
-        assert_eq!(nearest(&all, Some(mode(2592, 1944, 30))), Some(mode(1920, 1080, 30)), "5 a second look like a fault");
+        assert_eq!(
+            nearest(&all, Some(mode(2592, 1944, 30))),
+            Some(mode(1920, 1080, 30)),
+            "5 a second look like a fault"
+        );
     }
 }

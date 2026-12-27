@@ -38,8 +38,7 @@ fn read(path: PathBuf) -> Option<Entry> {
     if is_unfinished(&name_of(&path)) || about.is_file() && about.len() == 0 {
         return None;
     }
-    let kind =
-        if about.is_dir() { folder_kind(&path)? } else { kind_of_file(&path)? };
+    let kind = if about.is_dir() { folder_kind(&path)? } else { kind_of_file(&path)? };
     let name = path.file_stem()?.to_string_lossy().into_owned();
     Some(Entry { kind, name, changed: about.modified().ok()?, path })
 }
@@ -63,7 +62,9 @@ impl LibraryRepository for Folders {
 
     fn cut_off(&self, folder: &Path) -> Vec<PathBuf> {
         files_in(folder)
-            .filter_map(|path| if path.is_dir() { cut_off_in(&path) } else { is_unfinished(&name_of(&path)).then_some(path) })
+            .filter_map(
+                |path| if path.is_dir() { cut_off_in(&path) } else { is_unfinished(&name_of(&path)).then_some(path) },
+            )
             .collect()
     }
 

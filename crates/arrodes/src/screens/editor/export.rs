@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use allied_gpui::{Styling, 
-    Button, ButtonSize, ChipGroup, FloatingCard, Icon, Look, Progress, ProgressTone, Select, Tone, WindowBar,
+use allied_gpui::{
+    Button, ButtonSize, ChipGroup, FloatingCard, Icon, Look, Progress, ProgressTone, Select, Styling, Tone, WindowBar,
 };
 use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
 use gpui_kit::{div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled};
@@ -56,7 +56,11 @@ impl Wanted {
 fn megabytes(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss, reason = "it is rounded to a tenth of a megabyte")]
     let size = bytes as f64 / 1_000_000.0;
-    if size < 10.0 { format!("{size:.1} MB") } else { format!("{size:.0} MB") }
+    if size < 10.0 {
+        format!("{size:.1} MB")
+    } else {
+        format!("{size:.0} MB")
+    }
 }
 
 impl EditorScreen {
@@ -66,7 +70,7 @@ impl EditorScreen {
         let part = film.project.edit.cut.map_or(1.0, |cut| cut.height);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the height of a picture")]
         let height = (f64::from(film.project.height) * part) as u32;
-        Some(wanted.plan(height, Duration::from_millis(self.length()), sound))
+        Some(wanted.plan(height, arrodes_core::project::time(self.length()), sound))
     }
 
     pub(super) fn foot(&self, words: Words, cx: &Context<'_, Self>) -> WindowBar {
@@ -75,7 +79,10 @@ impl EditorScreen {
             cx.notify();
         });
         let busy = matches!(self.studio.read(cx).exporting(), Some(Export::Running { .. }));
-        let export = Button::new("export", words.export()).icon(Icon::Download).tone(Tone::Accent).disabled(busy || self.film.is_none());
+        let export = Button::new("export", words.export())
+            .icon(Icon::Download)
+            .tone(Tone::Accent)
+            .disabled(busy || self.film.is_none());
         WindowBar::bottom().child(hint(words.saved_as_you_go(), cx)).end(export.on_click(open))
     }
 
@@ -114,9 +121,19 @@ impl EditorScreen {
                 .child(div().text(&look.text.label_13_strong).child(name))
                 .child(control)
         };
-        let size = self.plan(wanted).map(|plan| plan.quality.size(Duration::from_millis(self.length())));
-        let formats = ChipGroup::new("format", ["MP4", words.gif_no_sound()], usize::from(wanted.gif), pick(|w, to| w.gif = to == 1));
-        let sizes = ChipGroup::new("export-size", [words.as_recorded(), "1080p", "720p"], wanted.size, pick(|w, to| w.size = to));
+        let size = self.plan(wanted).map(|plan| plan.quality.size(arrodes_core::project::time(self.length())));
+        let formats = ChipGroup::new(
+            "format",
+            ["MP4", words.gif_no_sound()],
+            usize::from(wanted.gif),
+            pick(|w, to| w.gif = to == 1),
+        );
+        let sizes = ChipGroup::new(
+            "export-size",
+            [words.as_recorded(), "1080p", "720p"],
+            wanted.size,
+            pick(|w, to| w.size = to),
+        );
         let rates = ChipGroup::new("rate", RATES.map(|rate| rate.to_string()), wanted.rate, pick(|w, to| w.rate = to));
         let quality = Select::new(
             "quality",
@@ -156,7 +173,12 @@ impl EditorScreen {
             .justify_end()
             .gap(look.density.row_gap)
             .child(Button::new("export-cancel", words.cancel()).on_click(cancel))
-            .child(Button::new("export-begin", words.export()).icon(Icon::Download).tone(Tone::Accent).on_click(begin));
+            .child(
+                Button::new("export-begin", words.make_the_video())
+                    .icon(Icon::Download)
+                    .tone(Tone::Accent)
+                    .on_click(begin),
+            );
         FloatingCard::new(words.export_the_video(), "").action(content.child(buttons))
     }
 
@@ -176,16 +198,15 @@ impl EditorScreen {
                 let stop = act(cx, |screen: &mut Self, _, cx| {
                     screen.studio.update(cx, crate::studio::Studio::stop_export);
                 });
-                FloatingCard::new(words.exporting(*part), detail)
-                    .action(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .gap(Look::of(cx).density.row_gap)
-                            .child(Progress(*part, ProgressTone::Success))
-                            .child(small("stop", Icon::Close, words.cancel()).on_click(stop)),
-                    )
+                FloatingCard::new(words.exporting(*part), detail).action(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .gap(Look::of(cx).density.row_gap)
+                        .child(Progress(*part, ProgressTone::Success))
+                        .child(small("stop", Icon::Close, words.cancel()).on_click(stop)),
+                )
             }
             Export::Done { path, bytes } => {
                 let (copied, watched, shown) = (path.clone(), path.clone(), path.clone());

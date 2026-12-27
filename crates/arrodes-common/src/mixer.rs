@@ -189,13 +189,18 @@ impl Mixer {
 /// The mark of a click.
 pub(crate) fn ring(picture: &mut Bitmap, at: Point, scale: f64) {
     let circle = Circle::new(at, 26.0 * scale).to_path(FINE);
-    let line =
-        Paint::Line { path: circle.clone(), width: 3.0 * scale, dashes: None, colour: CLICK_LINE, opacity: 0.9 };
+    let line = Paint::Line { path: circle.clone(), width: 3.0 * scale, dashes: None, colour: CLICK_LINE, opacity: 0.9 };
     paint(picture, &[Paint::Surface { path: circle, colour: CLICK, opacity: 0.4 }, line]);
 }
 
 /// The keys of a press beside each other on one plate, the last one filled. Typed words stand on the plate alone.
-pub(crate) fn make_keys(writer: &dyn Writer, text: &str, room: (u32, u32), scale: f64, place: KeysPlace) -> Option<Laid> {
+pub(crate) fn make_keys(
+    writer: &dyn Writer,
+    text: &str,
+    room: (u32, u32),
+    scale: f64,
+    place: KeysPlace,
+) -> Option<Laid> {
     let (height, side, gap, inset) = (20.0 * scale, 40.0 * scale, 6.0 * scale, 8.0 * scale);
     let margin = 36.0 * scale;
     let (press, times) = text.split_once(" × ").map_or((text, None), |(press, times)| (press, Some(times)));
@@ -252,11 +257,11 @@ pub(crate) fn make_face(camera: &Bitmap, place: Area, look: FaceLook, scale: f64
     let edge = (24.0 * scale).ceil();
     let (width, height) = (f64::from(place.width), f64::from(place.height));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few hundred pixels")]
-    let mut picture =
-        Bitmap::filled((width + 2.0 * edge) as u32, (height + 2.0 * edge) as u32, [0; 4]);
+    let mut picture = Bitmap::filled((width + 2.0 * edge) as u32, (height + 2.0 * edge) as u32, [0; 4]);
     let rect = Rect::from_origin_size((edge, edge), (width, height));
     let shorter = width.min(height) / 2.0;
-    let round = if look.shape == FaceShape::Round { shorter } else { shorter * f64::from(look.corners.min(100)) / 100.0 };
+    let round =
+        if look.shape == FaceShape::Round { shorter } else { shorter * f64::from(look.corners.min(100)) / 100.0 };
     let shape = RoundedRect::from_rect(rect, round).to_path(FINE);
     if look.shadow {
         let down = Affine::translate((0.0, 6.0 * scale)) * shape.clone();

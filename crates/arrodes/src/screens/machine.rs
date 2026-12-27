@@ -13,18 +13,20 @@ use arrodes_common::easel::Pen;
 use arrodes_common::{Folders, SettingsFile};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::camera::{Camera, CameraInfo, CameraMode, Cameras, CameraState, Control, ControlRange, Face, Flicker};
+use arrodes_core::camera::{
+    Camera, CameraInfo, CameraMode, CameraState, Cameras, Control, ControlRange, Face, Flicker,
+};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::cue::Cue;
 use arrodes_core::export::ExportPlan;
 use arrodes_core::health::Health;
 use arrodes_core::library::Entry;
-use arrodes_core::project::Project;
 use arrodes_core::port::{
-    Browser, Browsers, Call, Clipboard, Extras, Files, Film, Films, Microphone, Monitor,
-    OwnWindows, PortError, PortResult, Program, RecordPlan, Recorder, Replay, Report, Screen, Seen, Shell, Shot, Speaker,
-    System, TabRecording, Take, TrayWords, Watcher,
+    Browser, Browsers, Call, Clipboard, Extras, Files, Film, Films, Microphone, Monitor, OwnWindows, PortError,
+    PortResult, Program, RecordPlan, Recorder, Replay, Report, Screen, Seen, Shell, Shot, Speaker, System,
+    TabRecording, Take, TrayWords, Watcher,
 };
+use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
 use arrodes_core::settings::{Deed, Hotkeys};
 use arrodes_core::steps::Action;
@@ -121,10 +123,10 @@ impl Machine {
                 system_audio: ready,
                 global_hotkeys: ready,
                 input_overlay: ready,
-            pointer_places: ready,
-            own_windows: ready,
-            tab_capture: ready,
-            screen_drawing: ready,
+                pointer_places: ready,
+                own_windows: ready,
+                tab_capture: ready,
+                screen_drawing: ready,
             },
             screen: all.clone(),
             clipboard: all.clone(),
@@ -265,8 +267,15 @@ impl Take for Recording {
 
     fn finish(self: Box<Self>) -> PortResult<Report> {
         self.0.note("finish");
-        self.0.write(&self.1)?;
-        Ok(Report { path: self.1, length: Duration::from_secs(144), marks: Vec::new(), problems: self.0.problems.lock().unwrap().clone() })
+        if !self.1.is_dir() {
+            self.0.write(&self.1)?;
+        }
+        Ok(Report {
+            path: self.1,
+            length: Duration::from_secs(144),
+            marks: Vec::new(),
+            problems: self.0.problems.lock().unwrap().clone(),
+        })
     }
 }
 
@@ -301,7 +310,11 @@ impl Recorder for Parts {
     }
 
     fn start_to_edit(&self, plan: RecordPlan) -> PortResult<Box<dyn Take>> {
-        Recorder::start(self, plan)
+        self.0.note("record to edit");
+        let project = Project::new(plan.area.width, plan.area.height, plan.fps, 144_000);
+        Folders.save_text(&Project::file(&plan.path), &project.to_text())?;
+        self.0.write(&plan.path.join(SCREEN))?;
+        Ok(Box::new(Recording(self.0.clone(), plan.path)))
     }
 
     fn keep(&self, plan: RecordPlan, keep: Duration) -> PortResult<Box<dyn Replay>> {
@@ -329,7 +342,8 @@ impl Camera for Still {
     }
 
     fn controls(&self) -> Vec<ControlRange> {
-        let range = |control, automatic| ControlRange { control, least: 0, most: 100, step: 1, usual: 50, now: 50, automatic };
+        let range =
+            |control, automatic| ControlRange { control, least: 0, most: 100, step: 1, usual: 50, now: 50, automatic };
         vec![range(Control::Brightness, None), range(Control::Focus, Some(true))]
     }
 

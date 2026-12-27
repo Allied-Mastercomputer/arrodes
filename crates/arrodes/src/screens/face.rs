@@ -6,11 +6,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use allied_gpui::{Button, ButtonSize, CameraBubble, CameraShape, CameraSize, Icon, Look, Tone, ToolButton, Toolbar, ToolbarSeparator};
+use allied_gpui::{
+    Button, ButtonSize, CameraBubble, CameraShape, CameraSize, Icon, Look, Tone, ToolButton, Toolbar, ToolbarSeparator,
+};
 use arrodes_common::mixer::face_picture;
 use arrodes_core::area::Area;
 use arrodes_core::camera::{Camera, CameraState, FaceShape};
-use arrodes_core::port::Monitor;
+use arrodes_core::port::{Monitor, POLL};
 use gpui_kit::{
     div, img, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, RenderImage,
     StatefulInteractiveElement, Styled, Task, Window,
@@ -22,9 +24,9 @@ use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
 
 /// How often the window looks for a new picture of the camera.
-const TURN: Duration = Duration::from_millis(33);
+const TURN: Duration = POLL;
 /// The window stands still that long before its place is taken over.
-const SETTLED: Duration = Duration::from_millis(250);
+const SETTLED: Duration = POLL.saturating_mul(6);
 /// The widths the button goes through, in thousandths of the video.
 const WIDTHS: [u32; 3] = [110, 160, 240];
 
@@ -47,7 +49,10 @@ impl FaceScreen {
         let system = studio.read(cx).system().clone();
         keep_out(window, &system);
         cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
-            if matches!(event, StudioEvent::CameraChanged | StudioEvent::RecordingChanged | StudioEvent::SettingsChanged) {
+            if matches!(
+                event,
+                StudioEvent::CameraChanged | StudioEvent::RecordingChanged | StudioEvent::SettingsChanged
+            ) {
                 screen.camera = screen.studio.update(cx, |studio, _| studio.camera());
                 screen.shown = None;
                 cx.notify();
@@ -202,7 +207,9 @@ impl Render for FaceScreen {
                 let picture = img(picture.clone()).w(side(place.width)).h(side(place.height));
                 div().cursor_grab().child(picture).into_any_element()
             }
-            Some(_) => self.stand_in(CameraState::Starting, words, cx).state(Icon::Pause, words.paused()).into_any_element(),
+            Some(_) => {
+                self.stand_in(CameraState::Starting, words, cx).state(Icon::Pause, words.paused()).into_any_element()
+            }
             None => {
                 let state = self.camera.state();
                 let bubble = self.stand_in(state, words, cx).into_any_element();
@@ -211,7 +218,10 @@ impl Render for FaceScreen {
                         let id = screen.studio.read(cx).settings().camera.clone();
                         screen.studio.update(cx, |studio, cx| studio.choose_camera(id, cx));
                     });
-                    Button::new("again", words.try_again()).size(ButtonSize::Small).tone(Tone::Secondary).on_click(again)
+                    Button::new("again", words.try_again())
+                        .size(ButtonSize::Small)
+                        .tone(Tone::Secondary)
+                        .on_click(again)
                 });
                 div().flex().flex_col().items_center().child(bubble).children(again).into_any_element()
             }

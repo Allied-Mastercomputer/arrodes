@@ -4,8 +4,8 @@ use kurbo::{Point, Rect, Vec2};
 
 use super::align::{snap_moved, snap_point, to_grid, Guide};
 use super::mark::{
-    block_at, block_between, ArrowLook, Boldness, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style,
-    TextLook,
+    block_at, block_between, ArrowLook, Boldness, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook,
+    Style, TextLook,
 };
 use super::scene::{sign_size, text_size, Writer};
 use super::sheet::{Id, Sheet};
@@ -110,13 +110,30 @@ pub enum Handle {
 #[derive(Debug, Clone)]
 enum Hold {
     /// A new mark grows from here.
-    Drawing { id: Id, from: Point },
-    Pen { id: Id },
+    Drawing {
+        id: Id,
+        from: Point,
+    },
+    Pen {
+        id: Id,
+    },
     Erasing,
-    Moving { from: Point, before: Vec<(Id, Mark)>, bounds: Rect },
-    Pulling { id: Id, handle: Handle, before: Mark, from: Point },
+    Moving {
+        from: Point,
+        before: Vec<(Id, Mark)>,
+        bounds: Rect,
+    },
+    Pulling {
+        id: Id,
+        handle: Handle,
+        before: Mark,
+        from: Point,
+    },
     /// A rectangle over the sheet, for all that lies in it.
-    Band { from: Point, to: Point },
+    Band {
+        from: Point,
+        to: Point,
+    },
 }
 
 /// Words that are being typed.
@@ -325,7 +342,11 @@ impl Hand {
 
     fn put_sign(&mut self, at: Point) {
         let count = |wanted: fn(&Sign) -> bool| {
-            let same = self.sheet.items().iter().filter(|item| matches!(&item.mark.kind, Kind::Sign { sign, .. } if wanted(sign)));
+            let same = self
+                .sheet
+                .items()
+                .iter()
+                .filter(|item| matches!(&item.mark.kind, Kind::Sign { sign, .. } if wanted(sign)));
             u32::try_from(same.count()).unwrap_or(u32::MAX).saturating_add(1)
         };
         let sign = match self.looks.sign {
@@ -547,7 +568,11 @@ impl Hand {
             let mut mark = mark.clone();
             let before = mark.style.boldness;
             change(&mut mark.style);
-            if mark.style.boldness == before { mark } else { with_boldness(&mark, mark.style.boldness, writer) }
+            if mark.style.boldness == before {
+                mark
+            } else {
+                with_boldness(&mark, mark.style.boldness, writer)
+            }
         });
     }
 
@@ -556,7 +581,11 @@ impl Hand {
         self.sheet.change_chosen(|mark| {
             let mut mark = mark.clone();
             change(&mut mark.kind);
-            if matches!(mark.kind, Kind::Text { .. }) { with_boldness(&mark, mark.style.boldness, writer) } else { mark }
+            if matches!(mark.kind, Kind::Text { .. }) {
+                with_boldness(&mark, mark.style.boldness, writer)
+            } else {
+                mark
+            }
         });
     }
 

@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use allied_gpui::{
-    Button, ButtonSize, Countdown, Icon, Look, ScreenNote, Segmented, SelectionFrame, Tone, ToolButton, Toolbar,
-    ToolbarGrip, ToolbarSeparator, ToolbarStatus, NoteTone,
+    Button, ButtonSize, Countdown, Icon, Look, NoteTone, ScreenNote, Segmented, SelectionFrame, Tone, ToolButton,
+    Toolbar, ToolbarGrip, ToolbarSeparator, ToolbarStatus,
 };
 use arrodes_core::area::Area;
 use arrodes_core::camera::CameraState;
@@ -16,7 +16,8 @@ use arrodes_core::session::Session;
 use arrodes_core::settings::Settings;
 use gpui_kit::{
     div, prelude::FluentBuilder, Context, CursorStyle, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Task, Window,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Task,
+    Window,
 };
 
 use super::place::{physical, round, View};
@@ -171,7 +172,11 @@ pub struct RecordBar {
 /// The time of a recording as a person reads it.
 fn clock(seconds: u64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
 }
 
 impl RecordBar {
@@ -213,7 +218,9 @@ impl RecordBar {
         let studio = self.studio.read(cx);
         let mut notes = Vec::new();
         if self.asked {
-            notes.push(ScreenNote::new(words.throw_it_away()).mark(Icon::Trash, NoteTone::Warning).detail(words.press_again()));
+            notes.push(
+                ScreenNote::new(words.throw_it_away()).mark(Icon::Trash, NoteTone::Warning).detail(words.press_again()),
+            );
         }
         if studio.chooses_tab() {
             notes.push(ScreenNote::new(words.choose_tab_in_browser()).mark(Icon::Globe, NoteTone::Info));
@@ -223,13 +230,24 @@ impl RecordBar {
             Warning::DiskScarce => (Icon::Disk, words.disk_is_scarce(), words.disk_is_scarce_hint()),
             Warning::AppHidden => (Icon::Window, words.app_is_hidden(), words.app_is_hidden_hint()),
         });
-        notes.extend(warning.map(|(icon, text, detail)| ScreenNote::new(text).mark(icon, NoteTone::Warning).detail(detail)));
+        notes.extend(
+            warning.map(|(icon, text, detail)| ScreenNote::new(text).mark(icon, NoteTone::Warning).detail(detail)),
+        );
         if studio.is_mute() {
-            notes.push(ScreenNote::new(words.no_microphone()).mark(Icon::Microphone, NoteTone::Danger).detail(words.record_without_voice()));
+            notes.push(
+                ScreenNote::new(words.no_microphone())
+                    .mark(Icon::Microphone, NoteTone::Danger)
+                    .detail(words.record_without_voice()),
+            );
         }
         let lost = studio.settings().webcam.then(|| studio.camera_state()).flatten();
-        if matches!(lost, Some(CameraState::Missing | CameraState::Busy | CameraState::Forbidden | CameraState::Failed)) {
-            notes.push(ScreenNote::new(words.camera_lost()).mark(Icon::Webcam, NoteTone::Danger).detail(words.still_recording()));
+        if matches!(lost, Some(CameraState::Missing | CameraState::Busy | CameraState::Forbidden | CameraState::Failed))
+        {
+            notes.push(
+                ScreenNote::new(words.camera_lost())
+                    .mark(Icon::Webcam, NoteTone::Danger)
+                    .detail(words.still_recording()),
+            );
         }
         if let Some(number) = Some(studio.marks()).filter(|_| self.marked.is_some()) {
             notes.push(ScreenNote::done(words.marked(number)));
@@ -292,7 +310,11 @@ impl Render for RecordBar {
                     });
                 });
                 let button = ToolButton::new(id, icon, label, flip).switch(on);
-                if recorded.is_some() { button } else { button.show_label() }
+                if recorded.is_some() {
+                    button
+                } else {
+                    button.show_label()
+                }
             })
             .collect();
         let stop = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::stop_recording));
@@ -319,13 +341,14 @@ impl Render for RecordBar {
             let can_draw = !tab
                 && studio.plan().is_some_and(|plan| plan.app.is_none())
                 && studio.system().capabilities.screen_drawing.is_ready();
-            let draw = can_draw.then(|| {
-                ToolButton::new("draw", Icon::Pen, words.draw_on_the_screen(), draw).pressed(draws)
-            });
+            let draw =
+                can_draw.then(|| ToolButton::new("draw", Icon::Pen, words.draw_on_the_screen(), draw).pressed(draws));
             let time = clock(recorded.as_secs());
             let label = if small { time } else { format!("{} {time}", words.stop()) };
-            let stop = Button::new("stop", label).icon(Icon::Stop).tone(Tone::Danger).size(ButtonSize::Large).on_click(stop);
-            let bar = Toolbar::new().framed().child(stop).child(ToolButton::new("pause", icon, name, pause).pressed(paused));
+            let stop =
+                Button::new("stop", label).icon(Icon::Stop).tone(Tone::Danger).size(ButtonSize::Large).on_click(stop);
+            let bar =
+                Toolbar::new().framed().child(stop).child(ToolButton::new("pause", icon, name, pause).pressed(paused));
             let bar = if small {
                 bar.children(draw).child(ToolButton::new("more", Icon::Gear, words.more(), size))
             } else {
