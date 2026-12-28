@@ -964,6 +964,7 @@ impl Words {
         say!(self, "GIF: {fps} hình/giây", "GIF: {fps} frames a second")
     }
 
+    #[must_use]
     pub fn quality(self, height: u32, fps: u32) -> String {
         say!(self, "{height}p · {fps} hình/giây", "{height}p · {fps} frames a second")
     }

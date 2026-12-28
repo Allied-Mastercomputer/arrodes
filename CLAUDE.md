@@ -1,8 +1,6 @@
-# CLAUDE.md
+# Arrodes
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
-Arrodes: screenshots and screen recording in one small desktop app, Rust with GPUI, Windows first. Build notes: `README.md`.
+Screenshots and screen recording in one small desktop app, Rust with GPUI, Windows first. Build notes: `README.md`.
 `docs/` holds local notes (scope, architecture): never commit it.
 
 ## Rules
