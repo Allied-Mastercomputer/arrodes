@@ -211,6 +211,36 @@ fn fragments(mux: &str, name: &str) -> String {
     format!("mp4mux name={mux} fragment-duration=1000 ! filesink name={name}")
 }
 
+/// A sound card that has just opened its microphone gives a voltage that is off and settles for a second or two, which is
+/// heard as a loud thump. A filter that lets nothing below the range of hearing through takes it out.
+fn steady(name: &str) -> &'static str {
+    if name == "microphone" {
+        "audiocheblimit name=steady mode=high-pass cutoff=40 ! audioconvert ! "
+    } else {
+        ""
+    }
+}
+
+/// How long the microphone is silent after it is opened: the filter still passes the first jump of that voltage.
+const OPENING: gst::ClockTime = gst::ClockTime::from_mseconds(100);
+
+/// Silences what comes first out of the filter of the microphone. It is made silent and not left out, so that sound and
+/// picture stay in step.
+fn hush(line: &Line) {
+    let Some(pad) = line.0.by_name("steady").and_then(|element| element.static_pad("src")) else { return };
+    let first = Mutex::new(None);
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+        let Some(buffer) = info.buffer_mut() else { return gst::PadProbeReturn::Ok };
+        let Some(time) = buffer.pts() else { return gst::PadProbeReturn::Ok };
+        if time < *lock(&first).get_or_insert(time) + OPENING {
+            if let Ok(mut samples) = buffer.make_mut().map_writable() {
+                samples.fill(0);
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
+}
+
 /// Leaves a pause out of the sound that passes the element `name`.
 fn skip_pauses(line: &Line, name: &str, shared: &Arc<Shared>) {
     if let Some(pad) = line.0.by_name(name).and_then(|element| element.static_pad("src")) {
@@ -269,10 +299,11 @@ impl Sink {
             if let Target::Folder(..) = target {
                 for (name, source, _) in &sounds {
                     let file = fragments(&format!("mux_{name}"), &format!("file_{name}"));
+                    let steady = steady(name);
                     // writing to a text cannot fail
                     let _ = write!(
                         description,
-                        " {file} {source} name=from_{name} ! {raw} ! identity name=timed_{name} ! {audio} ! queue ! mux_{name}."
+                        " {file} {source} name=from_{name} ! {raw} ! {steady}identity name=timed_{name} ! {audio} ! queue ! mux_{name}."
                     );
                 }
             } else {
@@ -282,8 +313,11 @@ impl Sink {
                     " audiomixer name=mix ! audioconvert ! identity name=timed ! {audio} ! queue ! {pad}"
                 );
                 for (name, source, _) in &sounds {
-                    let _ =
-                        write!(description, " {source} name=from_{name} ! {raw} ! volume name={name} ! queue ! mix.");
+                    let steady = steady(name);
+                    let _ = write!(
+                        description,
+                        " {source} name=from_{name} ! {raw} ! {steady}volume name={name} ! queue ! mix."
+                    );
                 }
             }
         }
@@ -295,7 +329,7 @@ impl Sink {
         }
         match target {
             Target::File(path) => line.at("file", path)?,
-            Target::Parts(rolling) => rolling.set_up(&line.element("mux")?)?,
+            Target::Parts(rolling) => rolling.set_up(&line, &line.element("mux")?)?,
             Target::Folder(folder, screen) => {
                 line.at("file", screen)?;
                 for (name, ..) in &sounds {
@@ -305,6 +339,7 @@ impl Sink {
                 }
             }
         }
+        hush(&line);
         skip_pauses(&line, "timed", shared);
         let video = line.source("video")?;
         video.set_caps(Some(&media::raw_caps(size.0, size.1, plan.fps)));

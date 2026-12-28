@@ -14,6 +14,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use arrodes_core::project::Project;
     use arrodes_core::settings::{Appearance, KeysLook, KeysPlace};
 
+    // `replay` as the argument tries only the saving of the last moments
+    let only_replay = std::env::args().any(|argument| argument == "replay");
     let system = arrodes_linux::system();
     for camera in system.cameras.all() {
         println!("{camera:?}: {:?}", system.cameras.modes(&camera.id));
@@ -51,6 +53,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         theme: String::new(),
         appearance: Appearance::default(),
     };
+    if only_replay {
+        let mut replay = system.recorder.keep(plan, Duration::from_secs(10))?;
+        std::thread::sleep(Duration::from_secs(12));
+        println!("replay: {:?}", replay.save(Duration::from_secs(10), &out.join("replay.mp4")));
+        return Ok(());
+    }
     let mut take = system.recorder.start(plan.clone())?;
     let place = Area { left: 20, top: 20, width: 240, height: 240 };
     take.show_face(Some(Face { camera: camera.clone(), place, look: FaceLook::default() }));

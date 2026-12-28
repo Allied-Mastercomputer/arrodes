@@ -2,17 +2,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use arrodes_core::port::{PortError, PortResult, Replay, Report};
 use gstreamer as gst;
 use gstreamer::prelude::*;
+use gstreamer_video as gst_video;
 
-use crate::media::Fault;
+use crate::media::{Fault, Line};
 use crate::record::Capture;
 
 /// How long one part is.
 const PART: Duration = Duration::from_secs(5);
+/// Parts held beyond those that are needed for what is kept: some come out short.
+const SPARE: u64 = 4;
 /// How long the muxer may take to begin a new file when asked.
 const SPLIT: Duration = Duration::from_secs(3);
 /// Begins the names of the folders for parts.
@@ -33,10 +37,18 @@ pub fn forget_old() {
     }
 }
 
+/// The parts that are complete, the oldest first, each with how long it is.
+type Closed = Arc<Mutex<Vec<(PathBuf, Duration)>>>;
+
+fn lock(closed: &Closed) -> MutexGuard<'_, Vec<(PathBuf, Duration)>> {
+    closed.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The folder of the parts, which goes with its owner.
 pub struct Rolling {
     folder: PathBuf,
     keep: Duration,
+    closed: Closed,
 }
 
 impl Drop for Rolling {
@@ -50,31 +62,36 @@ impl Rolling {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = base().join(format!("{FOLDER}{}-{number}", std::process::id()));
         std::fs::create_dir_all(&folder)?;
-        Ok(Self { folder, keep })
+        Ok(Self { folder, keep, closed: Closed::default() })
     }
 
-    /// Tells the muxer where to write and how many parts to hold: enough for what is kept, and the one being written.
-    pub fn set_up(&self, mux: &gst::Element) -> Result<(), Fault> {
+    /// Tells the muxer where to write and how many parts to hold: enough for what is kept, and some to spare.
+    pub fn set_up(&self, line: &Line, mux: &gst::Element) -> Result<(), Fault> {
+        // every message is seen as it is posted: whoever looks for faults on the bus throws the others away
+        if let Some(bus) = line.0.bus() {
+            let closed = self.closed.clone();
+            bus.set_sync_handler(move |_, message| {
+                if let Some(part) = told_closed(message) {
+                    let mut closed = lock(&closed);
+                    // the oldest files are gone by now
+                    closed.retain(|(part, _)| part.exists());
+                    closed.push(part);
+                }
+                gst::BusSyncReply::Pass
+            });
+        }
         let pattern = self.folder.join("%06d.mp4");
         mux.set_property("location", pattern.to_str().ok_or_else(|| Fault::of("the path is not text"))?);
         mux.set_property("max-size-time", u64::try_from(PART.as_nanos()).unwrap_or(u64::MAX));
         mux.set_property(
             "max-files",
-            u32::try_from(self.keep.as_secs().div_ceil(PART.as_secs()) + 2).unwrap_or(u32::MAX),
+            u32::try_from(self.keep.as_secs().div_ceil(PART.as_secs()) + SPARE).unwrap_or(u32::MAX),
         );
         Ok(())
     }
 
     pub fn running(self, capture: Capture) -> Running {
         Running { capture, rolling: self }
-    }
-
-    /// The parts, the oldest first.
-    fn parts(&self) -> Vec<PathBuf> {
-        let mut parts: Vec<PathBuf> =
-            std::fs::read_dir(&self.folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-        parts.sort();
-        parts
     }
 }
 
@@ -84,26 +101,39 @@ pub struct Running {
     rolling: Rolling,
 }
 
+/// The part a message of the muxer says to be complete, and how long it is.
+fn told_closed(message: &gst::Message) -> Option<(PathBuf, Duration)> {
+    let told = message.structure().filter(|told| told.name() == "splitmuxsink-fragment-closed")?;
+    let part = told.get::<String>("location").ok()?;
+    let long = told.get::<gst::ClockTime>("fragment-duration").ok()?;
+    Some((PathBuf::from(part), Duration::from_nanos(long.nseconds())))
+}
+
 impl Replay for Running {
     fn save(&mut self, length: Duration, to: &Path) -> PortResult<Report> {
         let failed = |e: Fault| PortError::failed("replay", e);
-        let mux = self.capture.mux.as_ref().ok_or_else(|| failed(Fault::of("nothing is kept")))?;
-        let before = self.rolling.parts().len();
-        let newest = self.rolling.parts().pop();
-        // closes the part being written, so that the last seconds are in a whole file
-        mux.emit_by_name::<()>("split-now", &[]);
+        let mux = self.capture.mux.clone().ok_or_else(|| failed(Fault::of("nothing is kept")))?;
+        let before = lock(&self.rolling.closed).last().map(|(part, _)| part.clone());
+        // ends the part being written after what has been filmed so far: it closes with the next picture that
+        // stands for itself, which the encoder is asked for at once
+        mux.emit_by_name::<()>("split-after", &[]);
+        if let Some(pad) = mux.static_pad("video") {
+            pad.push_event(gst_video::UpstreamForceKeyUnitEvent::builder().all_headers(true).build());
+        }
         let asked = Instant::now();
-        while self.rolling.parts().pop() == newest && asked.elapsed() < SPLIT {
+        while lock(&self.rolling.closed).last().map(|(part, _)| part) == before.as_ref() && asked.elapsed() < SPLIT {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let mut parts = self.rolling.parts();
-        // the one just begun has nothing in it yet
-        if parts.len() > 1 && (parts.len() > before || parts.last() != newest.as_ref()) {
-            parts.pop();
+        let mut closed = lock(&self.rolling.closed).clone();
+        closed.retain(|(part, _)| part.exists());
+        // the muxer also makes short parts, so what is kept is counted by how long the parts really are
+        let mut held = Duration::ZERO;
+        let mut from = closed.len();
+        while from > 0 && held < length {
+            from -= 1;
+            held += closed[from].1;
         }
-        let wanted = usize::try_from(length.as_secs().div_ceil(PART.as_secs())).unwrap_or(usize::MAX);
-        let from = parts.len().saturating_sub(wanted.max(1));
-        let parts: Vec<&Path> = parts[from..].iter().map(PathBuf::as_path).collect();
+        let parts: Vec<&Path> = closed[from..].iter().map(|(part, _)| part.as_path()).collect();
         let written = crate::media::copy(&parts, to).map_err(|fault| {
             let _ = std::fs::remove_file(to);
             failed(fault)

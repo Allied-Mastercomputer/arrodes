@@ -34,17 +34,46 @@ fn named(deed: Deed) -> (&'static str, &'static str) {
     }
 }
 
-/// A hotkey of the settings, such as `ctrl+shift+Digit1`, as the portals write it: `CTRL+SHIFT+1`.
+/// A hotkey of the settings, such as `ctrl+shift+Digit1`, as the portals write it: `CTRL+SHIFT+1`. Keys carry the
+/// names of `xkbcommon-keysyms.h`, as the specification of shortcuts of freedesktop.org asks.
 fn trigger(keys: &str) -> String {
-    let part = |part: &str| match part {
-        "ctrl" => "CTRL".to_owned(),
-        "alt" => "ALT".to_owned(),
-        "shift" => "SHIFT".to_owned(),
-        "super" => "LOGO".to_owned(),
-        key => match key.strip_prefix("Key") {
-            Some(letter) => letter.to_ascii_lowercase(),
-            None => key.trim_start_matches("Digit").to_owned(),
-        },
+    let part = |part: &str| {
+        let named = match part {
+            "ctrl" | "control" => "CTRL",
+            "alt" => "ALT",
+            "shift" => "SHIFT",
+            "super" => "LOGO",
+            "PrintScreen" => "Print",
+            "Enter" => "Return",
+            "Space" => "space",
+            "Backspace" => "BackSpace",
+            "ArrowUp" => "Up",
+            "ArrowDown" => "Down",
+            "ArrowLeft" => "Left",
+            "ArrowRight" => "Right",
+            "PageUp" => "Page_Up",
+            "PageDown" => "Page_Down",
+            "Minus" => "minus",
+            "Equal" => "equal",
+            "Comma" => "comma",
+            "Period" => "period",
+            "Slash" => "slash",
+            "Backslash" => "backslash",
+            "Semicolon" => "semicolon",
+            "Quote" => "apostrophe",
+            "Backquote" => "grave",
+            "BracketLeft" => "bracketleft",
+            "BracketRight" => "bracketright",
+            key => {
+                return match key.strip_prefix("Key") {
+                    Some(letter) => letter.to_ascii_lowercase(),
+                    None => key
+                        .strip_prefix("Numpad")
+                        .map_or_else(|| key.trim_start_matches("Digit").to_owned(), |digit| format!("KP_{digit}")),
+                };
+            }
+        };
+        named.to_owned()
     };
     keys.split('+').map(part).collect::<Vec<_>>().join("+")
 }
@@ -256,5 +285,18 @@ impl FirstCopy {
 
     fn was_called(&self) -> bool {
         self.0.accept().is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trigger;
+
+    #[test]
+    fn a_hotkey_is_written_as_the_specification_of_shortcuts_asks() {
+        assert_eq!(trigger("ctrl+shift+Digit1"), "CTRL+SHIFT+1");
+        assert_eq!(trigger("super+KeyA"), "LOGO+a");
+        assert_eq!(trigger("alt+PrintScreen"), "ALT+Print");
+        assert_eq!(trigger("Numpad7"), "KP_7");
     }
 }
