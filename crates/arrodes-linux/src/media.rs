@@ -150,12 +150,14 @@ fn works(description: &str) -> bool {
 /// The encoders of the card come first, then the ones that use the processor.
 pub fn video_encoder(width: u32, height: u32, fps: u32, bps: u64) -> Result<String, Fault> {
     let (kbps, key) = ((bps / 1000).max(100), fps.max(1) * 2);
+    // told, so that no player has to guess the colours; a video this small is read as older television by every player
+    let colours = if height > 576 { ",colorimetry=bt709" } else { "" };
     let ways = [
-        ("vah264enc", format!("video/x-raw,format=NV12 ! vah264enc bitrate={kbps} key-int-max={key}")),
-        ("vah264lpenc", format!("video/x-raw,format=NV12 ! vah264lpenc bitrate={kbps} key-int-max={key}")),
-        ("nvh264enc", format!("video/x-raw,format=NV12 ! nvh264enc bitrate={kbps} gop-size={key}")),
-        ("x264enc", format!("video/x-raw,format=I420 ! x264enc bitrate={kbps} key-int-max={key} speed-preset=veryfast tune=zerolatency")),
-        ("openh264enc", format!("video/x-raw,format=I420 ! openh264enc bitrate={bps} gop-size={key}")),
+        ("vah264enc", format!("video/x-raw,format=NV12{colours} ! vah264enc bitrate={kbps} key-int-max={key}")),
+        ("vah264lpenc", format!("video/x-raw,format=NV12{colours} ! vah264lpenc bitrate={kbps} key-int-max={key}")),
+        ("nvh264enc", format!("video/x-raw,format=NV12{colours} ! nvh264enc bitrate={kbps} gop-size={key}")),
+        ("x264enc", format!("video/x-raw,format=I420{colours} ! x264enc bitrate={kbps} key-int-max={key} speed-preset=veryfast tune=zerolatency")),
+        ("openh264enc", format!("video/x-raw,format=I420{colours} ! openh264enc bitrate={bps} gop-size={key}")),
     ];
     ways.into_iter()
         .filter(|(name, _)| gst::ElementFactory::find(name).is_some())

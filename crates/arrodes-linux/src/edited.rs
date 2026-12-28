@@ -10,10 +10,10 @@ use std::time::Duration;
 use arrodes_common::cutter::{compose, finished_size, Events};
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::export::{ExportPlan, Format};
+use arrodes_core::export::{ExportPlan, Format, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::port::{PortError, PortResult};
-use arrodes_core::project::{self, Clip, Project, Stretch, CAMERA, MICROPHONE, SCREEN, SYSTEM};
+use arrodes_core::project::{self, Clip, Edit, Project, Stretch, CAMERA, MICROPHONE, SCREEN, SYSTEM};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
@@ -25,9 +25,11 @@ const RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 /// Bytes of one moment of sound: 16 bits for each channel.
 const MOMENT: usize = CHANNELS * 2;
-/// A GIF with more pictures a second or a larger picture gets too large to send.
-const GIF_FPS: u32 = 10;
+/// A GIF with a larger picture gets too large to send.
 const GIF_HEIGHT: u32 = 480;
+/// Half a millisecond later than a moment: pictures begin at thirds of a millisecond and cuts at whole ones, so that a moment
+/// never falls together with the change of a picture, where a hair decides which one is seen.
+const AFTER: Duration = Duration::from_micros(500);
 /// Further ahead than this it is quicker to jump than to read all that lies between.
 const JUMP: Duration = Duration::from_secs(3);
 /// How long a single piece of a file may take.
@@ -177,6 +179,25 @@ impl Sounds {
     }
 }
 
+/// A time of the recording.
+#[derive(Clone, Copy)]
+struct Moment {
+    /// In milliseconds.
+    source: u64,
+    /// The same exactly, for the choice of the picture.
+    exact: Duration,
+}
+
+impl Moment {
+    /// What is seen at a time of the finished video; `None` behind its end.
+    fn seen_at(edit: &Edit, at: Duration) -> Option<Self> {
+        let millis = project::millis(at);
+        let (clip, source) = edit.source_at(millis)?;
+        let rest = at.saturating_sub(Duration::from_millis(millis)).mul_f64(edit.clips[clip].speed.max(0.0));
+        Some(Self { source, exact: Duration::from_millis(source) + rest + AFTER })
+    }
+}
+
 /// All parts of one recording, open.
 struct Parts {
     folder: PathBuf,
@@ -209,11 +230,11 @@ impl Parts {
     fn picture(
         &mut self,
         project: &Project,
-        source: u64,
+        moment: Moment,
         size: (u32, u32),
         writer: &dyn Writer,
     ) -> Result<Option<Bitmap>, Fault> {
-        let at = Duration::from_millis(source);
+        let Moment { source, exact: at } = moment;
         let camera = match &mut self.camera {
             Some(camera) => camera.at(at)?,
             None => None,
@@ -233,9 +254,10 @@ pub fn picture(folder: &Path, project: &Project, at: Duration, height: u32, writ
     }
     let Some(parts) = open.as_mut() else { return Err(PortError::EmptyArea) };
     let millis = project::millis(at).min(project.edit.length().saturating_sub(1));
-    let source = project.edit.source_at(millis).map_or(0, |(_, source)| source);
+    let moment = Moment::seen_at(&project.edit, Duration::from_millis(millis));
+    let moment = moment.unwrap_or(Moment { source: 0, exact: AFTER });
     let size = finished_size(parts.size, &project.edit, height);
-    parts.picture(project, source, size, writer).map_err(failed)?.ok_or(PortError::EmptyArea)
+    parts.picture(project, moment, size, writer).map_err(failed)?.ok_or(PortError::EmptyArea)
 }
 
 /// How long a clip is heard, in moments.
@@ -364,12 +386,14 @@ pub fn sound_buffer(bytes: Vec<u8>, before: usize) -> gst::Buffer {
     buffer
 }
 
-/// The times of the pictures of the finished video, in milliseconds, between the two ends that are kept.
-fn times(project: &Project, plan: &ExportPlan, fps: u32) -> Vec<u64> {
+/// The times of the pictures of the finished video between the two ends that are kept.
+fn times(project: &Project, plan: &ExportPlan, fps: u32) -> Vec<Duration> {
     let end = project::millis(plan.cut.to).min(project.edit.length());
     let start = project::millis(plan.cut.from).min(end);
     let count = (end - start) * u64::from(fps) / 1000;
-    (0..count.max(1)).map(|i| start + i * 1000 / u64::from(fps)).collect()
+    // whole milliseconds would show some pictures twice and leave out others
+    let time = |i: u64| Duration::from_millis(start) + Duration::from_nanos(i * 1_000_000_000 / u64::from(fps));
+    (0..count.max(1)).map(time).collect()
 }
 
 /// `told` hears how far it is and stops it with `false`.
@@ -444,8 +468,8 @@ fn export_mp4(
         if let Some(fault) = out.fault() {
             return Err(failed(fault));
         }
-        let Some((_, source)) = project.edit.source_at(*at) else { break };
-        let Some(picture) = parts.picture(project, source, size, writer).map_err(failed)? else { continue };
+        let Some(moment) = Moment::seen_at(&project.edit, *at) else { break };
+        let Some(picture) = parts.picture(project, moment, size, writer).map_err(failed)? else { continue };
         let mut buffer = gst::Buffer::from_mut_slice(picture.into_bgra());
         if let Some(buffer) = buffer.get_mut() {
             buffer.set_pts(clock(beat * u32::try_from(i).unwrap_or(u32::MAX)));
@@ -482,8 +506,8 @@ fn export_gif(
     let times = times(project, plan, fps);
     for (i, at) in times.iter().enumerate() {
         goes_on(told, i, times.len())?;
-        let Some((_, source)) = project.edit.source_at(*at) else { break };
-        if let Some(picture) = parts.picture(project, source, size, writer).map_err(failed)? {
+        let Some(moment) = Moment::seen_at(&project.edit, *at) else { break };
+        if let Some(picture) = parts.picture(project, moment, size, writer).map_err(failed)? {
             gif.add(&picture, Duration::from_secs(1) / fps).map_err(bad)?;
         }
     }

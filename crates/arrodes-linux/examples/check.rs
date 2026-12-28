@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cut = Cut { from: Duration::from_secs(1), to: Duration::from_secs(3) };
     for (format, name) in [(Format::Gif, "cut.gif"), (Format::Mp4, "cut.mp4")] {
-        let plan = ExportPlan { cut, format, quality: Quality::by_hand(720, 15, true) };
+        let plan = ExportPlan { cut, format, quality: Quality::by_hand((1280, 720), 24, true) };
         println!("{name}: {:?}", system.films.export(&report.path, &plan, &out.join(name)));
     }
 
