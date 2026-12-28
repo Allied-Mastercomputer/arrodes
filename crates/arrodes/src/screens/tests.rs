@@ -120,8 +120,8 @@ impl Album {
         screen: &str,
         size: Size<Pixels>,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-    ) {
-        self.take_then(screen, size, build, |_, _| {});
+    ) -> image::RgbaImage {
+        self.take_then(screen, size, build, |_, _| {})
     }
 
     /// The same, after something was done on the screen once it had all it reads.
@@ -131,7 +131,7 @@ impl Album {
         size: Size<Pixels>,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
         then: impl FnOnce(&mut V, &mut Context<'_, V>),
-    ) {
+    ) -> image::RgbaImage {
         let window = self.cx.open_window(size, build).unwrap();
         self.cx.run_until_parked();
         window.update(&mut self.cx, |screen, _, cx| then(screen, cx)).unwrap();
@@ -142,6 +142,7 @@ impl Album {
         picture.save(folder.join(format!("{screen}.png"))).unwrap();
         let first = picture.get_pixel(0, 0);
         assert!(picture.pixels().any(|pixel| pixel != first), "{screen} is empty");
+        picture
     }
 }
 
@@ -230,6 +231,26 @@ fn draw_all(album: &mut Album) {
     album.take("03-draw-there", desktop, |window, cx| {
         cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::There(MONITOR), false, window, cx))
     });
+    let s = studio.clone();
+    album.take("03-draw-region", desktop, |window, cx| {
+        let shot = Shot { area: DESKTOP, picture: page(), pointer: None };
+        let work = Work::of_shot(Arc::new(shot), Area { left: 80, width: 300, ..REGION }, true).unwrap();
+        cx.new(|cx| draw::DrawScreen::new(s, work, draw::Place::There(MONITOR), false, window, cx))
+    });
+    let s = studio.clone();
+    let typing = album.take("03-draw-typing", desktop, |window, cx| {
+        let shot = Shot { area: DESKTOP, picture: page(), pointer: None };
+        let work = Work::of_shot(Arc::new(shot), REGION, true).unwrap();
+        cx.new(|cx| {
+            let mut screen = draw::DrawScreen::new(s, work, draw::Place::There(MONITOR), false, window, cx);
+            screen.types((700.0, 300.0), "Typed here", window, cx);
+            screen
+        })
+    });
+    // the field over the words shows none of its own: on this light ground there is only the red of the mark
+    let letters = || (1426..1500).flat_map(|x| (614..650).map(move |y| (x, y))).map(|(x, y)| typing.get_pixel(x, y).0);
+    assert!(letters().any(|[red, green, ..]| red > 200 && green < 120), "no words are seen");
+    assert!(letters().all(|[red, ..]| red > 224), "the field shows letters of its own");
     let s = studio.clone();
     album.take("03-draw-window", workshop, |window, cx| {
         cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx))
@@ -421,8 +442,12 @@ fn marking(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<DrawEvent>>>, &mut Visual
 }
 
 fn drag(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {
+    drag_with(cx, from, to, Modifiers::default());
+}
+
+fn drag_with(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32), held: Modifiers) {
     let view = View::of_monitor(&MONITOR, (0, 0));
-    let (from, to, held) = (view.to_window(from), view.to_window(to), Modifiers::default());
+    let (from, to) = (view.to_window(from), view.to_window(to));
     cx.simulate_mouse_move(from, None, held);
     cx.simulate_mouse_down(from, MouseButton::Left, held);
     cx.simulate_mouse_move(to, MouseButton::Left, held);
@@ -447,6 +472,80 @@ fn a_chosen_region_is_cut_with_the_mouse(cx: &mut TestAppContext) {
     drag(cx, (700.0, 400.0), (680.0, 390.0));
     cx.simulate_keystrokes("enter ctrl-c");
     assert_eq!(copied(&told).kept(), Area { left: 280, top: 190, width: 840, height: 380 });
+}
+
+#[gpui_kit::test]
+fn a_region_is_moved_by_its_inside_and_stays_on_the_monitor(cx: &mut TestAppContext) {
+    let (told, cx) = marking(cx);
+    drag(cx, (600.0, 300.0), (650.0, 330.0));
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(copied(&told).kept(), Area { left: 290, top: 190, ..REGION });
+    drag(cx, (600.0, 300.0), (-900.0, -900.0));
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(copied(&told).kept(), Area { left: 0, top: 0, ..REGION });
+}
+
+#[gpui_kit::test]
+fn marks_stay_while_the_region_moves_and_shift_chooses_several(cx: &mut TestAppContext) {
+    let (told, cx) = marking(cx);
+    for from in [300.0, 500.0] {
+        cx.simulate_keystrokes("r");
+        drag(cx, (from, 300.0), (from + 100.0, 400.0));
+    }
+    let left = |work: &Work| work.hand.sheet.items().iter().map(|item| item.mark.bounds().x0).collect::<Vec<_>>();
+    // beside the marks it is the region, on the line of one it is the mark
+    cx.simulate_keystrokes("escape");
+    drag(cx, (800.0, 500.0), (820.0, 500.0));
+    cx.simulate_keystrokes("ctrl-c");
+    let first = copied(&told);
+    assert_eq!(first.kept().left, REGION.left + 20);
+    drag(cx, (300.0, 350.0), (330.0, 350.0));
+    cx.simulate_keystrokes("escape ctrl-c");
+    let second = copied(&told);
+    assert_eq!(second.kept(), first.kept());
+    assert_eq!((left(&second)[0] - left(&first)[0], left(&second)[1]), (30.0, left(&first)[1]));
+    drag_with(cx, (290.0, 280.0), (700.0, 450.0), Modifiers::shift());
+    cx.simulate_keystrokes("delete ctrl-c");
+    let third = copied(&told);
+    assert_eq!((third.hand.sheet.items().len(), third.kept()), (0, first.kept()));
+}
+
+#[gpui_kit::test]
+fn only_the_monitor_with_the_mouse_is_drawn_again(cx: &mut TestAppContext) {
+    let studio = cx.update(|cx| {
+        allied_gpui::init(cx).unwrap();
+        let (system, places) = (system(&Arc::new(Asked::default())), places("two-monitors"));
+        cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx))
+    });
+    let other =
+        Monitor { id: 2, area: Area { left: DESKTOP.width.cast_signed(), ..DESKTOP }, scale: 1.0, primary: false };
+    let picking = Picking {
+        purpose: Purpose::Picture,
+        source: Source::Region,
+        shot: Arc::new(Shot { area: DESKTOP, picture: page(), pointer: None }),
+        monitors: vec![MONITOR, other],
+        windows: Vec::new(),
+    };
+    let state = cx.new(|_| pick::PickState::new(studio, picking, (100, 100), Vec::new()));
+    let [here, there] = [MONITOR, other].map(|monitor| {
+        let state = state.clone();
+        cx.add_window(|window, cx| pick::PickScreen::new(state, monitor, window, cx))
+    });
+    cx.run_until_parked();
+    let moves = |window: gpui_kit::WindowHandle<pick::PickScreen>, place: (f32, f32)| {
+        let before = [here, there].map(|window| window.read_with(cx, |screen, _| screen.drawn).unwrap());
+        let view = View::of_monitor(&MONITOR, (0, 0));
+        VisualTestContext::from_window(window.into(), cx).simulate_mouse_move(
+            view.to_window(place),
+            None,
+            Modifiers::default(),
+        );
+        let after = [here, there].map(|window| window.read_with(cx, |screen, _| screen.drawn).unwrap());
+        [after[0] > before[0], after[1] > before[1]]
+    };
+    assert_eq!(moves(here, (101.0, 100.0)), [true, false]);
+    assert_eq!(moves(there, (50.0, 100.0)), [true, true], "the tools go along with the mouse");
+    assert_eq!(moves(there, (51.0, 100.0)), [false, true]);
 }
 
 #[gpui_kit::test]

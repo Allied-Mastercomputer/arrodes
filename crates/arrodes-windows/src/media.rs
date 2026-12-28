@@ -43,7 +43,9 @@ pub fn pair(one: u32, other: u32) -> u64 {
     u64::from(one) << 32 | u64::from(other)
 }
 
+/// They come before a reader or a writer, so they start Media Foundation: a reader may be the first to need it.
 pub fn attributes() -> Result<IMFAttributes> {
+    ready()?;
     let mut made = None;
     // SAFETY: the pointer lives for the call.
     unsafe { MFCreateAttributes(&raw mut made, 4) }?;
@@ -62,7 +64,6 @@ pub fn media_type(major: &GUID) -> Result<IMFMediaType> {
 }
 
 pub fn writer(path: &Path, layout: Layout, hardware: bool) -> Result<IMFSinkWriter> {
-    ready()?;
     let wishes = attributes()?;
     let container = match layout {
         Layout::Whole => &MFTranscodeContainerType_MPEG4,

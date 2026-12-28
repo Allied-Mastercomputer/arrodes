@@ -4,13 +4,13 @@ use allied_gpui::{
     Button, ButtonSize, Chip, ChipGroup, ChoiceTile, Icon, Look, Note, NoteTone, OptionList, OptionRow, Segmented,
     Styling, Switch, Tone, WindowBar, WindowFrame,
 };
+use arrodes_core::export::RATES;
 use arrodes_core::settings::{hotkey_text, Deed, Settings, Source};
 use gpui_kit::{
     div, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window,
 };
 
-use super::bar::RATES;
 use super::support::{act, change, keep_out, title_bar};
 use crate::studio::{Purpose, Studio};
 use crate::words::Words;

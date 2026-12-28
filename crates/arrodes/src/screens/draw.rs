@@ -90,6 +90,8 @@ pub struct DrawScreen {
     ground: Bitmap,
     ground_image: Arc<RenderImage>,
     inks: Inks,
+    /// Something has changed since the inks were made.
+    stale: bool,
     /// `None` shows the whole.
     zoom: Option<f32>,
     /// The pixel in the upper left corner, once the view was moved by hand.
@@ -137,6 +139,14 @@ impl Drawn for DrawScreen {
 
     fn open(&mut self) -> &mut Option<Open> {
         &mut self.open
+    }
+
+    fn nothing_in_hand(&self, words: crate::words::Words) -> &'static str {
+        if self.moves_frame() {
+            words.move_region_hint()
+        } else {
+            words.nothing_chosen()
+        }
     }
 
     fn touched(&mut self, cx: &mut Context<'_, Self>) {
@@ -189,6 +199,7 @@ impl DrawScreen {
             ground_image: to_image(&ground),
             ground,
             inks: Inks::default(),
+            stale: false,
             zoom: None,
             moved: None,
             room: Bounds::default(),
@@ -219,8 +230,15 @@ impl DrawScreen {
     }
 
     /// The paints follow the marks.
+    /// The inks are made when the window is drawn: a mouse tells of a movement many times between two pictures of the screen.
     fn follow(&mut self) {
-        self.inks.follow(&self.ground, &self.work.paints(&*self.writer));
+        self.stale = true;
+    }
+
+    fn follow_now(&mut self) {
+        if std::mem::take(&mut self.stale) {
+            self.inks.follow(&self.ground, &self.work.paints(&*self.writer), self.work.hand.is_busy());
+        }
     }
 
     /// After the ground itself changed: another colour, another size, the pointer.
@@ -373,6 +391,18 @@ impl DrawScreen {
                 return;
             }
         }
+        // a drag with Shift chooses several marks, as it does in a window
+        let empty = self.work.hand.sheet.at(at, reach).is_none();
+        if empty && !event.modifiers.shift && self.moves_frame() && self.work.frame().contains(at) {
+            self.work.hand.finish_typing(&*writer);
+            self.work.hand.sheet.choose([]);
+            let before = self.work.frame();
+            // a chosen mark kept its side from being found above
+            self.drag = Some(Drag::Frame { side: stage::side_at(before, at, reach), from: at, before });
+            self.follow();
+            cx.notify();
+            return;
+        }
         match self.work.hand.press(at, held(event.modifiers), reach, &*writer) {
             Asked::Nothing => {}
             Asked::Type => self.type_words(window, cx),
@@ -411,6 +441,21 @@ impl DrawScreen {
         stage::side_at(self.work.frame(), at, reach)
     }
 
+    /// Whether the part that was taken can be moved as a whole: only where it was taken, and only if there is room to go.
+    fn moves_frame(&self) -> bool {
+        let free = self.crop.is_none() && self.work.hand.tool() == Tool::Choose;
+        free && self.frame_room(self.work.frame()).is_some_and(|room| room != self.work.frame())
+    }
+
+    /// Where the frame can be moved to over the desktop: its monitor, as the tools beside it are seen only there, and what
+    /// it covers already.
+    fn frame_room(&self, before: Rect) -> Option<Rect> {
+        let (Place::There(monitor), Some(shot)) = (self.place, self.work.shot()) else { return None };
+        let start = (f64::from(monitor.area.left - shot.area.left), f64::from(monitor.area.top - shot.area.top));
+        let size = (f64::from(monitor.area.width), f64::from(monitor.area.height));
+        Some(Rect::from_origin_size(start, size).union(before).intersect(self.work.whole()))
+    }
+
     fn move_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<'_, Self>) {
         match self.drag {
             Some(Drag::View { from, origin }) => {
@@ -422,7 +467,10 @@ impl DrawScreen {
             }
             Some(Drag::Frame { side, from, before }) => {
                 let to = self.at(event.position);
-                let frame = pull_frame(before, side, to - from, self.ratio, self.work.whole());
+                let whole = self.work.whole();
+                let moved = self.crop.is_none() && side.is_none();
+                let room = self.frame_room(before).filter(|_| moved).unwrap_or(whole);
+                let frame = pull_frame(before, side, to - from, self.ratio, room);
                 if self.crop.is_some() {
                     self.crop = Some(frame);
                 } else {
@@ -479,6 +527,16 @@ impl DrawScreen {
         // the press that led here would take the focus away from the new field
         cx.stop_propagation();
         self.words = Some(Words { state, _follow: follow });
+    }
+
+    /// Begins a text at a place and types it, for its picture.
+    #[cfg(test)]
+    pub(super) fn types(&mut self, at: (f64, f64), words: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let writer = self.writer.clone();
+        self.work.hand.take(Tool::Text, &*writer);
+        self.work.hand.press(at.into(), Held::default(), 0.0, &*writer);
+        self.work.hand.type_words(words.to_owned(), &*writer);
+        self.type_words(window, cx);
     }
 
     fn finish_words(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

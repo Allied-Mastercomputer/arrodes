@@ -499,7 +499,7 @@ impl EditorScreen {
         match page {
             5 => self.choose(Chosen::Zoom(0), cx),
             6 => self.choose(Chosen::Clip(0), cx),
-            7 => self.exporting = Some(export::Wanted::default()),
+            7 => self.exporting = Some(self.wanted()),
             8 => self.begin_crop(cx),
             _ => self.page = PAGES[page],
         }

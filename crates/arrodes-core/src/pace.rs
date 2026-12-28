@@ -57,6 +57,7 @@ mod tests {
         assert!((29..=31).contains(&written(144, 30)));
         assert!((29..=31).contains(&written(240, 30)));
         assert_eq!(written(30, 30), 30);
+        assert!((23..=25).contains(&written(60, 24)));
         assert_eq!(written(10, 30), 10);
     }
 

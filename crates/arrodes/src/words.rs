@@ -257,6 +257,7 @@ words! {
     take_a_colour: "Lấy màu từ ảnh", "Take a colour from the picture";
     crop: "Cắt ảnh", "Crop";
     nothing_chosen: "Bấm vào một nét để sửa, hoặc chọn công cụ để thêm", "Press a mark to change it, or a tool to add one";
+    move_region_hint: "Kéo bên trong để di chuyển vùng, kéo cạnh để đổi cỡ, hoặc chọn công cụ để vẽ", "Drag inside to move the region, an edge to resize it, or press a tool to draw";
     own_colour: "Màu tự chọn", "Own colour";
     remove: "Xóa", "Remove";
     more_about: "Thêm về nét này", "More about this mark";
@@ -959,6 +960,10 @@ impl Words {
     }
 
     #[must_use]
+    pub fn gif_rate(self, fps: u32) -> String {
+        say!(self, "GIF: {fps} hình/giây", "GIF: {fps} frames a second")
+    }
+
     pub fn quality(self, height: u32, fps: u32) -> String {
         say!(self, "{height}p · {fps} hình/giây", "{height}p · {fps} frames a second")
     }

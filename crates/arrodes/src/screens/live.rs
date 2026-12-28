@@ -18,7 +18,7 @@ use arrodes_core::drawing::mark::Kind;
 use arrodes_core::drawing::scene::{Paint, Writer};
 use arrodes_core::drawing::sheet::{Id, Sheet};
 use arrodes_core::port::{Monitor, POLL};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     div, prelude::FluentBuilder, AnyElement, App, AppContext, Context, CursorStyle, Entity, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -383,7 +383,7 @@ impl LiveScreen {
         keep_out(window, bar.read(cx).studio.read(cx).system());
         cx.observe(&bar, |screen: &mut Self, bar, cx| {
             let paints = bar.read(cx).paints();
-            screen.inks.follow(&screen.ground, &paints);
+            screen.inks.follow(&screen.ground, &paints, false);
             cx.notify();
         })
         .detach();
@@ -540,22 +540,9 @@ impl LiveScreen {
 
     fn field(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let words = self.words.as_ref()?;
-        let hand = &self.bar.read(cx).hand;
-        let mark = hand.sheet.get(hand.typing()?.id)?;
-        let room = ink::bounds(self.view, mark.bounds());
-        let look = Look::of(cx);
-        #[allow(clippy::cast_possible_truncation, reason = "letters are a few dozen pixels high")]
-        let height = self.view.length(mark.style.boldness.words() as f32);
-        let field = div()
-            .absolute()
-            .occlude()
-            .left(room.origin.x)
-            .top(room.origin.y)
-            .min_w(room.size.width + look.density.control_height)
-            .h(room.size.height.max(look.density.control_sm))
-            .text_size(height)
-            .text_color(gpui_kit::transparent_black());
-        Some(field.child(Textarea::new(&words.state).appearance(false).size_full()).into_any_element())
+        let bar = self.bar.read(cx);
+        let mark = bar.hand.sheet.get(bar.hand.typing()?.id)?;
+        Some(ink::field(self.view, mark, &words.state, &*bar.writer, cx))
     }
 }
 

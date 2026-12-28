@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use arrodes_core::bitmap::{fit_into, Bitmap};
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
+use arrodes_core::export::{Cut, ExportPlan, Format, Quality, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::port::{Film, Films, PortError, PortResult};
 use arrodes_core::project::Project;
@@ -26,8 +26,7 @@ use crate::cameras::to_bitmap;
 use crate::edited;
 use crate::media::hardware_may;
 
-/// A GIF with more pictures a second or a larger picture gets too large to send.
-const GIF_FPS: u32 = 10;
+/// A GIF with a larger picture gets too large to send.
 const GIF_HEIGHT: u32 = 480;
 
 /// The media functions of Windows.

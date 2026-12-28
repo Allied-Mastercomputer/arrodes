@@ -5,33 +5,40 @@ use allied_gpui::{
     WindowBar,
 };
 use arrodes_core::drawing::hand::{PenTool, Tool};
+use arrodes_core::drawing::work::Work;
 use gpui_kit::{div, AnyElement, Context, IntoElement, ParentElement, Styled};
 
 use super::{DrawEvent, DrawScreen, Place};
-use crate::screens::support::{act, change, hint};
+use crate::screens::support::{act, change, hint, told};
 use crate::screens::tools::{self, Drawn, Open};
 use crate::words::Words;
 
 /// The fixed shapes a part can be cut to: across over down. The first is free.
 pub const RATIOS: [Option<f64>; 4] = [None, Some(16.0 / 9.0), Some(4.0 / 3.0), Some(1.0)];
 
-/// The tool a letter takes, as most programs for drawing have it.
+/// The letters that take a tool, as most programs for drawing have them.
+const LETTERS: [(&str, Tool); 12] = [
+    ("V", Tool::Choose),
+    ("H", Tool::View),
+    ("R", Tool::Shape),
+    ("A", Tool::Arrow),
+    ("P", Tool::Pen),
+    ("T", Tool::Text),
+    ("N", Tool::Sign),
+    ("B", Tool::Hide),
+    ("S", Tool::Stress),
+    ("F", Tool::Fill),
+    ("I", Tool::Pipette),
+    ("C", Tool::Crop),
+];
+
+/// The tool a letter takes.
 pub fn tool_of(letter: &str) -> Option<Tool> {
-    Some(match letter {
-        "v" => Tool::Choose,
-        "h" => Tool::View,
-        "r" => Tool::Shape,
-        "a" => Tool::Arrow,
-        "p" => Tool::Pen,
-        "t" => Tool::Text,
-        "n" => Tool::Sign,
-        "b" => Tool::Hide,
-        "s" => Tool::Stress,
-        "f" => Tool::Fill,
-        "i" => Tool::Pipette,
-        "c" => Tool::Crop,
-        _ => return None,
-    })
+    LETTERS.iter().find(|(own, _)| own.eq_ignore_ascii_case(letter)).map(|(_, tool)| *tool)
+}
+
+fn letter_of(tool: Tool) -> Option<&'static str> {
+    LETTERS.iter().find(|(_, own)| *own == tool).map(|(letter, _)| *letter)
 }
 
 fn large(id: &'static str, label: &'static str, icon: Icon, tone: Tone) -> Button {
@@ -67,13 +74,16 @@ impl DrawScreen {
     /// Fewer of them, beside the place where a picture was just taken.
     pub(super) fn kit(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
         let kinds = [Tool::Shape, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sign, Tool::Hide, Tool::Stress];
+        let tool = |which| told(tools::group(which, words).1, letter_of(which), tools::tool(self, which, words, cx));
+        let [undo, redo] = tools::history(self, words, cx);
         Toolbar::new()
             .upright()
-            .child(tools::tool(self, Tool::Choose, words, cx))
+            .child(tool(Tool::Choose))
             .child(tools::rule(true))
-            .children(kinds.map(|kind| tools::tool(self, kind, words, cx)))
+            .children(kinds.map(tool))
             .child(tools::rule(true))
-            .children(tools::history(self, words, cx))
+            .child(told(words.undo(), Some("Ctrl+Z"), undo))
+            .child(told(words.redo(), Some("Ctrl+Y"), redo))
     }
 
     /// The bar that agrees to another part of the picture.
@@ -199,18 +209,24 @@ impl DrawScreen {
         let copy = act(cx, |screen: &mut Self, _, cx| screen.copy(cx));
         let save = act(cx, |screen: &mut Self, _, cx| screen.save(cx));
         let close = act(cx, |screen: &mut Self, _, cx| screen.close(cx));
-        let go = |event: fn(arrodes_core::drawing::work::Work) -> DrawEvent| {
-            act(cx, move |screen: &mut Self, _, cx| cx.emit(event(screen.work.clone())))
-        };
+        let go =
+            |event: fn(Work) -> DrawEvent| act(cx, move |screen: &mut Self, _, cx| cx.emit(event(screen.work.clone())));
         debug_assert!(self.place != Place::Window, "a window has its own lower edge");
+        let copy = large("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy);
+        let save = large("save", words.save(), Icon::Download, Tone::Secondary).on_click(save);
+        let more = [
+            ("join", Icon::Merge, words.join_with_others(), DrawEvent::Join as fn(Work) -> DrawEvent),
+            ("pin", Icon::Pin, words.keep_on_top(), DrawEvent::Pin),
+            ("window", Icon::Ellipsis, words.open_in_a_window(), DrawEvent::OpenWindow),
+        ];
+        let more = more.map(|(id, icon, name, event)| told(name, None, ToolButton::new(id, icon, name, go(event))));
+        let close = ToolButton::new("close", Icon::Close, words.close_keep_nothing(), close);
         Toolbar::new()
-            .child(large("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy))
-            .child(large("save", words.save(), Icon::Download, Tone::Secondary).on_click(save))
+            .child(told(words.copy(), Some("Enter"), copy))
+            .child(told(words.save(), Some("Ctrl+S"), save))
             .child(ToolbarSeparator)
-            .child(ToolButton::new("join", Icon::Merge, words.join_with_others(), go(DrawEvent::Join)))
-            .child(ToolButton::new("pin", Icon::Pin, words.keep_on_top(), go(DrawEvent::Pin)))
-            .child(ToolButton::new("window", Icon::Ellipsis, words.open_in_a_window(), go(DrawEvent::OpenWindow)))
+            .children(more)
             .child(ToolbarSeparator)
-            .child(ToolButton::new("close", Icon::Close, words.close_keep_nothing(), close))
+            .child(told(words.close_keep_nothing(), Some("Esc"), close))
     }
 }

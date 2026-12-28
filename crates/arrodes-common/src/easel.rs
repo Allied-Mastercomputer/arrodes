@@ -45,6 +45,10 @@ impl Pen {
 }
 
 impl Writer for Pen {
+    fn family(&self) -> Option<&str> {
+        Some(&self.family)
+    }
+
     fn write(&self, text: &str, height: f64) -> Writing {
         let mut tools = self.tools.lock().unwrap_or_else(PoisonError::into_inner);
         let (system, cache) = &mut *tools;
@@ -128,10 +132,7 @@ fn ink(colour: Colour, opacity: f64) -> tiny_skia::Paint<'static> {
 
 /// The whole pixels a rectangle touches, as far as they lie in the picture.
 fn pixels_of(rect: Rect, picture: &Bitmap) -> Option<Area> {
-    #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
-    let corner = |x: f64, y: f64| (x as i32, y as i32);
-    let rect = rect.expand();
-    Area::between(corner(rect.x0, rect.y0), corner(rect.x1, rect.y1)).within(picture.bounds())
+    all_pixels_of(rect).within(picture.bounds())
 }
 
 /// Makes a place unreadable: only one colour of every block is kept. For the soft look those few colours are spread smoothly, so
@@ -165,11 +166,22 @@ fn enlarge(picture: &mut Bitmap, area: kurbo::Ellipse) -> Option<()> {
 
 /// Puts a picture into the square from 0 to 1 that `place` moves to where it stands.
 fn put(picture: &mut Bitmap, other: &Bitmap, place: Affine, opacity: f64, mask: Option<&Mask>) {
+    put_with(picture, other, place, opacity, mask, FilterQuality::Bicubic);
+}
+
+fn put_with(
+    picture: &mut Bitmap,
+    other: &Bitmap,
+    place: Affine,
+    opacity: f64,
+    mask: Option<&Mask>,
+    quality: FilterQuality,
+) {
     let (width, height) = (other.width(), other.height());
     let place = place * Affine::scale_non_uniform(1.0 / f64::from(width), 1.0 / f64::from(height));
     let [scale_x, skew_y, skew_x, scale_y, left, top] = place.as_coeffs().map(narrow);
     let place = Transform::from_row(scale_x, skew_y, skew_x, scale_y, left, top);
-    let paint = PixmapPaint { opacity: narrow(opacity), quality: FilterQuality::Bicubic, ..PixmapPaint::default() };
+    let paint = PixmapPaint { opacity: narrow(opacity), quality, ..PixmapPaint::default() };
     let (across, down) = (picture.width(), picture.height());
     let Some(other) = PixmapRef::from_bytes(other.bgra(), width, height) else { return };
     let Some(mut canvas) = PixmapMut::from_bytes(picture.bgra_mut(), across, down) else { return };
@@ -219,26 +231,36 @@ pub fn paint(picture: &mut Bitmap, paints: &[Paint]) {
     }
 }
 
-/// The part of a picture that one paint changes, with all that lies below it. Without a `ground` it is clear around the paint.
+/// The whole pixels a rectangle touches, wherever they lie.
+fn all_pixels_of(rect: Rect) -> Area {
+    #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
+    let corner = |x: f64, y: f64| (x as i32, y as i32);
+    let rect = rect.expand();
+    Area::between(corner(rect.x0, rect.y0), corner(rect.x1, rect.y1))
+}
+
+/// The part of a picture that one paint changes, with all that lies below it.
 #[must_use]
-pub fn patch(ground: Option<&Bitmap>, below: &[Paint], this: &Paint, area: Rect) -> Option<(Area, Bitmap)> {
-    let area = if let Some(ground) = ground {
-        pixels_of(area, ground)?
-    } else {
-        #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
-        let corner = |x: f64, y: f64| (x as i32, y as i32);
-        let area = area.expand();
-        Area::between(corner(area.x0, area.y0), corner(area.x1, area.y1))
-    };
+pub fn patch(ground: &Bitmap, below: &[Paint], this: &Paint, area: Rect) -> Option<(Area, Bitmap)> {
+    let area = pixels_of(area, ground)?;
     // what is seen larger comes from inside of its own place, so the part holds all that is needed
-    let mut part = match ground {
-        Some(ground) => ground.crop(area)?,
-        None => Bitmap::filled(area.width, area.height, [0; 4]),
-    };
+    let mut part = ground.crop(area)?;
     let way = Vec2::new(-f64::from(area.left), -f64::from(area.top));
     let moved: Vec<Paint> = below.iter().chain([this]).map(|paint| paint.moved(way)).collect();
     paint(&mut part, &moved);
     Some((area, part))
+}
+
+/// A picture where `place` moves the square from 0 to 1, with nothing around it. `quick` takes about a third of the time, for a
+/// picture that is being turned; the difference can hardly be seen.
+#[must_use]
+pub fn alone(picture: &Bitmap, place: Affine, opacity: f64, quick: bool) -> (Area, Bitmap) {
+    let area = all_pixels_of(place.transform_rect_bbox(Rect::new(0.0, 0.0, 1.0, 1.0)));
+    let mut part = Bitmap::filled(area.width, area.height, [0; 4]);
+    let place = Affine::translate((-f64::from(area.left), -f64::from(area.top))) * place;
+    let quality = if quick { FilterQuality::Bilinear } else { FilterQuality::Bicubic };
+    put_with(&mut part, picture, place, opacity, None, quality);
+    (area, part)
 }
 
 /// The finished picture: what is copied and saved.

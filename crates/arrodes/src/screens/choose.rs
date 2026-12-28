@@ -9,6 +9,7 @@ use allied_gpui::{
     NoteTone, ScreenNote, Segmented, SelectionFrame, Styling, Tone, WindowBar, WindowFrame, WindowStage,
 };
 use arrodes_core::area::Area;
+use arrodes_core::export::RATES;
 use arrodes_core::port::{Browser, Monitor, Program, Seen};
 use arrodes_core::settings::{AppSound, Settings, Source};
 use gpui_kit::{
@@ -18,7 +19,6 @@ use gpui_kit::{
 };
 use kurbo::Rect;
 
-use super::bar::RATES;
 use super::draw::pull_frame;
 use super::ink;
 use super::place::View;

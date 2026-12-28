@@ -43,9 +43,11 @@ mod tests {
     fn settings_come_back_as_they_were_and_missing_ones_are_the_usual() {
         let place = std::env::temp_dir().join(format!("arrodes-settings-{}/settings.toml", std::process::id()));
         assert_eq!(SettingsFile.load(&place).unwrap(), Settings::default());
-        let changed = Settings { fps: 15, ..Settings::default() };
+        let changed = Settings { fps: 24, ..Settings::default() };
         SettingsFile.save(&changed, &place).unwrap();
         assert_eq!(SettingsFile.load(&place).unwrap(), changed);
+        std::fs::write(&place, "fps = 15").unwrap();
+        assert_eq!(SettingsFile.load(&place).unwrap().fps, 30, "15 is not offered any more");
         std::fs::write(&place, "fps = [").unwrap();
         assert!(SettingsFile.load(&place).is_err());
         std::fs::remove_dir_all(place.parent().unwrap()).unwrap();

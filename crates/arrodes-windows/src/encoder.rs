@@ -12,10 +12,12 @@ use windows::core::{Error, Result};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
     IMFMediaType, IMFSample, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateMemoryBuffer, MFCreateSample,
-    MFMediaType_Audio, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
+    MFMediaType_Audio, MFMediaType_Video, MFNominalRange_16_235, MFVideoFormat_H264, MFVideoFormat_RGB32,
+    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
     MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
 };
 
 use crate::guard::Guard;
@@ -23,6 +25,9 @@ use crate::media::{hardware_may, media_type, pair, writer, Layout};
 use crate::record::Format;
 use crate::sound::{CHANNELS, RATE};
 
+/// Up to so many lines Windows takes the colours of the older television, BT.601, and reads them back wrongly as soon as the file
+/// tells anything about them. So nothing is told, and every player takes the older ones for a video this small.
+const SMALL: u32 = 576;
 /// Pictures that wait for the encoder. Each is a whole screen.
 const FRAMES: usize = 3;
 /// Pieces of sound that wait: ten seconds, which is less than one picture.
@@ -276,6 +281,13 @@ fn picture_type(format: Format, in_file: bool) -> Result<IMFMediaType> {
         if in_file {
             kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
             kind.SetUINT32(&MF_MT_AVG_BITRATE, format.video_bps)?;
+            if format.height > SMALL {
+                // told, so that no player has to guess the colours
+                kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0.cast_unsigned())?;
+                kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0.cast_unsigned())?;
+                kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0.cast_unsigned())?;
+                kind.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0.cast_unsigned())?;
+            }
         } else {
             kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
             // the rows stand from bottom to top, which is told by a negative length

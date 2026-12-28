@@ -14,7 +14,7 @@ use crate::reshape::Block;
 /// The corners of rounded shapes, in pixels of the picture.
 const ROUND: f64 = 10.0;
 /// Words keep this far from the edge of their ground.
-const ROOM: Vec2 = Vec2::new(12.0, 6.0);
+pub const ROOM: Vec2 = Vec2::new(12.0, 6.0);
 /// How exactly curves are followed.
 const FINE: f64 = 0.1;
 /// How dark everything around a stressed place becomes.
@@ -40,6 +40,11 @@ pub struct Writing {
 pub trait Writer: Send + Sync {
     /// `height` is that of the letters, in pixels of the picture.
     fn write(&self, text: &str, height: f64) -> Writing;
+
+    /// The name of its typeface, for a field that has to stand exactly over its words.
+    fn family(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// One thing to be painted, the first one below all others.

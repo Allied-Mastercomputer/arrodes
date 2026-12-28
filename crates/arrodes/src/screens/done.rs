@@ -8,7 +8,7 @@ use allied_gpui::{
     Button, ButtonSize, ChipGroup, Icon, Look, Note, NoteTone, OptionList, OptionRow, PanelSide, Segmented, Styling,
     Switch, Toast, Tone, ToolButton, Toolbar, TrimStrip, WindowBar, WindowFrame, WindowPanel, WindowStage,
 };
-use arrodes_core::export::{Choice, Format};
+use arrodes_core::export::{Choice, Format, GIF_FPS, RATES};
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, IntoElement, ObjectFit, ParentElement,
     Render, RenderImage, Styled, StyledImage, Window,
@@ -25,7 +25,6 @@ const STEPS: u32 = 10;
 /// From here on a GIF is hard to make and harder to send.
 const LONG_GIF: Duration = Duration::from_secs(20);
 const HEIGHTS: [u32; 2] = [1080, 720];
-const RATES: [u32; 3] = [30, 15, 10];
 
 /// A length as people write it: `2:24`.
 pub fn clock(length: Duration) -> String {
@@ -78,7 +77,7 @@ impl DoneScreen {
                     if let Some((film, pictures)) = read {
                         // the video as it is would be refused, so it has to be made smaller first
                         screen.as_it_is = !fit || size <= limit;
-                        let mut choice = Choice::new(film.length, limit, fit, fps);
+                        let mut choice = Choice::new(film.length, (film.width, film.height), limit, fit, fps);
                         if gif {
                             choice.format = Format::Gif;
                         }
@@ -230,7 +229,8 @@ impl DoneScreen {
             _ if video => words.too_long().to_owned(),
             _ => words.gif_detail().to_owned(),
         };
-        let position = |all: &[u32], one: Option<u32>| all.iter().position(|v| Some(*v) == one).unwrap_or(0);
+        // what the limit chose may be none of the options; then none is marked, and the line above tells it
+        let position = |all: &[u32], one: Option<u32>| all.iter().position(|v| Some(*v) == one).unwrap_or(usize::MAX);
         let fit = Switch::new(
             "fit",
             choice.fit,
@@ -265,7 +265,8 @@ impl DoneScreen {
                     .flex_col()
                     .gap(d.inline_gap)
                     .child(div().text(&look.text.heading_24).child(size))
-                    .child(hint(detail, cx)),
+                    .child(hint(detail, cx))
+                    .children((!video).then(|| hint(words.gif_rate(GIF_FPS), cx))),
             )
             .when(!video && choice.cut().length() > LONG_GIF, |side| {
                 side.child(Note::new(words.long_gif()).tone(NoteTone::Warning))

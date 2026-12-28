@@ -9,11 +9,11 @@ use std::time::Duration;
 use arrodes_common::cutter::{compose, finished_size, Events};
 use arrodes_core::bitmap::{row_length, Bitmap};
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::export::{ExportPlan, Format as Kind};
+use arrodes_core::export::{ExportPlan, Format as Kind, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{PortError, PortResult};
-use arrodes_core::project::{Project, CAMERA, MICROPHONE, SCREEN, SYSTEM};
+use arrodes_core::project::{Edit, Project, CAMERA, MICROPHONE, SCREEN, SYSTEM};
 use windows::core::{Error, Interface, Result, GUID, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
@@ -30,10 +30,12 @@ use crate::media::{attributes, media_type, Layout};
 use crate::record::{Format, TICKS_PER_SECOND};
 use crate::sound::{CHANNELS, RATE};
 
-/// A GIF with more pictures a second or a larger picture gets too large to send.
-const GIF_FPS: u32 = 10;
+/// A GIF with a larger picture gets too large to send.
 const GIF_HEIGHT: u32 = 480;
 const TICKS_PER_MILLI: i64 = 10_000;
+/// Half a millisecond later than a moment: pictures begin at thirds of a millisecond and cuts at whole ones, so that a moment
+/// never falls together with the change of a picture, where a hair decides which one is seen.
+const AFTER: i64 = TICKS_PER_MILLI / 2;
 /// Bytes of one moment of sound: 16 bits for each channel.
 const MOMENT: usize = CHANNELS as usize * 2;
 /// Further ahead than this it is quicker to jump than to read all that lies between.
@@ -245,6 +247,26 @@ impl Sounds {
     }
 }
 
+/// A time of the recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Moment {
+    /// In milliseconds.
+    source: u64,
+    /// The same exactly, for the choice of the picture.
+    ticks: i64,
+}
+
+impl Moment {
+    /// What is seen at a time of the finished video, in ticks; `None` behind its end.
+    fn seen_at(edit: &Edit, at: i64) -> Option<Self> {
+        let (clip, source) = edit.source_at(u64::try_from(at / TICKS_PER_MILLI).ok()?)?;
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "less than a millisecond")]
+        let rest = ((at % TICKS_PER_MILLI) as f64 * edit.clips[clip].speed) as i64;
+        let ticks = i64::try_from(source).unwrap_or(i64::MAX / TICKS_PER_MILLI / 2) * TICKS_PER_MILLI;
+        Some(Self { source, ticks: ticks + rest + AFTER })
+    }
+}
+
 /// All parts of one recording, open.
 struct Parts {
     folder: PathBuf,
@@ -274,11 +296,11 @@ impl Parts {
     fn picture(
         &mut self,
         project: &Project,
-        source: u64,
+        moment: Moment,
         size: (u32, u32),
         writer: &dyn Writer,
     ) -> Result<Option<Bitmap>> {
-        let at = i64::try_from(source).unwrap_or(i64::MAX / TICKS_PER_MILLI) * TICKS_PER_MILLI;
+        let Moment { source, ticks: at } = moment;
         let camera = match &mut self.camera {
             Some(camera) => camera.at(at)?,
             None => None,
@@ -298,9 +320,10 @@ pub fn picture(folder: &Path, project: &Project, at: Duration, height: u32, writ
     }
     let Some(parts) = open.as_mut() else { return Err(PortError::EmptyArea) };
     let millis = arrodes_core::project::millis(at).min(project.edit.length().saturating_sub(1));
-    let source = project.edit.source_at(millis).map_or(0, |(_, source)| source);
+    let ticks = i64::try_from(millis).unwrap_or(i64::MAX / TICKS_PER_MILLI) * TICKS_PER_MILLI;
+    let moment = Moment::seen_at(&project.edit, ticks).unwrap_or(Moment { source: 0, ticks: AFTER });
     let size = finished_size(parts.screen.size, &project.edit, height);
-    parts.picture(project, source, size, writer).map_err(failed)?.ok_or(PortError::EmptyArea)
+    parts.picture(project, moment, size, writer).map_err(failed)?.ok_or(PortError::EmptyArea)
 }
 
 /// Lets go of the files, before they are moved or thrown away.
@@ -410,13 +433,15 @@ impl<'a> Mix<'a> {
     }
 }
 
-/// The times of the pictures of the finished video, in milliseconds, between the two ends that are kept.
-fn times(project: &Project, plan: &ExportPlan, fps: u32) -> Vec<u64> {
+/// The times of the pictures of the finished video, in ticks, between the two ends that are kept.
+fn times(project: &Project, plan: &ExportPlan, fps: u32) -> Vec<i64> {
     let millis = arrodes_core::project::millis;
     let end = millis(plan.cut.to).min(project.edit.length());
     let start = millis(plan.cut.from).min(end);
     let count = (end - start) * u64::from(fps) / 1000;
-    (0..count.max(1)).map(|i| start + i * 1000 / u64::from(fps)).collect()
+    // whole milliseconds would show some pictures twice and leave out others
+    let ticks = |i: u64| start * TICKS_PER_SECOND / 1000 + i * TICKS_PER_SECOND / u64::from(fps);
+    (0..count.max(1)).map(|i| i64::try_from(ticks(i)).unwrap_or(i64::MAX)).collect()
 }
 
 /// `told` hears how far it is and stops it with `false`.
@@ -449,8 +474,8 @@ pub fn export(
             let _ = std::fs::remove_file(to);
             return Err(PortError::failed("video", "stopped"));
         }
-        let Some((_, source)) = project.edit.source_at(*at) else { break };
-        let Some(picture) = parts.picture(project, source, size, writer).map_err(failed)? else { continue };
+        let Some(moment) = Moment::seen_at(&project.edit, *at) else { break };
+        let Some(picture) = parts.picture(project, moment, size, writer).map_err(failed)? else { continue };
         let mut pixels = picture.into_bgra();
         flip_rows(&mut pixels, size.0);
         // unlike a recording nothing may be left out: it waits
@@ -493,8 +518,8 @@ fn export_gif(
             let _ = std::fs::remove_file(to);
             return Err(PortError::failed("video", "stopped"));
         }
-        let Some((_, source)) = project.edit.source_at(*at) else { break };
-        if let Some(picture) = parts.picture(project, source, size, writer).map_err(failed)? {
+        let Some(moment) = Moment::seen_at(&project.edit, *at) else { break };
+        if let Some(picture) = parts.picture(project, moment, size, writer).map_err(failed)? {
             gif.add(&picture, Duration::from_secs(1) / fps).map_err(bad)?;
         }
     }
@@ -521,3 +546,6 @@ pub fn loudness(path: &Path, count: usize) -> PortResult<Vec<f32>> {
     };
     work().map_err(failed)
 }
+
+#[cfg(test)]
+mod tests;

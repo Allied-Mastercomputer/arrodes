@@ -9,7 +9,6 @@ use arrodes_core::drawing::hand::{Handle, Tool};
 use arrodes_core::drawing::mark::Kind;
 use arrodes_core::drawing::work::Ground;
 use arrodes_core::reshape::Side;
-use gpui_kit::component::input::Textarea;
 use gpui_kit::{
     canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, CursorStyle, ExternalPaths,
     InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -104,6 +103,7 @@ impl DrawScreen {
             .top(seen.origin.y)
             .w(seen.size.width)
             .h(seen.size.height)
+            .when(self.moves_frame() && self.drag.is_none(), |s| s.cursor(CursorStyle::OpenHand))
             .when(clear, |s| s.child(SheetClear))
             .child(
                 img(self.ground_image.clone())
@@ -114,6 +114,7 @@ impl DrawScreen {
                     .h(whole.size.height),
             )
             .children(self.work.hand.grid.map(|step| SheetGrid::new(view.length(narrow(step)))));
+        self.follow_now();
         let inks = self.inks.draw(view, frame);
         let press =
             cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
@@ -141,7 +142,7 @@ impl DrawScreen {
 
     fn pointer(&self) -> CursorStyle {
         match (self.drag, self.work.hand.tool()) {
-            (Some(Drag::View { .. }), _) => CursorStyle::ClosedHand,
+            (Some(Drag::View { .. } | Drag::Frame { side: None, .. }), _) => CursorStyle::ClosedHand,
             _ if self.space => CursorStyle::OpenHand,
             (_, Tool::View) => CursorStyle::OpenHand,
             (_, Tool::Choose | Tool::Crop) => CursorStyle::Arrow,
@@ -226,27 +227,10 @@ impl DrawScreen {
         all
     }
 
-    /// The field for words, clear, right over the words as they are drawn. The letters below it are the real ones.
     fn field(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let words = self.words.as_ref()?;
-        let typing = self.work.hand.typing()?;
-        let mark = self.work.hand.sheet.get(typing.id)?;
-        let room = ink::bounds(self.view, mark.bounds());
-        let look = Look::of(cx);
-        let height = self.view.length(narrow(mark.style.boldness.words()));
-        Some(
-            div()
-                .absolute()
-                .occlude()
-                .left(room.origin.x)
-                .top(room.origin.y)
-                .min_w(room.size.width + look.density.control_height)
-                .h(room.size.height.max(look.density.control_sm))
-                .text_size(height)
-                .text_color(gpui_kit::transparent_black())
-                .child(Textarea::new(&words.state).appearance(false).size_full())
-                .into_any_element(),
-        )
+        let mark = self.work.hand.sheet.get(self.work.hand.typing()?.id)?;
+        Some(ink::field(self.view, mark, &words.state, &*self.writer, cx))
     }
 
     /// Hears the size of the room the drawing has; the view follows it in the next frame.
@@ -399,7 +383,14 @@ impl DrawScreen {
         // the tools stand at the right, and inside of the picture when it reaches the edge of the screen
         let (wide, tall) = (d.control_height * 2.0, d.control_height * 4.0);
         let fits_right = frame.right() + wide < room.width;
-        let kit = div().absolute().top(frame.top().max(d.inset)).map(|s| {
+        // eleven tools with their rules; a part that stands low or far to a side leaves no room beside or below it
+        let kit_tall = (d.control_lg + d.inline_gap) * 11.5;
+        let low = frame.size.height < kit_tall + tall;
+        // the bar of a mark or a tool is wider than the few words that stand there without one
+        let resting = self.work.hand.tool() == Tool::Choose && self.work.hand.sheet.chosen().is_empty();
+        let bar = d.control_lg * if resting { 15.0 } else { 24.0 };
+        let short = frame.right() < bar;
+        let kit = div().absolute().top(frame.top().min(room.height - kit_tall).max(d.inset)).map(|s| {
             if fits_right {
                 s.left(frame.right() + d.inset_wide)
             } else {
@@ -410,8 +401,15 @@ impl DrawScreen {
         let fits_below = frame.bottom() + tall < room.height;
         let hand = self.hand_bar(words, cx);
         let note = self.warned.then(|| ScreenNote::new(words.drop_changes()).mark(Icon::Alert, NoteTone::Warning));
-        let ends = div().absolute().flex().flex_col().items_end().gap(d.row_gap).map(|s| {
-            let s = s.right((room.width - frame.right()).max(d.inset_wide));
+        let ends = div().absolute().flex().flex_col().gap(d.row_gap).map(|s| {
+            let beside_kit = wide + d.inset_wide;
+            let s = if short {
+                let left = if low { (frame.right() + beside_kit).min(room.width - bar) } else { d.inset_wide };
+                s.items_start().left(left.max(d.inset_wide))
+            } else {
+                let edge = (room.width - frame.right()).max(d.inset_wide);
+                s.items_end().right(if low && !fits_right { edge + beside_kit } else { edge })
+            };
             if fits_below {
                 s.top(frame.bottom() + d.inset_wide)
             } else {

@@ -5,7 +5,8 @@ use std::time::Duration;
 use allied_gpui::{
     Button, ButtonSize, ChipGroup, FloatingCard, Icon, Look, Progress, ProgressTone, Styling, Tone, WindowBar,
 };
-use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
+use arrodes_core::bitmap::fit_into;
+use arrodes_core::export::{usual_rate, Cut, ExportPlan, Format, Quality, GIF_FPS, RATES};
 use gpui_kit::{div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled};
 
 use super::{EditorEvent, EditorScreen};
@@ -13,7 +14,6 @@ use crate::screens::support::{act, change, hint};
 use crate::studio::Export;
 use crate::words::Words;
 
-const RATES: [u32; 3] = [60, 30, 15];
 /// How many bits are spent on a picture, beside the usual number.
 const SPENT: [f64; 3] = [0.55, 1.0, 1.7];
 
@@ -23,20 +23,22 @@ pub struct Wanted {
     gif: bool,
     /// As recorded, 1080 and 720 lines.
     size: usize,
-    rate: usize,
+    /// Pictures a second.
+    rate: u32,
     quality: usize,
 }
 
 impl Default for Wanted {
     fn default() -> Self {
-        Self { gif: false, size: 0, rate: 1, quality: 1 }
+        Self { gif: false, size: 0, rate: 30, quality: 1 }
     }
 }
 
 impl Wanted {
-    fn plan(self, recorded: u32, length: Duration, has_sound: bool) -> ExportPlan {
-        let height = [recorded, 1080, 720][self.size].min(recorded);
-        let usual = Quality::by_hand(height, RATES[self.rate], has_sound && !self.gif);
+    fn plan(self, recorded: (u32, u32), length: Duration, has_sound: bool) -> ExportPlan {
+        let height = [recorded.1, 1080, 720][self.size].min(recorded.1);
+        let size = fit_into(recorded, (u32::MAX, height));
+        let usual = Quality::by_hand(size, self.rate, has_sound && !self.gif);
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -47,7 +49,7 @@ impl Wanted {
         ExportPlan {
             cut: Cut { from: Duration::ZERO, to: length },
             format: if self.gif { Format::Gif } else { Format::Mp4 },
-            quality: Quality { video_bps, ..usual },
+            quality: Quality { video_bps, max_height: height, ..usual },
         }
     }
 }
@@ -64,18 +66,25 @@ fn megabytes(bytes: u64) -> String {
 }
 
 impl EditorScreen {
+    /// What an export starts with: the recording as it is.
+    pub(super) fn wanted(&self) -> Wanted {
+        let rate = self.film.as_ref().map_or(30, |film| usual_rate(film.project.fps));
+        Wanted { rate, ..Wanted::default() }
+    }
+
     fn plan(&self, wanted: Wanted) -> Option<ExportPlan> {
         let film = self.film.as_ref()?;
         let sound = !film.microphone.is_empty() || !film.system.is_empty();
-        let part = film.project.edit.cut.map_or(1.0, |cut| cut.height);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the height of a picture")]
-        let height = (f64::from(film.project.height) * part) as u32;
-        Some(wanted.plan(height, arrodes_core::project::time(self.length()), sound))
+        let part = film.project.edit.cut.map_or((1.0, 1.0), |cut| (cut.width, cut.height));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the size of a picture")]
+        let of = |whole: u32, part: f64| (f64::from(whole) * part) as u32;
+        let size = (of(film.project.width, part.0), of(film.project.height, part.1));
+        Some(wanted.plan(size, arrodes_core::project::time(self.length()), sound))
     }
 
     pub(super) fn foot(&self, words: Words, cx: &Context<'_, Self>) -> WindowBar {
         let open = act(cx, |screen: &mut Self, _, cx| {
-            screen.exporting = Some(Wanted::default());
+            screen.exporting = Some(screen.wanted());
             cx.notify();
         });
         let busy = matches!(self.studio.read(cx).exporting(), Some(Export::Running { .. }));
@@ -135,7 +144,13 @@ impl EditorScreen {
             wanted.size,
             pick(|w, to| w.size = to),
         );
-        let rates = ChipGroup::new("rate", RATES.map(|rate| rate.to_string()), wanted.rate, pick(|w, to| w.rate = to));
+        let rates = if wanted.gif {
+            hint(words.gif_rate(GIF_FPS), cx).into_any_element()
+        } else {
+            let chosen = RATES.iter().position(|rate| *rate == wanted.rate).unwrap_or(usize::MAX);
+            let names = RATES.map(|rate| rate.to_string());
+            ChipGroup::new("rate", names, chosen, pick(|w, to| w.rate = RATES[to])).into_any_element()
+        };
         let quality = ChipGroup::new(
             "quality",
             [words.smaller_file(), words.good(), words.best()],
@@ -163,7 +178,7 @@ impl EditorScreen {
             .gap(look.density.section_gap)
             .child(row(words.format(), formats.into_any_element()))
             .child(row(words.size_of_it(), sizes.into_any_element()))
-            .child(row(words.frames_per_second(), rates.into_any_element()));
+            .child(row(words.frames_per_second(), rates));
         if !wanted.gif {
             // how large a GIF becomes depends on what is seen in it, so no number is told
             content =
@@ -241,7 +256,7 @@ impl EditorScreen {
             Export::Failed(text) => {
                 let again = act(cx, |screen: &mut Self, _, cx| {
                     screen.studio.update(cx, crate::studio::Studio::forget_export);
-                    screen.exporting = Some(Wanted::default());
+                    screen.exporting = Some(screen.wanted());
                     cx.notify();
                 });
                 FloatingCard::new(words.export_stopped(), text.clone())
@@ -259,14 +274,15 @@ mod tests {
     #[test]
     fn a_small_recording_is_never_made_larger() {
         let wanted = Wanted { size: 1, ..Wanted::default() };
-        assert_eq!(wanted.plan(600, Duration::from_secs(5), true).quality.max_height, 600);
-        assert_eq!(wanted.plan(1440, Duration::from_secs(5), true).quality.max_height, 1080);
+        assert_eq!(wanted.plan((800, 600), Duration::from_secs(5), true).quality.max_height, 600);
+        assert_eq!(wanted.plan((2560, 1440), Duration::from_secs(5), true).quality.max_height, 1080);
     }
 
     #[test]
     fn a_better_quality_takes_more_room() {
         let length = Duration::from_secs(60);
-        let size = |quality| Wanted { quality, ..Wanted::default() }.plan(1080, length, true).quality.size(length);
+        let size =
+            |quality| Wanted { quality, ..Wanted::default() }.plan((1920, 1080), length, true).quality.size(length);
         assert!(size(0) < size(1) && size(1) < size(2));
     }
 }

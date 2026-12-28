@@ -481,7 +481,12 @@ impl Films for Parts {
         told: &dyn Fn(f32) -> bool,
     ) -> PortResult<()> {
         let _ = told(0.5);
-        self.0.note(format!("export {} clips at {}p", project.edit.clips.len(), plan.quality.max_height));
+        self.0.note(format!(
+            "export {} clips at {}p {} fps",
+            project.edit.clips.len(),
+            plan.quality.max_height,
+            plan.quality.fps
+        ));
         self.0.write(to)
     }
 

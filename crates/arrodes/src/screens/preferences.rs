@@ -9,6 +9,7 @@ use allied_gpui::{
 use am_tokens::window::{COMFORTABLE, THEMES};
 use am_tokens::Shade;
 use arrodes_core::camera::FaceShape;
+use arrodes_core::export::RATES;
 use arrodes_core::settings::{
     hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysLook, KeysPlace, KeysSize, Language, Naming,
     Settings,
@@ -19,7 +20,6 @@ use gpui_kit::{
     WindowAppearance,
 };
 
-use super::bar::RATES;
 use super::support::{act, change, hint, title_bar};
 use crate::studio::{Space, Studio, StudioEvent};
 use crate::words::Words;

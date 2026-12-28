@@ -10,6 +10,7 @@ use allied_gpui::{
 };
 use arrodes_core::area::Area;
 use arrodes_core::camera::CameraState;
+use arrodes_core::export::RATES;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::{Monitor, RecordPlan, POLL};
 use arrodes_core::session::Session;
@@ -143,9 +144,6 @@ impl Render for RecordFrame {
 
 /// How long it is told that a moment was marked.
 const TOLD: Duration = Duration::from_secs(2);
-
-/// Pictures a second that are offered.
-pub const RATES: [u32; 3] = [15, 30, 60];
 
 /// A setting that is on or off.
 type Flag = fn(&mut Settings) -> &mut bool;

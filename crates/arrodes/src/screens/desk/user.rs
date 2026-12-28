@@ -236,6 +236,14 @@ impl<'a> User<'a> {
         self.settle();
     }
 
+    /// The pointer stays on a button for a while.
+    #[track_caller]
+    pub fn rests_on(&mut self, slot: Slot, label: &str) {
+        let (window, at) = (self.window(slot), self.middle_of(slot, label));
+        VisualTestContext::from_window(window, self.cx).simulate_mouse_move(at, None, Modifiers::default());
+        self.waits(1);
+    }
+
     /// The pointer goes far away from everything in the window.
     #[track_caller]
     pub fn leaves(&mut self, slot: Slot) {

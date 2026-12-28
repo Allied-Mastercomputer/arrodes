@@ -154,7 +154,7 @@ mod windows_check {
         let film = system.films.open(from).map_err(text)?;
         let mut said = Vec::new();
         for format in [Format::Mp4, Format::Gif] {
-            let mut choice = Choice::new(film.length, 20_000_000, true, 15);
+            let mut choice = Choice::new(film.length, (film.width, film.height), 20_000_000, true, 15);
             choice.format = format;
             let plan = choice.plan().ok_or("there is no plan")?;
             let to = from.with_file_name(format!("exported.{}", format.extension()));

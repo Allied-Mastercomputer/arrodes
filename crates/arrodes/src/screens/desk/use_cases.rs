@@ -266,9 +266,9 @@ fn trim_and_send_a_video(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "Size and quality");
     user.presses(Slot::Done, "fit");
     user.presses(Slot::Done, "720p");
-    user.presses(Slot::Done, "15");
+    user.presses(Slot::Done, "24");
     user.presses(Slot::Done, "Copy and save");
-    user.got(&["export 720p 15 fps"]);
+    user.got(&["export 720p 24 fps"]);
     user.lets_the_answer_go(Slot::Done);
     user.presses(Slot::Done, "GIF");
     user.presses(Slot::Done, "Copy and save");
@@ -647,8 +647,8 @@ const EVERYTHING: &[&str] = &[
     "1080p",
     "720p",
     "30",
-    "15",
-    "10",
+    "24",
+    "60",
     "Copy and save",
     "Record another video",
     "Open the folder",
@@ -688,7 +688,7 @@ const EVERYTHING: &[&str] = &[
     "limit",
     "20 MB",
     "50 MB",
-    "15 fps",
+    "24 fps",
     "30 fps",
     "60 fps",
     "Undo",
@@ -837,7 +837,8 @@ fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Stop");
     user.calls(Call::Deed(Deed::Video));
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
-    user.presses(Slot::Bar, "15");
+    user.presses(Slot::Bar, "24");
+    assert_eq!(settings(&mut user).fps, 24);
     user.presses(Slot::Bar, "30");
 }
 
@@ -1061,9 +1062,9 @@ fn a_video_that_is_too_long_for_the_limit(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "fit");
     user.presses(Slot::Done, "1080p");
     user.presses(Slot::Done, "30");
-    user.presses(Slot::Done, "10");
+    user.presses(Slot::Done, "60");
     user.presses(Slot::Done, "Copy and save");
-    user.got(&["export 1080p 10 fps"]);
+    user.got(&["export 1080p 60 fps"]);
 }
 
 #[gpui_kit::test]
@@ -1267,6 +1268,56 @@ fn the_count_of_a_video_runs_out_and_it_records(cx: &mut TestAppContext) {
     user.got(&["record 400x300"]);
     user.presses(Slot::Bar, "Stop");
     user.sees(&["Done"]);
+}
+
+/// Wherever a small region is moved to, what can be done with it stays within reach.
+#[gpui_kit::test]
+fn the_region_is_moved_into_every_corner(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-move-region", cx, nothing_wrong);
+    user.takes_a_picture();
+    user.drags(PICK, (600.0, 350.0), (700.0, 450.0));
+    let mut at = (650.0, 400.0);
+    for to in [(50.0, 50.0), (1230.0, 50.0), (1230.0, 750.0), (50.0, 750.0)] {
+        user.drags(Slot::Edit, at, to);
+        at = to;
+        for label in ["Choose and move", "Point it out", "Copy", "Close, keep nothing"] {
+            assert!(user.has_in_sight(Slot::Edit, label), "{label} at {to:?}");
+        }
+        let (tools, ends) = (user.finds(Slot::Edit, "Point it out"), user.finds(Slot::Edit, "Close, keep nothing"));
+        assert!(!tools.unwrap().intersects(&ends.unwrap()), "at {to:?}");
+    }
+    user.presses(Slot::Edit, "Copy");
+    user.got(&["copy picture 100x100"]);
+}
+
+/// The bar of a mark is wide; at the left of the screen it stands beside the tools and not outside.
+#[gpui_kit::test]
+fn a_mark_in_a_region_at_the_left_is_changed(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-left-region", cx, nothing_wrong);
+    for bottom in [400.0, 790.0] {
+        user.takes_a_picture();
+        user.drags(PICK, (60.0, 60.0), (300.0, bottom));
+        user.presses(Slot::Edit, "Shape");
+        user.drags(Slot::Edit, (100.0, 120.0), (200.0, 200.0));
+        for label in ["Box", "Remove", "Copy", "Close, keep nothing"] {
+            assert!(user.has_in_sight(Slot::Edit, label), "{label} below {bottom}");
+        }
+        user.presses(Slot::Edit, "Close, keep nothing");
+        user.presses(Slot::Edit, "Close, keep nothing");
+        user.sees(&["Home"]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_tool_says_what_it_does_when_the_mouse_rests_on_it(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-tooltip", cx, nothing_wrong);
+    user.takes_a_picture();
+    user.rests_on(PICK, "Cancel");
+    assert!(user.finds(PICK, "tooltip Cancel (Esc)").is_some());
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    assert!(user.finds(Slot::Edit, "tooltip Shape (R)").is_none());
+    user.rests_on(Slot::Edit, "Shape");
+    assert!(user.finds(Slot::Edit, "tooltip Shape (R)").is_some());
 }
 
 #[gpui_kit::test]
@@ -2297,6 +2348,29 @@ fn records_to_edit(user: &mut User<'_>) {
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
     user.sees(&["Editor"]);
+}
+
+/// The export begins with the rate of the recording; 24, 30 and 60 can be chosen, and a GIF has a rate of its own.
+#[gpui_kit::test]
+fn a_video_is_exported_at_the_rate_that_was_chosen(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-rate", cx, nothing_wrong);
+    user.settings(|settings| settings.fps = 60);
+    records_to_edit(&mut user);
+    for (rate, exported) in [(None, "60 fps"), (Some("24"), "24 fps"), (Some("30"), "30 fps")] {
+        user.presses(Slot::Editor, "Export");
+        if let Some(rate) = rate {
+            user.presses(Slot::Editor, rate);
+        }
+        user.machine.did();
+        user.presses(Slot::Editor, "Export");
+        user.waits(2);
+        user.got(&[exported]);
+        user.presses(Slot::Editor, "Close the card");
+    }
+    user.presses(Slot::Editor, "Export");
+    assert!(user.can_press(Slot::Editor, "60"));
+    user.presses(Slot::Editor, "GIF, no sound");
+    assert!(user.finds(Slot::Editor, "60").is_none(), "a GIF never has 60");
 }
 
 #[gpui_kit::test]

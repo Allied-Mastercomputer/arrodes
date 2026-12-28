@@ -4,15 +4,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use allied_gpui::{Look, Styling, TitleBar};
+use allied_gpui::{shadows, Look, Styling, TitleBar};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::{Monitor, OwnWindows, System};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    canvas, div, img, AnyElement, App, Bounds, Context, CursorStyle, DisplayId, Div, IntoElement, MouseButton,
-    MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, SharedString,
-    Styled, StyledImage, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    canvas, div, img, AnyElement, App, Bounds, Context, CursorStyle, DisplayId, Div, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -85,6 +87,23 @@ pub fn cover(picture: Option<Arc<RenderImage>>, cx: &App) -> impl FnOnce(Pixels)
 pub fn hint(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     let look = Look::of(cx);
     div().text(&look.text.copy_13).text_color(look.color.text_secondary).child(text.into())
+}
+
+/// A control that says what it does, and the key for it, when the mouse rests on it. The words are those it is named with.
+pub fn told(name: &str, key: Option<&str>, control: impl IntoElement) -> impl IntoElement {
+    let text = SharedString::from(key.map_or_else(|| name.to_owned(), |key| format!("{name} ({key})")));
+    let id = SharedString::from(format!("told {name}"));
+    div().id(id).flex_none().child(control).tooltip(move |window, cx| {
+        let (look, text) = (Look::of(cx), text.clone());
+        Tooltip::element(move |_, _| div().debug_selector(|| format!("tooltip {text}")).child(text.clone()))
+            .bg(look.color.surface_overlay)
+            .border_color(look.color.line_strong)
+            .rounded(look.radius.tooltip)
+            .shadow(shadows(look.elevation.tooltip))
+            .text(&look.text.label_12)
+            .text_color(look.color.text_primary)
+            .build(window, cx)
+    })
 }
 
 /// A window without a frame that covers the whole monitor and lies over everything.

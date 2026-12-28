@@ -49,6 +49,10 @@ pub trait Drawn: Sized + 'static {
     fn hand_mut(&mut self) -> &mut Hand;
     fn writer(&self) -> Arc<dyn Writer>;
     fn open(&mut self) -> &mut Option<Open>;
+    /// What the bar says while nothing is in hand.
+    fn nothing_in_hand(&self, words: Words) -> &'static str {
+        words.nothing_chosen()
+    }
     /// Something was drawn or changed.
     fn touched(&mut self, cx: &mut Context<'_, Self>);
 
@@ -296,7 +300,7 @@ fn reshaped(kind: &Kind, to: ShapeTool) -> Kind {
 }
 
 /// A group of tools: its icon and its name.
-fn group(tool: Tool, words: Words) -> (Icon, &'static str) {
+pub fn group(tool: Tool, words: Words) -> (Icon, &'static str) {
     match tool {
         Tool::Choose => (Icon::Pointer, words.choose_and_move()),
         Tool::View => (Icon::Hand, words.move_the_view()),
@@ -349,12 +353,13 @@ pub fn history<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> [ToolBu
 /// Everything about what is in hand: the look, the colour, the size, and what else can be done with the chosen mark.
 pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Toolbar {
     let open = *view.open();
+    let view = &*view;
     let hand = view.hand();
     if hand.sheet.chosen().len() > 1 {
         return several(hand.sheet.chosen().len(), words, cx);
     }
     let Some(about) = About::of(hand) else {
-        return Toolbar::new().child(ToolbarNote::new(words.nothing_chosen()));
+        return Toolbar::new().child(ToolbarNote::new(view.nothing_in_hand(words)));
     };
     let one = hand.sheet.only_chosen().map(|(_, mark)| mark);
     let style = one.map_or(hand.style, |mark| mark.style);

@@ -12,13 +12,13 @@ use arrodes_core::gesture::{Pick, Picked};
 use arrodes_core::port::{Monitor, Program};
 use arrodes_core::settings::{Settings, Source};
 use gpui_kit::{
-    div, img, prelude::FluentBuilder, App, AppContext, Context, CursorStyle, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    RenderImage, Styled, Window,
+    div, img, prelude::FluentBuilder, App, AppContext, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Render, RenderImage, Styled, Window,
 };
 
 use super::place::{round, View};
-use super::support::{act, change, keep_out, to_image};
+use super::support::{act, change, keep_out, to_image, told};
 use crate::studio::{Picking, Purpose, Studio};
 
 /// How much the loupe enlarges.
@@ -26,6 +26,18 @@ const LOUPE: f32 = 4.0;
 
 /// A setting that is on or off.
 type Flag = fn(&mut Settings) -> &mut bool;
+
+/// What the window of one monitor shows. It is drawn again only when this changes: the mouse is on one monitor, and drawing
+/// the others with every movement makes the pictures of this one come unevenly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shown {
+    /// The pointer, when it is on this monitor.
+    at: Option<(i32, i32)>,
+    source: Source,
+    /// All of what would be taken, when a part of it is on this monitor, and whether it is being dragged.
+    area: Option<Area>,
+    dragged: bool,
+}
 
 /// What the windows of all monitors share.
 pub struct PickState {
@@ -38,6 +50,12 @@ pub struct PickState {
     /// The programs that can be recorded by themselves.
     apps: Vec<Program>,
 }
+
+/// Something of what the windows share may be another now. An event, as `notify` would draw every window that reads the state,
+/// whether it shows the change or not.
+pub struct Told;
+
+impl EventEmitter<Told> for PickState {}
 
 impl PickState {
     pub fn new(studio: Entity<Studio>, picking: Picking, at: (i32, i32), apps: Vec<Program>) -> Self {
@@ -66,6 +84,13 @@ impl PickState {
             Source::Monitor | Source::Tab => self.monitor_at(self.at).map(|m| m.area),
             Source::Window | Source::Region => self.picking.frame_at(self.at),
         }
+    }
+
+    fn shown_on(&self, monitor: &Monitor) -> Shown {
+        let dragged = self.pick.area().filter(|_| self.source == Source::Region);
+        let area = dragged.or_else(|| self.lit()).filter(|area| area.within(monitor.area).is_some());
+        let here = self.monitor_at(self.at).is_some_and(|m| m.id == monitor.id);
+        Shown { at: here.then_some(self.at), source: self.source, area, dragged: dragged.is_some() }
     }
 
     fn finish(&mut self, area: Option<Area>, cx: &mut Context<'_, Self>) {
@@ -98,12 +123,24 @@ pub struct PickScreen {
     monitor: Monitor,
     view: View,
     picture: Arc<RenderImage>,
+    shown: Shown,
     focus: FocusHandle,
+    /// How many times it was drawn.
+    #[cfg(test)]
+    pub(super) drawn: usize,
 }
 
 impl PickScreen {
     pub fn new(state: Entity<PickState>, monitor: Monitor, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&state, |screen, state, _: &Told, cx| {
+            let shown = state.read(cx).shown_on(&screen.monitor);
+            if shown != screen.shown {
+                screen.shown = shown;
+                cx.notify();
+            }
+        })
+        .detach();
+        let shown = state.read(cx).shown_on(&monitor);
         let system = state.read(cx).studio.read(cx).system().clone();
         keep_out(window, &system);
         let shot = state.read(cx).picking.shot.clone();
@@ -113,13 +150,22 @@ impl PickScreen {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // places are kept in desktop pixels, so the view starts at the zero of the desktop
-        Self { state, monitor, view: View::of_monitor(&monitor, (0, 0)), picture: to_image(&part), focus }
+        Self {
+            state,
+            monitor,
+            view: View::of_monitor(&monitor, (0, 0)),
+            picture: to_image(&part),
+            shown,
+            focus,
+            #[cfg(test)]
+            drawn: 0,
+        }
     }
 
     fn tell(&self, cx: &mut Context<'_, Self>, f: impl FnOnce(&mut PickState, &mut Context<'_, PickState>)) {
         self.state.update(cx, |state, cx| {
             f(state, cx);
-            cx.notify();
+            cx.emit(Told);
         });
     }
 
@@ -140,13 +186,14 @@ impl PickScreen {
         ];
         let kinds = kinds.map(|(id, icon, label, source)| {
             let choose = act(cx, move |screen: &mut Self, _, cx| screen.tell(cx, |state, _| state.source = source));
-            ToolButton::new(id, icon, label, choose).pressed(now == source)
+            told(label, None, ToolButton::new(id, icon, label, choose).pressed(now == source))
         });
         let same = settings.last_region.map(|last| {
             let same = act(cx, move |screen: &mut Self, _, cx| {
                 screen.tell(cx, |state, cx| state.finish(Some(last.into()), cx));
             });
-            ToolButton::new("same", Icon::RotateCcw, words.same_region(), same)
+            let button = ToolButton::new("same", Icon::RotateCcw, words.same_region(), same);
+            told(words.same_region(), (now == Source::Region).then_some("R"), button)
         });
         let later = (purpose == Purpose::Picture).then(|| {
             let on = settings.delay > 0;
@@ -155,14 +202,15 @@ impl PickScreen {
                 studio.update(cx, |studio, cx| studio.change_settings(|s| s.delay = if on { 0 } else { 3 }, cx));
                 cx.notify();
             });
-            ToolButton::new("later", Icon::Timer, words.after_three_seconds(), flip).pressed(on)
+            let button = ToolButton::new("later", Icon::Timer, words.after_three_seconds(), flip).pressed(on);
+            told(words.after_three_seconds(), None, button)
         });
         let previews = (purpose == Purpose::Video && now != Source::Region).then(|| {
             let see = act(cx, move |screen: &mut Self, _, cx| {
                 let studio = screen.state.read(cx).studio.clone();
                 studio.update(cx, |studio, cx| studio.see_previews(now, None, cx));
             });
-            ToolButton::new("previews", Icon::Images, words.see_previews(), see)
+            told(words.see_previews(), None, ToolButton::new("previews", Icon::Images, words.see_previews(), see))
         });
         let several = purpose == Purpose::Picture && now == Source::Monitor && state.picking.monitors.len() > 1;
         let all = several.then(|| {
@@ -170,7 +218,7 @@ impl PickScreen {
                 let studio = screen.state.read(cx).studio.clone();
                 studio.update(cx, Studio::picked_everything);
             });
-            ToolButton::new("everything", Icon::Maximize, words.all_monitors(), all)
+            told(words.all_monitors(), None, ToolButton::new("everything", Icon::Maximize, words.all_monitors(), all))
         });
         let cancel = act(cx, |screen: &mut Self, _, cx| screen.cancel(cx));
         Toolbar::new()
@@ -181,7 +229,7 @@ impl PickScreen {
             .children(later)
             .children(previews)
             .child(ToolbarSeparator)
-            .child(ToolButton::new("cancel", Icon::Close, words.cancel(), cancel))
+            .child(told(words.cancel(), Some("Esc"), ToolButton::new("cancel", Icon::Close, words.cancel(), cancel)))
     }
 
     /// What goes into the video of the app under the pointer, and whether the whole of it is recorded.
@@ -264,12 +312,15 @@ impl Render for PickScreen {
         let look = Look::of(cx);
         let state = self.state.read(cx);
         let words = state.studio.read(cx).words();
-        let (at, source) = (state.at, state.source);
-        let here = state.monitor_at(at).is_some_and(|m| m.id == self.monitor.id);
-        let dragged = state.pick.area().filter(|_| source == Source::Region);
-        let seen = dragged.or_else(|| state.lit()).and_then(|area| area.within(self.monitor.area));
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
+        let Shown { at, source, area, dragged } = self.shown;
+        let here = at.is_some();
+        let seen = area.and_then(|area| area.within(self.monitor.area));
         let app = state.app().filter(|_| here);
-        let size = dragged.map(|area| (area, format!("{} × {}", area.width, area.height)));
+        let size = area.filter(|_| dragged).map(|area| (area, format!("{} × {}", area.width, area.height)));
         let bounds = seen.map(|area| self.view.bounds(area));
         div()
             .id("pick")
@@ -319,7 +370,7 @@ impl Render for PickScreen {
                 Some(bounds) => screen.child(SelectionFrame::new(bounds).shade()),
                 None => screen.child(div().absolute().top_0().left_0().size_full().bg(look.color.surface_scrim)),
             })
-            .when(here && source == Source::Region, |screen| screen.child(self.loupe(at, cx)))
+            .children(at.filter(|_| source == Source::Region).map(|at| self.loupe(at, cx)))
             .children(size.and_then(|(area, text)| {
                 let bounds = self.view.bounds(area.within(self.monitor.area)?);
                 let above = bounds.origin.y - look.density.control_sm - look.density.inset;
@@ -331,7 +382,7 @@ impl Render for PickScreen {
                         .child(ScreenNote::new(text)),
                 )
             }))
-            .when(here && dragged.is_none(), |screen| {
+            .when(here && !dragged, |screen| {
                 screen.child(
                     div()
                         .absolute()
@@ -358,7 +409,7 @@ impl Render for PickScreen {
                     .justify_center()
                     .child(card)
             }))
-            .when(here && dragged.is_none(), |screen| {
+            .when(here && !dragged, |screen| {
                 screen.child(
                     div().absolute().bottom(look.density.section_gap).left_0().w_full().flex().justify_center().child(
                         ScreenNote::new(match source {

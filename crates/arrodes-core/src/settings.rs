@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::area::Area;
 use crate::camera::{CameraMode, Control, FaceLook, Flicker};
+use crate::export::usual_rate;
 use crate::port::Extras;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -500,7 +501,9 @@ impl Settings {
     /// # Errors
     /// When it is not such a text.
     pub fn from_text(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
+        let settings: Self = toml::from_str(text)?;
+        // it may be from a version that offered other rates
+        Ok(Self { fps: usual_rate(settings.fps), ..settings })
     }
 
     /// # Errors
