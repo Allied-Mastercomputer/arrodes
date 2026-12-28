@@ -482,6 +482,7 @@ dependencies = [
  "v4l",
  "wayland-client",
  "wayland-protocols",
+ "xkbcommon 0.8.0",
  "zbus 5.19.0",
 ]
 
