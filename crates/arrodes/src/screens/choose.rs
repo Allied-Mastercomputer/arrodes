@@ -22,7 +22,7 @@ use kurbo::Rect;
 use super::draw::pull_frame;
 use super::ink;
 use super::place::View;
-use super::support::{act, change, everywhere, hint, title_bar, to_image};
+use super::support::{act, change, everywhere, hint, title_bar, to_image, Titled};
 use crate::studio::{Choice, Studio};
 use crate::words::Words;
 
@@ -569,8 +569,18 @@ impl ChooseScreen {
     }
 }
 
+impl Titled for ChooseScreen {
+    fn title(&self, cx: &App) -> String {
+        self.studio.read(cx).words().choose_what().to_owned()
+    }
+
+    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.emit(ChooseEvent::Closed);
+    }
+}
+
 impl Render for ChooseScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx).clone();
         let studio = self.studio.read(cx);
         let words = studio.words();
@@ -598,11 +608,10 @@ impl Render for ChooseScreen {
             change(cx, move |screen: &mut Self, chosen: &usize, _, cx| screen.show(kinds[*chosen], cx)),
         )
         .fill();
-        let title = title_bar(words.choose_what(), act(cx, |_: &mut Self, _, cx| cx.emit(ChooseEvent::Closed)), cx)
-            .minimize(|window, _| window.minimize_window());
+        let title = title_bar(self, window, cx);
         let menus =
             (!can.app_menus.is_ready()).then(|| Note::new(words.menus_may_be_missing()).tone(NoteTone::Warning));
-        let mut frame = WindowFrame::new().child(title);
+        let mut frame = WindowFrame::new().children(title);
         frame = if let Some(closer) = &self.closer {
             frame
                 .child(Self::closer_bar(closer, words, cx))

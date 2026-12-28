@@ -69,6 +69,8 @@ pub struct Machine {
     pub seconds: AtomicU64,
     /// What a recording has to say about itself in the end.
     pub problems: Mutex<Vec<String>>,
+    /// The title bars the system draws, by the number of their window, and whether each is dark.
+    pub bars: Mutex<HashMap<isize, bool>>,
     places: Mutex<HashMap<isize, Area>>,
     placed_last: Mutex<Option<Area>>,
     /// The window that was put over every other one last; whoever presses a window clears it.
@@ -596,6 +598,10 @@ impl OwnWindows for Parts {
     }
 
     fn stand_still(&self, _: isize) {}
+
+    fn shade_title_bar(&self, window: isize, dark: bool) {
+        self.0.bars.lock().unwrap().insert(window, dark);
+    }
 
     fn put_on_top(&self, window: isize) {
         *self.0.on_top.lock().unwrap() = Some(window);

@@ -14,7 +14,7 @@ use gpui_kit::{
     Render, RenderImage, Styled, StyledImage, Window,
 };
 
-use super::support::{act, change, hint, title_bar, to_image};
+use super::support::{act, change, hint, title_bar, to_image, Titled};
 use crate::studio::Studio;
 
 /// Pictures on the strip, and how high they are read: enough for a monitor at 200%.
@@ -282,27 +282,34 @@ impl DoneScreen {
     }
 }
 
+impl Titled for DoneScreen {
+    fn title(&self, _: &App) -> String {
+        self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    fn closing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.touched {
+            let words = self.studio.read(cx).words();
+            let toast = Toast::new(Icon::Alert, words.drop_changes());
+            toast.action(words.close_anyway(), |window, _| window.remove_window()).show(window, cx);
+        } else {
+            window.remove_window();
+        }
+    }
+}
+
 impl Render for DoneScreen {
     #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let words = self.studio.read(cx).words();
-        let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let changed = self.touched;
-        let close = move |window: &mut Window, cx: &mut App| {
-            if changed {
-                let toast = Toast::new(Icon::Alert, words.drop_changes());
-                toast.action(words.close_anyway(), |window, _| window.remove_window()).show(window, cx);
-            } else {
-                window.remove_window();
-            }
-        };
         let another = Button::new("another", words.record_another())
-            .icon_only(Icon::Record)
-            .tone(Tone::Ghost)
+            .icon(Icon::Record)
+            .tone(Tone::Secondary)
+            .size(ButtonSize::Large)
             .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(DoneEvent::RecordAnother)));
-        let title = title_bar(name, close, cx).action(another).minimize(|window, _| window.minimize_window());
+        let title = title_bar(self, window, cx);
         let ready = self.choice.as_ref().is_some_and(|choice| choice.plan().is_some()) && !self.writing;
         let copy = if self.writing {
             words.writing()
@@ -360,6 +367,7 @@ impl Render for DoneScreen {
         });
         let bar = WindowBar::bottom()
             .children(formats)
+            .end(another)
             .end(
                 Button::new("folder", words.folder())
                     .icon(Icon::Folder)
@@ -381,7 +389,7 @@ impl Render for DoneScreen {
                     .on_click(act(cx, |screen: &mut Self, _, cx| screen.write(cx))),
             );
         WindowFrame::new()
-            .child(title)
+            .children(title)
             .map(|frame| match body {
                 Some(body) => frame.child(body),
                 None => {

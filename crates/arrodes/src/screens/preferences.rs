@@ -15,11 +15,11 @@ use arrodes_core::settings::{
     Settings,
 };
 use gpui_kit::{
-    div, AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    div, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window, WindowAppearance,
 };
 
-use super::support::{act, change, hint, title_bar};
+use super::support::{act, change, hint, title_bar, Titled};
 use crate::studio::{Space, Studio, StudioEvent};
 use crate::words::Words;
 
@@ -759,8 +759,18 @@ fn theme_name(name: &str) -> String {
     name.split('-').map(word).collect::<Vec<_>>().join(" ")
 }
 
+impl Titled for PreferencesScreen {
+    fn title(&self, cx: &App) -> String {
+        self.studio.read(cx).words().settings().to_owned()
+    }
+
+    fn closing(&mut self, window: &mut Window, _: &mut Context<'_, Self>) {
+        window.remove_window();
+    }
+}
+
 impl Render for PreferencesScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let words = self.studio.read(cx).words();
@@ -781,9 +791,7 @@ impl Render for PreferencesScreen {
             Page::Hotkeys => self.hotkeys(words, cx),
             Page::Files => self.files(words, cx),
         };
-        let title = title_bar(words.settings(), |window, _| window.remove_window(), cx)
-            .minimize(|window, _| window.minimize_window());
-        WindowFrame::new().child(title).child(
+        WindowFrame::new().children(title_bar(self, window, cx)).child(
             div()
                 .id("preferences")
                 .track_focus(&self.focus)

@@ -10,9 +10,10 @@ use arrodes_core::bitmap::Bitmap;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::{Monitor, OwnWindows, System};
 use gpui_kit::{
-    canvas, div, img, AnyElement, App, Bounds, Context, CursorStyle, DisplayId, Div, IntoElement, MouseButton,
-    MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, SharedString,
-    Styled, StyledImage, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    canvas, div, img, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, DisplayId, Div, Entity,
+    IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point,
+    Render, RenderImage, SharedString, Styled, StyledImage, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -62,14 +63,54 @@ pub fn to_clear_image(picture: &Bitmap) -> Arc<RenderImage> {
     to_image(&picture)
 }
 
-/// The title bar every window of the app has, with the mark of the app.
-pub fn title_bar(
-    title: impl Into<SharedString>,
-    close: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> TitleBar {
+/// A window with a title bar. The system draws it, and tells when it was asked to close the window.
+pub trait Titled: Render + Sized {
+    /// What the title bar and the taskbar call the window.
+    fn title(&self, cx: &App) -> String;
+    /// The person wants the window to go. It may ask first, and goes by itself.
+    fn closing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>);
+}
+
+/// Keeps the title of a window as its view names it, and leaves the way out to the view.
+pub fn tend<V: Titled>(view: &Entity<V>, window: &mut Window, cx: &mut App) {
+    let mut told = view.read(cx).title(cx);
+    window.set_window_title(&told);
+    let follow = move |view: Entity<V>, window: &mut Window, cx: &mut App| {
+        let title = view.read(cx).title(cx);
+        if title != told {
+            window.set_window_title(&title);
+            told = title;
+        }
+    };
+    window.observe(view, cx, follow).detach();
+    let view = view.downgrade();
+    let own = Window::window_handle(window);
+    window.on_window_should_close(cx, move |_, cx| {
+        let view = view.clone();
+        // once the toolkit has its answer: it still holds on to the window while it asks
+        cx.spawn(async move |cx| {
+            let _ = cx.update_window(own, |_, window, cx| view.update(cx, |view, cx| view.closing(window, cx)));
+        })
+        .detach();
+        false
+    });
+}
+
+/// Whether nobody but the app draws a frame around this window, as on some desktops.
+pub fn has_no_bar(window: &Window) -> bool {
+    matches!(window.window_decorations(), Decorations::Client { .. })
+}
+
+/// The title bar of our own, for a window that got none from the system.
+pub fn title_bar<V: Titled>(view: &V, window: &Window, cx: &Context<'_, V>) -> Option<TitleBar> {
+    if !has_no_bar(window) {
+        return None;
+    }
     let look = Look::of(cx);
-    TitleBar::new(title, close).icon(crate::brand::mark(look.density.icon_lg, look.color.text_secondary))
+    let bar = TitleBar::new(view.title(cx), act(cx, |view: &mut V, window, cx| view.closing(window, cx)))
+        .icon(crate::brand::mark(look.density.icon_lg, look.color.text_secondary))
+        .minimize(|window, _| window.minimize_window());
+    Some(if window.is_resizable() { bar.maximize(|window, _| window.zoom_window()) } else { bar })
 }
 
 /// The picture of a tile, or its empty place while there is none.

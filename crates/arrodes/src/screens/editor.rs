@@ -28,7 +28,7 @@ use kurbo::Rect;
 use super::draw::pull_frame;
 use super::ink;
 use super::place::View;
-use super::support::{act, change, everywhere, hint, title_bar, to_image};
+use super::support::{act, change, everywhere, hint, title_bar, to_image, Titled};
 use crate::studio::{Export, Studio, StudioEvent};
 use crate::words::Words;
 
@@ -821,17 +821,24 @@ fn time(millis: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+impl Titled for EditorScreen {
+    fn title(&self, cx: &App) -> String {
+        let name = self.folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.studio.read(cx).words().edit_title(&name)
+    }
+
+    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.close(cx);
+    }
+}
+
 impl Render for EditorScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         for old in self.gone.drain(..) {
             let _ = window.drop_image(old);
         }
         let words = self.studio.read(cx).words();
-        let name = self.folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let title = title_bar(words.edit_title(&name), act(cx, |screen: &mut Self, _, cx| screen.close(cx)), cx)
-            .minimize(|window, _| window.minimize_window())
-            .maximize(|window, _| window.zoom_window());
-        let mut frame = WindowFrame::new().child(title);
+        let mut frame = WindowFrame::new().children(title_bar(self, window, cx));
         frame = if let Some(crop) = self.crop {
             let (above, below) = self.crop_bars(crop, words, cx);
             frame.child(above).child(self.stage(words, cx)).child(below)

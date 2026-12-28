@@ -17,7 +17,8 @@ use arrodes_core::port::{Monitor, Program, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
 use gpui_kit::{
     size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, PathPromptOptions, Pixels, Render,
-    RenderImage, Size, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
+    RenderImage, Size, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowDecorations,
+    WindowOptions,
 };
 
 use super::applive::AppScreen;
@@ -43,7 +44,7 @@ use super::preferences::{gigabytes, Page, PreferencesEvent, PreferencesScreen};
 use super::say::{Said, SayScreen};
 use super::shortcuts::{ShortcutsEvent, ShortcutsScreen};
 use super::steps::StepsScreen;
-use super::support::{cover_monitor, floating, overlay};
+use super::support::{cover_monitor, floating, has_no_bar, number, overlay, tend, Titled};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
 use super::welcome::{WelcomeScreen, Welcomed};
@@ -125,6 +126,9 @@ pub struct Desk {
     /// Whether the main window began what is going on.
     from_home: bool,
     quitting: bool,
+    /// What the app is drawn on now, and whether its windows get no title bar from the system.
+    shade: Shade,
+    own_bars: bool,
     /// The monitor the frame of a recording was opened on.
     framed: Option<u64>,
     /// The recording that was begun last, to try it once more.
@@ -169,6 +173,8 @@ impl Desk {
             from_home: false,
             quitting: false,
             framed: None,
+            shade: Shade::Dark,
+            own_bars: false,
             last: None,
             fly: None,
             card: None,
@@ -274,7 +280,7 @@ impl Desk {
         });
     }
 
-    fn follow_appearance(&self, cx: &mut Context<'_, Self>) {
+    fn follow_appearance(&mut self, cx: &mut Context<'_, Self>) {
         let shade = match self.studio.read(cx).settings().appearance {
             Appearance::Dark => Shade::Dark,
             Appearance::Light => Shade::Light,
@@ -284,8 +290,61 @@ impl Desk {
             },
         };
         if let Some(theme) = theme(&self.studio.read(cx).settings().theme).or_else(|| theme("github")) {
-            Look::set(Look::new(theme, shade, &COMFORTABLE), cx);
+            let look = Look::new(theme, shade, &COMFORTABLE);
+            Look::set(if self.own_bars { look } else { look.with_system_title_bar() }, cx);
         }
+        self.shade = shade;
+        // a window may be busy with the press that led here
+        let desk = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = desk.update(cx, |desk, cx| {
+                for window in desk.windows.values().copied().collect::<Vec<_>>() {
+                    desk.shade_bar(window, cx);
+                }
+            });
+        });
+    }
+
+    /// The title bar the system draws goes along with the shade of the app.
+    fn shade_bar(&self, window: AnyWindowHandle, cx: &mut Context<'_, Self>) {
+        let own_windows = self.studio.read(cx).system().own_windows.clone();
+        if let Ok(Some(number)) = cx.update_window(window, |_, window, _| number(window)) {
+            own_windows.shade_title_bar(number, self.shade == Shade::Dark);
+        }
+    }
+
+    /// Opens a window with a title bar.
+    fn open_titled<V: Titled>(
+        &mut self,
+        slot: Slot,
+        options: WindowOptions,
+        cx: &mut Context<'_, Self>,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    ) {
+        let desk = cx.weak_entity();
+        self.open(slot, options, cx, move |window, cx| {
+            let view = build(window, cx);
+            tend(&view, window, cx);
+            if has_no_bar(window) {
+                let _ = desk.update(cx, |desk, cx| {
+                    desk.own_bars = true;
+                    desk.follow_appearance(cx);
+                });
+            }
+            window
+                .observe_window_appearance(move |_, cx| {
+                    let desk = desk.clone();
+                    // the toolkit gives the bar the shade of the system right after this
+                    let later = cx.background_executor().timer(DRAWN);
+                    cx.spawn(async move |cx| {
+                        later.await;
+                        let _ = desk.update(cx, |desk: &mut Self, cx| desk.follow_appearance(cx));
+                    })
+                    .detach();
+                })
+                .detach();
+            view
+        });
     }
 
     // ---- windows ----
@@ -322,6 +381,7 @@ impl Desk {
                         if desk.is_wanted(slot, cx) {
                             arrodes_core::log::note(format_args!("open {slot:?}"));
                             desk.windows.insert(slot, window);
+                            desk.shade_bar(window, cx);
                             desk.replace_leaving(slot, cx);
                             if slot == Slot::Frame {
                                 desk.open_bar(cx);
@@ -374,10 +434,8 @@ impl Desk {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // the taskbar shows the name over the small picture of the window
-            titlebar: Some(TitlebarOptions {
-                title: Some("Arrodes".into()),
-                ..gpui_kit::component::TitleBar::title_bar_options()
-            }),
+            titlebar: Some(TitlebarOptions { title: Some("Arrodes".into()), ..TitlebarOptions::default() }),
+            window_decorations: Some(WindowDecorations::Server),
             window_min_size: Some(size),
             ..WindowOptions::default()
         }
@@ -441,9 +499,11 @@ impl Desk {
         let look = Look::of(cx);
         // one row more than a dialog: the pictures a second are chosen here too
         let height = look.part.window_dialog_height + look.density.control_sm + look.density.row_gap;
+        // it holds a few choices, and nothing in it would use more room
         let options = Self::windowed(size(look.part.window_dialog_width, height), cx);
+        let options = WindowOptions { is_resizable: false, ..options };
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Home, options, cx, move |window, cx| {
+        self.open_titled(Slot::Home, options, cx, move |window, cx| {
             let screen = cx.new(|cx| HomeScreen::new(studio, window, cx));
             cx.subscribe(&screen, move |_, event: &HomeEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
@@ -468,7 +528,7 @@ impl Desk {
             screen.update(cx, |screen, cx| screen.show(page, cx));
         }
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Preferences, Self::page(cx), cx, move |window, cx| {
+        self.open_titled(Slot::Preferences, Self::page(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| PreferencesScreen::new(studio, page, window, cx));
             let _ = desk.update(cx, |desk, _| desk.preferences = Some(screen.downgrade()));
             cx.subscribe(&screen, move |_, event: &PreferencesEvent, cx| {
@@ -483,7 +543,7 @@ impl Desk {
 
     fn open_shortcuts(&mut self, cx: &mut Context<'_, Self>) {
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Shortcuts, Self::page(cx), cx, move |window, cx| {
+        self.open_titled(Slot::Shortcuts, Self::page(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| ShortcutsScreen::new(studio, window, cx));
             cx.subscribe(&screen, move |_, event: &ShortcutsEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| {
@@ -506,7 +566,7 @@ impl Desk {
         }
         let options = Self::dialog(cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Welcome, options, cx, move |_, cx| {
+        self.open_titled(Slot::Welcome, options, cx, move |_, cx| {
             let screen = cx.new(|cx| WelcomeScreen::new(studio, cx));
             cx.subscribe(&screen, move |_, _: &Welcomed, cx| {
                 let _ = desk.update(cx, |desk, cx| {
@@ -522,7 +582,7 @@ impl Desk {
 
     fn open_library(&mut self, cx: &mut Context<'_, Self>) {
         let (studio, thumbs, desk) = (self.studio.clone(), self.thumbs.clone(), cx.weak_entity());
-        self.open(Slot::Library, Self::page(cx), cx, move |window, cx| {
+        self.open_titled(Slot::Library, Self::page(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| LibraryScreen::new(studio, thumbs, window, cx));
             cx.subscribe(&screen, move |_, event: &LibraryEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
@@ -548,7 +608,9 @@ impl Desk {
 
     fn open_steps(&mut self, cx: &mut Context<'_, Self>) {
         let studio = self.studio.clone();
-        self.open(Slot::Steps, Self::page(cx), cx, move |window, cx| cx.new(|cx| StepsScreen::new(studio, window, cx)));
+        self.open_titled(Slot::Steps, Self::page(cx), cx, move |window, cx| {
+            cx.new(|cx| StepsScreen::new(studio, window, cx))
+        });
     }
 
     fn follow_picture(&mut self, work: &Work, file: Option<PathBuf>, edit: bool, cx: &mut Context<'_, Self>) {
@@ -597,7 +659,7 @@ impl Desk {
         self.count += 1;
         let (number, slot) = (self.count, Slot::Drawing(self.count));
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(slot, Self::workshop(cx), cx, move |window, cx| {
+        self.open_titled(slot, Self::workshop(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| DrawScreen::new(studio, work, Place::Window, join, window, cx));
             let _ = desk.update(cx, |desk, _| desk.drawings.push((number, screen.downgrade())));
             cx.subscribe(&screen, move |_, event: &DrawEvent, cx| {
@@ -762,7 +824,7 @@ impl Desk {
     fn open_done(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         self.close(Slot::Done, cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Done, Self::page(cx), cx, move |_, cx| {
+        self.open_titled(Slot::Done, Self::page(cx), cx, move |_, cx| {
             let screen = cx.new(|cx| DoneScreen::new(studio, path, cx));
             cx.subscribe(&screen, move |_, DoneEvent::RecordAnother, cx| {
                 let _ = desk.update(cx, |desk, cx| {
@@ -1045,7 +1107,7 @@ impl Desk {
     fn open_moments(&mut self, cx: &mut Context<'_, Self>) {
         let options = Self::dialog(cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Moments, options, cx, move |_, cx| {
+        self.open_titled(Slot::Moments, options, cx, move |_, cx| {
             let screen = cx.new(|cx| MomentsScreen::new(studio, cx));
             cx.subscribe(&screen, move |_, _: &MomentsClosed, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.close(Slot::Moments, cx));
@@ -1304,7 +1366,7 @@ impl Desk {
     fn open_editor(&mut self, folder: PathBuf, cx: &mut Context<'_, Self>) {
         self.close(Slot::Editor, cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Editor, Self::workshop(cx), cx, move |window, cx| {
+        self.open_titled(Slot::Editor, Self::workshop(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| EditorScreen::new(studio, folder, window, cx));
             cx.subscribe(&screen, move |_, event: &EditorEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
@@ -1319,7 +1381,7 @@ impl Desk {
 
     fn open_camera(&mut self, cx: &mut Context<'_, Self>) {
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Camera, Self::page(cx), cx, move |_, cx| {
+        self.open_titled(Slot::Camera, Self::page(cx), cx, move |_, cx| {
             let screen = cx.new(|cx| CameraScreen::new(studio, cx));
             cx.subscribe(&screen, move |_, _: &CameraClosed, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.close(Slot::Camera, cx));
@@ -1336,7 +1398,7 @@ impl Desk {
         self.close(Slot::Home, cx);
         self.from_home = true;
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open(Slot::Choose, Self::page(cx), cx, move |window, cx| {
+        self.open_titled(Slot::Choose, Self::page(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| ChooseScreen::new(studio, source, part, window, cx));
             cx.subscribe(&screen, move |_, event: &ChooseEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.follow_choice(event, cx));

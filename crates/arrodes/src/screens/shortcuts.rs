@@ -3,11 +3,11 @@
 use allied_gpui::{Button, ButtonSize, Icon, Look, ShortcutList, ShortcutRow, Tone, WindowBar, WindowFrame};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
-    div, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    div, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Render, StatefulInteractiveElement, Styled, Window,
 };
 
-use super::support::{act, hint, title_bar};
+use super::support::{act, hint, title_bar, Titled};
 use crate::studio::Studio;
 use crate::words::Words;
 
@@ -64,8 +64,18 @@ impl ShortcutsScreen {
     }
 }
 
+impl Titled for ShortcutsScreen {
+    fn title(&self, cx: &App) -> String {
+        self.studio.read(cx).words().hotkeys().to_owned()
+    }
+
+    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.emit(ShortcutsEvent::Closed);
+    }
+}
+
 impl Render for ShortcutsScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let words = self.studio.read(cx).words();
@@ -115,9 +125,8 @@ impl Render for ShortcutsScreen {
                 ],
             ));
         let change = act(cx, |_: &mut Self, _, cx| cx.emit(ShortcutsEvent::Change));
-        let close = act(cx, |_: &mut Self, _, cx| cx.emit(ShortcutsEvent::Closed));
         WindowFrame::new()
-            .child(title_bar(words.hotkeys(), close, cx).minimize(|window, _| window.minimize_window()))
+            .children(title_bar(self, window, cx))
             .child(
                 div()
                     .id("shortcuts")

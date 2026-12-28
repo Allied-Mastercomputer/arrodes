@@ -7,11 +7,11 @@ use allied_gpui::{
 use arrodes_core::port::{Loudness, POLL};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
-    div, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
+    div, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
     StatefulInteractiveElement, Styled, Task, Window,
 };
 
-use super::support::{act, change, title_bar};
+use super::support::{act, change, title_bar, Titled};
 use crate::studio::Studio;
 
 /// The person has seen it.
@@ -68,8 +68,18 @@ impl WelcomeScreen {
     }
 }
 
+impl Titled for WelcomeScreen {
+    fn title(&self, cx: &App) -> String {
+        self.studio.read(cx).words().welcome().to_owned()
+    }
+
+    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.emit(Welcomed);
+    }
+}
+
 impl Render for WelcomeScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let studio = self.studio.read(cx);
@@ -131,7 +141,7 @@ impl Render for WelcomeScreen {
             ShortcutRow::new(words.deed_long(deed)).keys(keys.split(" + ").map(str::to_owned).collect::<Vec<_>>())
         });
         WindowFrame::new()
-            .child(title_bar(words.welcome(), done(), cx).minimize(|window, _| window.minimize_window()))
+            .children(title_bar(self, window, cx))
             .child(
                 div()
                     .id("welcome")
