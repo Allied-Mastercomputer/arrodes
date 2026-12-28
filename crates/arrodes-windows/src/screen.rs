@@ -17,13 +17,26 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, CURSORINFO,
-    CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO, MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT, SW_RESTORE,
+    DrawIconEx, EnumWindows, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SetForegroundWindow, ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, GWL_EXSTYLE, HICON, ICONINFO,
+    MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT, SW_RESTORE, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 /// A window smaller than this is a helper of some program, not something a person picks.
 const SMALLEST_WINDOW: u32 = 40;
+
+/// The kinds of windows Windows itself is made of: the taskbar on the first and on the other monitors, what opens above it, and
+/// the desktop with its icons. To a person they are the screen, and not something that stands on it.
+const OF_THE_SYSTEM: [&str; 6] = [
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "Progman",
+    "WorkerW",
+];
 
 /// The desktop of the person who is signed in.
 pub struct Desktop;
@@ -50,8 +63,9 @@ impl Screen for Desktop {
         // SAFETY: as in `monitors`.
         let _ = unsafe { EnumWindows(Some(collect_window), pointer_to(&mut handles)) };
         let about = |window: HWND| {
-            let area = visible_frame(window)?;
-            Some(Program { window: window.0 as u64, process: process_of(window), title: title_of(window), area })
+            let (area, title) = (visible_frame(window)?, title_of(window));
+            let is_app = !title.is_empty() && !is_tool(window);
+            is_app.then(|| Program { window: window.0 as u64, process: process_of(window), title, area })
         };
         handles.into_iter().filter_map(about).collect()
     }
@@ -147,6 +161,31 @@ fn title_of(window: HWND) -> String {
     String::from_utf16_lossy(&title[..length]).trim().to_owned()
 }
 
+fn is_of_the_system(window: HWND) -> bool {
+    let mut class = [0_u16; 64];
+    // SAFETY: the name goes into a buffer passed with its length.
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    let length = usize::try_from(length).unwrap_or_default().min(class.len());
+    let class = String::from_utf16_lossy(&class[..length]);
+    OF_THE_SYSTEM.contains(&class.as_str())
+}
+
+fn has_style(window: HWND, style: WINDOW_EX_STYLE) -> bool {
+    // SAFETY: the call only reads; a window that is gone has no style.
+    let styles = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+    styles & style.0.cast_signed() as isize != 0
+}
+
+/// A clear sheet that some program lays over the screen, and through which every click falls.
+fn is_overlay(window: HWND) -> bool {
+    has_style(window, WS_EX_LAYERED) && has_style(window, WS_EX_TRANSPARENT)
+}
+
+/// A helper of another window. It has no place in the taskbar either.
+fn is_tool(window: HWND) -> bool {
+    has_style(window, WS_EX_TOOLWINDOW) && !has_style(window, WS_EX_APPWINDOW)
+}
+
 /// Where a window is seen, without its invisible border.
 pub fn frame_of(window: HWND) -> Option<Area> {
     attribute::<RECT>(window, DWMWA_EXTENDED_FRAME_BOUNDS).map(area_of)
@@ -198,13 +237,17 @@ fn attribute<T: Default>(window: HWND, which: DWMWINDOWATTRIBUTE) -> Option<T> {
     Some(value)
 }
 
-/// The place of a window as a person sees it, without its invisible border. The app's own windows are left out.
+/// The place of a window as a person sees it, without its invisible border. The app's own windows are left out, and so are those
+/// of Windows itself.
 fn visible_frame(window: HWND) -> Option<Area> {
     let process = process_of(window);
     // SAFETY: the calls only read the state of a window; one that is gone makes them fail.
     let shown =
         unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && process != GetCurrentProcessId() };
     if !shown || attribute::<u32>(window, DWMWA_CLOAKED).is_some_and(|cloaked| cloaked != 0) {
+        return None;
+    }
+    if is_of_the_system(window) || is_overlay(window) {
         return None;
     }
     let area = frame_of(window)?;
