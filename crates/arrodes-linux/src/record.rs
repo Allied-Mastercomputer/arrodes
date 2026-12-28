@@ -73,6 +73,8 @@ struct Chosen(Option<String>);
 struct Shared {
     extras: Mutex<Extras>,
     paused: AtomicBool,
+    /// When the pause that goes on began.
+    since: Mutex<Option<Instant>>,
     stop: AtomicBool,
     ended: AtomicBool,
     /// Nanoseconds left out of the video so far: the time before its first picture, and the pauses.
@@ -101,6 +103,29 @@ struct Shared {
 impl Shared {
     fn now(&self) -> Duration {
         Duration::from_nanos(self.time.load(Ordering::Relaxed))
+    }
+
+    /// Begins or ends a pause. How long it was is counted before anything passes again: sound that came through in between
+    /// would still carry the times of before the pause.
+    fn pause(&self, paused: bool) {
+        let mut since = lock(&self.since);
+        match (paused, *since) {
+            (true, None) => {
+                *since = Some(Instant::now());
+                self.paused.store(true, Ordering::Relaxed);
+                lock(&self.mixer).forget();
+            }
+            (false, Some(began)) => {
+                // a pause before the first picture is left out with all else before it
+                if self.begun.load(Ordering::Relaxed) {
+                    let out = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    self.skipped.fetch_add(out, Ordering::Relaxed);
+                }
+                *since = None;
+                self.paused.store(false, Ordering::Relaxed);
+            }
+            _ => {}
+        }
     }
 
     fn happened(&self, what: Happening) {
@@ -438,7 +463,6 @@ impl Drawer {
     fn run(mut self) -> Result<Duration, Fault> {
         let born = self.sink.line.0.current_running_time();
         let mut next = Instant::now();
-        let mut paused: Option<Instant> = None;
         let mut last = gst::ClockTime::ZERO;
         while !self.shared.stop.load(Ordering::Relaxed) {
             self.fps = self.shared.fps.load(Ordering::Relaxed).max(1);
@@ -469,19 +493,7 @@ impl Drawer {
             }
             let extras = *lock(&self.shared.extras);
             self.sink.switch(extras);
-            match (self.shared.paused.load(Ordering::Relaxed), paused) {
-                (true, None) => paused = Some(Instant::now()),
-                (false, Some(since)) => {
-                    let out = u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                    // a pause before the first picture is left out with all else before it
-                    if self.shared.begun.load(Ordering::Relaxed) {
-                        self.shared.skipped.fetch_add(out, Ordering::Relaxed);
-                    }
-                    paused = None;
-                }
-                _ => {}
-            }
-            if paused.is_some() {
+            if self.shared.paused.load(Ordering::Relaxed) {
                 continue;
             }
             let seen = (self.source.frames.load(Ordering::Relaxed), lock(&self.shared.mixer).stamp(extras));
@@ -569,6 +581,25 @@ impl Drawer {
     }
 }
 
+/// Hands the keys that are pressed to the video and to its list of what was done.
+fn listen(shared: Arc<Shared>) -> PortResult<Input> {
+    let typed = Mutex::new(Typed::default());
+    Input::listen(move |event| {
+        // nothing typed during a pause or while keys are not wanted may show up later: it may be a password
+        if shared.paused.load(Ordering::Relaxed) || !lock(&shared.extras).keys {
+            return;
+        }
+        if let Heard::Keys { press, .. } = event {
+            if lock(&shared.mixer).takes(&press) {
+                let mut typed = lock(&typed);
+                typed.press(&press, Instant::now());
+                shared.happened(Happening::Keys { shown: typed.shown().to_owned() });
+            }
+            lock(&shared.mixer).hear(Seen::Keys(press));
+        }
+    })
+}
+
 /// A running capture: the frames, the sound and the keys. Both a recording and a replay are one of these.
 pub struct Capture {
     /// The size of the video.
@@ -598,6 +629,7 @@ impl Capture {
         let shared = Arc::new(Shared {
             extras: Mutex::new(plan.extras),
             paused: AtomicBool::new(false),
+            since: Mutex::default(),
             stop: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             skipped: AtomicU64::new(0),
@@ -621,31 +653,6 @@ impl Capture {
             let events = File::create(folder.join(project::EVENTS)).map_err(|e| PortError::failed("folder", e))?;
             *lock(&shared.events) = Some(events);
         }
-        let typed = Mutex::new(Typed::default());
-        let told = shared.clone();
-        let input = Input::listen(move |event| {
-            // nothing typed during a pause or while keys are not wanted may show up later: it may be a password
-            if told.paused.load(Ordering::Relaxed) || !lock(&told.extras).keys {
-                return;
-            }
-            if let Heard::Keys { press, .. } = event {
-                if lock(&told.mixer).takes(&press) {
-                    let mut typed = lock(&typed);
-                    typed.press(&press, Instant::now());
-                    told.happened(Happening::Keys { shown: typed.shown().to_owned() });
-                }
-                lock(&told.mixer).hear(Seen::Keys(press));
-            }
-        });
-        let input = match input {
-            Ok(input) => Some(input),
-            Err(error) => {
-                if plan.extras.keys {
-                    problems.note(error.to_string());
-                }
-                None
-            }
-        };
         let sink =
             Sink::open(plan, size, target, &shared, &problems).map_err(|e| PortError::failed("video file", e))?;
         let mux = sink.line.0.by_name("mux");
@@ -663,7 +670,22 @@ impl Capture {
         };
         arrodes_core::log::note(format_args!("begin {} x {}, {} fps, {:?}", size.0, size.1, plan.fps, plan.extras));
         let drawer = Some(std::thread::spawn(move || drawer.run()));
-        Ok(Self { size, shared, drawer, input, problems, mux })
+        let mut capture = Self { size, shared, drawer, input: None, problems, mux };
+        capture.follow_input();
+        Ok(capture)
+    }
+
+    /// Listens to the keys for as long as they are shown, and not a moment longer. Without the right to, the recording goes
+    /// on and the person is told.
+    fn follow_input(&mut self) {
+        if !lock(&self.shared.extras).keys {
+            self.input = None;
+        } else if self.input.is_none() {
+            match listen(self.shared.clone()) {
+                Ok(input) => self.input = Some(input),
+                Err(error) => self.problems.note(error.to_string()),
+            }
+        }
     }
 
     /// Stops and completes the file; tells how long the video is and what went wrong on the way.
@@ -765,11 +787,12 @@ impl LinuxTake {
 
 impl Take for LinuxTake {
     fn pause(&mut self, paused: bool) {
-        self.capture.shared.paused.store(paused, Ordering::Relaxed);
+        self.capture.shared.pause(paused);
     }
 
     fn switch(&mut self, extras: Extras) {
         *lock(&self.capture.shared.extras) = extras;
+        self.capture.follow_input();
     }
 
     fn has_ended(&self) -> bool {
