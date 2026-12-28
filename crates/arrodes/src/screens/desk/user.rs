@@ -137,7 +137,7 @@ impl<'a> User<'a> {
         let Some(bounds) = self.finds(slot, label) else { return false };
         let window = self.window(slot);
         let room = self.cx.update_window(window, |_, window, _| window.viewport_size()).unwrap();
-        Bounds { origin: gpui_kit::Point::default(), size: room }.contains(&bounds.center())
+        Bounds { origin: Point::default(), size: room }.contains(&bounds.center())
     }
 
     /// Whether something is being answered in the window.
@@ -154,7 +154,7 @@ impl<'a> User<'a> {
     }
 
     #[track_caller]
-    fn middle_of(&mut self, slot: Slot, label: &str) -> gpui_kit::Point<Pixels> {
+    fn middle_of(&mut self, slot: Slot, label: &str) -> Point<Pixels> {
         let off = self.finds(slot, &format!("{label} (disabled)")).is_some();
         assert!(!off, "“{label}” in {slot:?} cannot be pressed now");
         let Some(bounds) = self.finds(slot, label) else { panic!("there is no “{label}” in {slot:?}") };
@@ -217,7 +217,7 @@ impl<'a> User<'a> {
     }
 
     #[track_caller]
-    fn drags_between(&mut self, slot: Slot, from: gpui_kit::Point<Pixels>, to: gpui_kit::Point<Pixels>) {
+    fn drags_between(&mut self, slot: Slot, from: Point<Pixels>, to: Point<Pixels>) {
         let window = self.window(slot);
         let (left, none) = (MouseButton::Left, Modifiers::default());
         let steps: [&dyn Fn(&mut VisualTestContext); 5] = [

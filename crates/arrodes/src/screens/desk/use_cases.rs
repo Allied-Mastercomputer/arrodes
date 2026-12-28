@@ -1001,7 +1001,7 @@ fn everything_in_the_bar_of_the_picking_screen(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_delay_with_every_kind_of_source(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-delay-all", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
-    user.cx.simulate_display_added(DisplayId::new(2), None);
+    user.cx.simulate_display_added(gpui_kit::DisplayId::new(2), None);
     user.settings(|settings| (settings.delay, settings.after_picture) = (3, AfterPicture::Copy));
     user.presses(Slot::Home, "Take picture");
     for (source, target, size) in [
