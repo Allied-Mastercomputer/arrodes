@@ -2,10 +2,9 @@
 //! and it needs the right to read `/dev/input` (the `input` group). Nothing is written down here.
 //!
 //! Reading the devices follows the capture helper of `OpenScreen` (MIT, see THIRD-PARTY-NOTICES.md). The devices tell
-//! which keys were pressed, not which letters they make: that is asked of `xkbcommon`, with the layout the desktop is set
-//! to when listening begins.
+//! which keys were pressed, not which letters they make: that is asked of `xkbcommon`, with the table of keys the
+//! compositor uses when listening begins.
 
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,22 +38,6 @@ pub fn is_allowed() -> bool {
     devices().next().is_some()
 }
 
-/// The layout in use and its variant, from what the desktop says are the input sources last used and all of them.
-fn layout() -> (String, String) {
-    let sources = |key: &str| {
-        let told = Command::new("gsettings").args(["get", "org.gnome.desktop.input-sources", key]).output().ok()?;
-        first_layout(&String::from_utf8_lossy(&told.stdout))
-    };
-    sources("mru-sources").or_else(|| sources("sources")).unwrap_or_default()
-}
-
-/// The first keyboard layout in a list such as `[('ibus', 'Unikey'), ('xkb', 'us+intl')]`.
-fn first_layout(sources: &str) -> Option<(String, String)> {
-    let name = sources.split("('xkb', '").nth(1)?.split('\'').next()?;
-    let (layout, variant) = name.split_once('+').unwrap_or((name, ""));
-    Some((layout.to_owned(), variant.to_owned()))
-}
-
 fn code(key: KeyCode) -> xkb::Keycode {
     xkb::Keycode::new(u32::from(key.code() + XKB_OFFSET))
 }
@@ -67,12 +50,8 @@ struct Keyboard {
 }
 
 impl Keyboard {
-    /// An empty layout is the one the environment names.
-    fn open(layout: &str, variant: &str) -> Option<Self> {
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let keymap =
-            xkb::Keymap::new_from_names(&context, "", "", layout, variant, None, xkb::KEYMAP_COMPILE_NO_FLAGS)?;
-        Some(Self { state: xkb::State::new(&keymap), plain: xkb::State::new(&keymap) })
+    fn new(keymap: &xkb::Keymap) -> Self {
+        Self { state: xkb::State::new(keymap), plain: xkb::State::new(keymap) }
     }
 
     fn turn(&mut self, key: KeyCode, down: bool) {
@@ -132,12 +111,11 @@ impl Input {
         let running = Arc::new(AtomicBool::new(true));
         let still = running.clone();
         std::thread::spawn(move || {
-            let (layout, variant) = layout();
-            // a layout that is not known to the library still leaves the one of the environment
-            let Some(mut keyboard) = Keyboard::open(&layout, &variant).or_else(|| Keyboard::open("", "")) else {
+            let Some(keymap) = crate::keymap::current() else {
                 arrodes_core::log::note(format_args!("no keyboard layout: pressed keys are not shown"));
                 return;
             };
+            let mut keyboard = Keyboard::new(&keymap);
             let locked = |device: &Device| device.get_led_state().is_ok_and(|lit| lit.contains(LedCode::LED_CAPSL));
             if all.iter().any(locked) {
                 keyboard.turn(KeyCode::KEY_CAPSLOCK, true);
@@ -180,11 +158,18 @@ impl Drop for Input {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_layout, Heard, Keyboard};
+    use super::{Heard, Keyboard};
     use evdev::KeyCode;
+    use xkbcommon::xkb;
+
+    fn keyboard(layout: &str) -> Keyboard {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(&context, "", "", layout, "", None, xkb::KEYMAP_COMPILE_NO_FLAGS);
+        Keyboard::new(&keymap.unwrap())
+    }
 
     fn typed(layout: &str, held: &[KeyCode], key: KeyCode) -> Option<String> {
-        let mut keyboard = Keyboard::open(layout, "")?;
+        let mut keyboard = keyboard(layout);
         for held in held {
             keyboard.turn(*held, true);
         }
@@ -207,17 +192,9 @@ mod tests {
 
     #[test]
     fn caps_lock_makes_capitals() {
-        let mut keyboard = Keyboard::open("us", "").unwrap();
+        let mut keyboard = keyboard("us");
         keyboard.turn(KeyCode::KEY_CAPSLOCK, true);
         keyboard.turn(KeyCode::KEY_CAPSLOCK, false);
         assert!(matches!(keyboard.press(KeyCode::KEY_A), Some(Heard::Keys { press, .. }) if press.text == "A"));
-    }
-
-    #[test]
-    fn the_first_keyboard_layout_of_the_desktop_is_taken() {
-        let layout = |name: &str, variant: &str| Some((name.to_owned(), variant.to_owned()));
-        assert_eq!(first_layout("[('ibus', 'Unikey'), ('xkb', 'us')]"), layout("us", ""));
-        assert_eq!(first_layout("[('xkb', 'us+intl')]"), layout("us", "intl"));
-        assert_eq!(first_layout("@a(ss) []"), None);
     }
 }

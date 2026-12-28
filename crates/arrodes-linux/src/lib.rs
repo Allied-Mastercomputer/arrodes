@@ -10,6 +10,7 @@ mod edited;
 mod files;
 mod films;
 mod input;
+mod keymap;
 mod media;
 mod player;
 mod portal;
