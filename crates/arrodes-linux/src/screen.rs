@@ -92,7 +92,7 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for Outputs {
 }
 
 fn outputs() -> Option<Vec<Output>> {
-    let connection = Connection::connect_to_env().ok()?;
+    let connection = crate::compositor()?;
     let (globals, mut queue) = registry_queue_init::<Outputs>(&connection).ok()?;
     let handle = queue.handle();
     let manager: zxdg_output_manager_v1::ZxdgOutputManagerV1 = globals.bind(&handle, 1..=3, ()).ok()?;

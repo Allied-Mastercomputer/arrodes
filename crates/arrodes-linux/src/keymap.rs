@@ -8,6 +8,7 @@ use std::os::unix::fs::FileExt;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat};
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
+
 use xkbcommon::xkb;
 
 /// The table as text, once it has come.
@@ -51,7 +52,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Asked {
 }
 
 fn text() -> Option<String> {
-    let connection = Connection::connect_to_env().ok()?;
+    let connection = crate::compositor()?;
     let (globals, mut queue) = registry_queue_init::<Asked>(&connection).ok()?;
     let seat: wl_seat::WlSeat = globals.bind(&queue.handle(), 1..=1, ()).ok()?;
     seat.get_keyboard(&queue.handle(), ());

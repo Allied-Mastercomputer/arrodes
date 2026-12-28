@@ -25,6 +25,7 @@ mod window;
 
 pub use shell::{FirstCopy, LinuxShell};
 
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -32,6 +33,17 @@ use arrodes_common::easel::Pen;
 use arrodes_common::{Folders, SettingsFile, TabRecorder};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::port::System;
+use wayland_client::Connection;
+
+/// The connection to the compositor. It is also asked when `WAYLAND_DISPLAY` is taken away, which is done to have the
+/// windows drawn through `XWayland`: screens and keys are still told by the compositor, at its usual socket.
+fn compositor() -> Option<Connection> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Connection::connect_to_env().ok();
+    }
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    Connection::from_socket(UnixStream::connect(runtime.join("wayland-0")).ok()?).ok()
+}
 
 /// Where the settings are kept, and the folders proposed for pictures and for videos.
 #[must_use]
