@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Arrodes
+GenericName=Screenshots and screen recording
+Comment=Take pictures of the screen, mark them up and record videos
+Comment[vi]=Chụp màn hình, vẽ lên ảnh và quay video
+Exec=arrodes
+Icon=io.github.AlliedMastercomputer.Arrodes
+Terminal=false
+Categories=Utility;AudioVideo;Recorder;
+Keywords=screenshot;snip;record;video;
+StartupWMClass=io.github.AlliedMastercomputer.Arrodes

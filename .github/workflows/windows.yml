@@ -1,16 +1,21 @@
-# Builds the Windows program and publishes it as a release, only when a person starts it. The release takes its number from
-# the version in Cargo.toml. The compiled shaders are kept beside it as an artifact: a build from Linux needs them
-# (GPUI_SHADERS_DIR).
-name: windows
+# Builds the Windows program and the Debian package, only when a person starts it. Both are kept with the run, to be tried; with
+# "release" they are also published as a release that takes its number from the version in Cargo.toml.
+# The compiled shaders are kept beside them: a build of the Windows program from Linux needs them (GPUI_SHADERS_DIR).
+name: build
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Publish both as a release
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -18,34 +23,100 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 90
+  # before the long builds: a version is released once
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
-      # before the long build: a version is released once
-      - name: Read the version
+      - id: read
         run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "arrodes") | .version')
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           test -n "$version"
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
+          echo "version=v$version" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.release }}" = true ] && gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
             echo "::error::v$version is released already; raise the version in Cargo.toml"
             exit 1
           fi
-          echo "VERSION=v$version" >> "$GITHUB_ENV"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           # a later step that fails does not cost the next run its build
           cache-on-failure: true
       - run: cargo build --locked --release -p arrodes
-      - name: Publish the release
-        run: gh release create "$VERSION" target/release/arrodes.exe --target "$GITHUB_SHA" --title "Arrodes $VERSION" --generate-notes
-      # only a help for builds from Linux: the release never waits for it
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arrodes-windows
+          path: target/release/arrodes.exe
+          if-no-files-found: error
+      # only a help for builds from Linux: nothing waits for it
       - uses: actions/upload-artifact@v7
         with:
           name: gpui-shaders
           path: target/release/build/**/*.cso
           if-no-files-found: warn
           retention-days: 90
+
+  # on the oldest Ubuntu that is supported: what is built there runs on the newer ones too
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what it is linked with
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang cmake libclang-dev pkg-config \
+            libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev \
+            libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - run: cargo build --locked --release -p arrodes
+      - run: cargo deb --locked --no-build -p arrodes --output target/arrodes.deb
+      - name: Install the package, so that a name of a dependency that does not exist is found
+        run: |
+          dpkg-deb --info target/arrodes.deb
+          dpkg-deb --contents target/arrodes.deb
+          sudo apt-get install --yes --no-install-recommends ./target/arrodes.deb
+          ! ldd /usr/bin/arrodes | grep "not found"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arrodes-linux
+          path: target/arrodes.deb
+          if-no-files-found: error
+
+  release:
+    if: inputs.release
+    needs: [version, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: arrodes-*
+          merge-multiple: true
+      - run: |
+          mv arrodes.deb "arrodes_${VERSION#v}_amd64.deb"
+          gh release create "$VERSION" arrodes.exe "arrodes_${VERSION#v}_amd64.deb" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Arrodes $VERSION" --generate-notes

@@ -6,6 +6,72 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+# `cargo deb -p arrodes`: what is loaded only while it runs is named here, the libraries it is linked with are found by themselves
+[package.metadata.deb]
+maintainer = "Allied-Mastercomputer <Allied-Mastercomputer@users.noreply.github.com>"
+copyright = "Allied-Mastercomputer"
+license-file = ["../../LICENSE-MIT", "0"]
+extended-description = "Takes pictures of a region or a screen and marks them up, records video with sound, keys and the webcam, keeps the last moments on demand, and trims and edits videos."
+section = "video"
+depends = [
+    "$auto",
+    "gstreamer1.0-pipewire",
+    "gstreamer1.0-plugins-bad",
+    "gstreamer1.0-plugins-base",
+    "gstreamer1.0-plugins-good",
+    "gstreamer1.0-pulseaudio | gstreamer1.0-plugins-good",
+    "libglib2.0-bin",
+    "libvulkan1",
+    "libwayland-client0",
+    "libxkbcommon-x11-0",
+    "xdg-desktop-portal",
+]
+# better encoders than the one that is always there, drivers, and the way windows can stand where they are put
+recommends = [
+    "gstreamer1.0-libav",
+    "gstreamer1.0-plugins-ugly",
+    "mesa-vulkan-drivers",
+    "xdg-desktop-portal-gnome | xdg-desktop-portal-backend",
+    "xwayland",
+]
+assets = [
+    [
+        "target/release/arrodes",
+        "usr/bin/",
+        "755",
+    ],
+    [
+        "assets/linux/io.github.AlliedMastercomputer.Arrodes.desktop",
+        "usr/share/applications/",
+        "644",
+    ],
+    [
+        "assets/linux/48.png",
+        "usr/share/icons/hicolor/48x48/apps/io.github.AlliedMastercomputer.Arrodes.png",
+        "644",
+    ],
+    [
+        "assets/linux/128.png",
+        "usr/share/icons/hicolor/128x128/apps/io.github.AlliedMastercomputer.Arrodes.png",
+        "644",
+    ],
+    [
+        "assets/linux/256.png",
+        "usr/share/icons/hicolor/256x256/apps/io.github.AlliedMastercomputer.Arrodes.png",
+        "644",
+    ],
+    [
+        "../../LICENSE-APACHE",
+        "usr/share/doc/arrodes/",
+        "644",
+    ],
+    [
+        "../../THIRD-PARTY-NOTICES.md",
+        "usr/share/doc/arrodes/",
+        "644",
+    ],
+]
+
 [dependencies]
 allied-gpui.workspace = true
 am-tokens.workspace = true

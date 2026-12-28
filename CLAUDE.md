@@ -31,7 +31,8 @@ cargo deny check
   type-check it from Linux with `cargo check --target x86_64-pc-windows-msvc`.
 - `cargo run -p arrodes-windows --example check [path of arrodes.exe]` tries the real backend on Windows (records, reads
   back, uses the clipboard).
-- Release: raise `version` in the root `Cargo.toml`, then `gh workflow run windows`; it refuses a version already released.
+- Release: raise `version` in the root `Cargo.toml`, then `gh workflow run windows.yml -f release=true`; it refuses a version already
+  released. Without `release` it only builds the Windows program and the Debian package, to be tried.
 
 ## Architecture
 
