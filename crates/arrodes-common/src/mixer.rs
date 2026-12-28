@@ -131,6 +131,13 @@ impl Mixer {
         }
     }
 
+    /// Lets go of the keys and the click that were heard, as when a pause begins: what comes afterwards has nothing to do with them.
+    pub fn forget(&mut self) {
+        self.changes += 1;
+        (self.typed, self.keys) = (Typed::default(), None);
+        (self.click, self.held) = (None, false);
+    }
+
     pub fn draw_over(&mut self, drawing: Option<Arc<Bitmap>>) {
         self.changes += 1;
         self.drawing = drawing;
@@ -539,6 +546,21 @@ mod tests {
         let mut without = ground();
         mixer.mix(&mut without, Extras { keys: false, clicks: false, ..ALL }, Some);
         assert_eq!(without, ground());
+    }
+
+    #[test]
+    fn what_was_heard_before_a_pause_is_forgotten() {
+        let mut mixer = mixer();
+        let press = |text: &str| Heard::Keys(Press { text: text.into(), back: false, sent: false });
+        mixer.hear(press("a"));
+        // held when the pause begins, and let go in it, which nobody tells
+        mixer.hear(Heard::Down((200, 60)));
+        mixer.forget();
+        let mut picture = ground();
+        mixer.mix(&mut picture, ALL, Some);
+        assert_eq!(picture, ground());
+        mixer.hear(press("b"));
+        assert_eq!(mixer.shown_keys(), Some("b"), "no word goes on over a pause");
     }
 
     #[test]

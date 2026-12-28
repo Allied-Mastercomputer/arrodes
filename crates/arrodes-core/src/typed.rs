@@ -72,9 +72,36 @@ impl Typed {
     }
 }
 
+/// Puts together the letters that programs send. Emoji and other rare ones come in two halves, one after the other.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Halves(Option<u16>);
+
+impl Halves {
+    /// The letter that is whole now; `None` after a first half, or a half that belongs to nothing.
+    pub fn take(&mut self, half: u16) -> Option<char> {
+        let first = self.0.take();
+        if (0xD800..0xDC00).contains(&half) {
+            self.0 = Some(half);
+            return None;
+        }
+        let both = first.into_iter().chain([half]);
+        char::decode_utf16(both).filter_map(Result::ok).last()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_letter_that_comes_in_halves_is_put_together() {
+        let mut halves = Halves::default();
+        let mut all = |text: &str| text.encode_utf16().filter_map(|half| halves.take(half)).collect::<String>();
+        assert_eq!(all("ế😀a"), "ế😀a");
+        // a first half without its second one costs only itself, and so does a second one alone
+        let mut halves = Halves::default();
+        assert_eq!([0xD83D, 0x61, 0xDE00, 0x62].map(|half| halves.take(half)), [None, Some('a'), None, Some('b')]);
+    }
 
     fn key(text: &str) -> Press {
         Press { text: text.to_owned(), back: text == "Backspace", sent: false }

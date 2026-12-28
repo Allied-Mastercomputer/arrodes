@@ -1,25 +1,26 @@
 //! Listens to key presses and clicks in every application, for as long as an [`Input`] lives. What is heard goes only to
 //! the listener given; nothing is written down here.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
 use std::sync::{mpsc, Once};
 use std::thread::JoinHandle;
 
 use arrodes_core::port::{PortError, PortResult};
-use arrodes_core::typed::Press;
+use arrodes_core::typed::{Halves, Press};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyNameTextW, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_MENU, VK_PACKET, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyNameTextW, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VIRTUAL_KEY, VK_BACK, VK_CAPITAL,
+    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PACKET, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+    VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
 };
 
 /// Something the person did.
@@ -40,6 +41,10 @@ thread_local! {
     /// The hooks are plain functions and cannot carry a listener, so it stands here. Each thread has hooks and a listener of
     /// its own, and no key press waits for another thread.
     static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
+    /// Whether Caps Lock is on. Asked once and followed from then on: Windows tells it reliably only to a thread that has the keyboard.
+    static CAPITALS: Cell<bool> = const { Cell::new(false) };
+    /// The first half of a letter that a program sends in two.
+    static HALVES: Cell<Halves> = Cell::new(Halves::default());
 }
 
 /// A running listener; dropping it stops listening.
@@ -55,6 +60,8 @@ impl Input {
         let (ready, started) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             LISTENER.set(Some(Box::new(listener)));
+            // SAFETY: the call only reads the state of a key.
+            CAPITALS.set(unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 == 1);
             // every key and every move of the mouse on this machine passes here, also while the encoder uses all of it
             // SAFETY: the call changes only the priority of this thread.
             let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
@@ -120,13 +127,21 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESU
     if code >= 0 && matches!(u32::try_from(what.0), Ok(WM_KEYDOWN | WM_SYSKEYDOWN)) {
         // SAFETY: for this hook and a code of 0 or more, Windows passes a KBDLLHOOKSTRUCT.
         let key = unsafe { *(data.0 as *const KBDLLHOOKSTRUCT) };
+        // held down it repeats itself, and is turned only once
+        if key.vkCode == u32::from(VK_CAPITAL.0) && !is_down(VK_CAPITAL) {
+            CAPITALS.set(!CAPITALS.get());
+        }
         let modifiers = [VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
         if !modifiers.iter().any(|m| u32::from(m.0) == key.vkCode) {
-            let command = [VK_CONTROL, VK_LWIN, VK_MENU].into_iter().any(is_down);
-            let held = [(VK_CONTROL, "Ctrl"), (VK_LWIN, "Win"), (VK_MENU, "Alt"), (VK_SHIFT, "Shift")];
-            let shift = is_down(VK_SHIFT);
+            let packet = key.vkCode == u32::from(VK_PACKET.0);
+            let third = if packet { None } else { third_letter(&key) };
+            let windows = is_down(VK_LWIN) || is_down(VK_RWIN);
+            let (control, alt, shift) = (is_down(VK_CONTROL), is_down(VK_MENU), is_down(VK_SHIFT));
+            let command = third.is_none() && (control || windows || alt);
+            let held = [(control, "Ctrl"), (windows, "Win"), (alt, "Alt"), (shift, "Shift")];
             HEARD.call_once(|| arrodes_core::log::note("the first key was heard"));
-            let name = name_of(&key);
+            let is_whole = packet || third.is_some();
+            let name = third.map_or_else(|| name_of(&key), String::from);
             let mut letters = name.chars();
             let letter = letters.next().filter(|c| c.is_alphabetic() && letters.next().is_none());
             let text = match letter {
@@ -134,12 +149,12 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESU
                     // SAFETY: every hook passes the event on.
                     return unsafe { CallNextHookEx(None, code, what, data) };
                 }
-                // sent letters are what they are; keys carry the name of the capital letter
-                Some(_) if key.vkCode == u32::from(VK_PACKET.0) => name,
-                Some(letter) if !command && shift => letter.to_uppercase().to_string(),
+                // these letters are what they are; keys carry the name of the capital letter
+                _ if is_whole => name,
+                Some(letter) if !command && shift != CAPITALS.get() => letter.to_uppercase().to_string(),
                 Some(letter) if !command => letter.to_lowercase().to_string(),
                 _ => {
-                    let held = held.into_iter().filter(|(k, _)| is_down(*k)).map(|(_, name)| name.to_owned());
+                    let held = held.into_iter().filter(|(down, _)| *down).map(|(_, name)| name.to_owned());
                     held.chain([name]).collect::<Vec<String>>().join(" + ")
                 }
             };
@@ -151,16 +166,42 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESU
     unsafe { CallNextHookEx(None, code, what, data) }
 }
 
+/// The third letter of a key, which `AltGr` gives, such as `@` on many keyboards. Windows tells `AltGr` as Ctrl and Alt together, so
+/// without this it would look like a shortcut. `None` when the key has no such letter.
+fn third_letter(key: &KBDLLHOOKSTRUCT) -> Option<char> {
+    const DOWN: u8 = 0x80;
+    /// The state of the keyboard stays as it is: a dead key that waits for its letter must not be used up.
+    const ONLY_LOOK: u32 = 4;
+    if !(is_down(VK_CONTROL) && is_down(VK_RMENU)) {
+        return None;
+    }
+    let mut keys = [0_u8; 256];
+    let shift = is_down(VK_SHIFT).then_some(VK_SHIFT);
+    for held in [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU].into_iter().chain(shift) {
+        if let Some(state) = keys.get_mut(usize::from(held.0)) {
+            *state = DOWN;
+        }
+    }
+    let mut letters = [0_u16; 8];
+    // SAFETY: the calls only read; the keys and the letters are passed with their lengths.
+    let count = unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        ToUnicodeEx(key.vkCode, key.scanCode, &keys, &mut letters, ONLY_LOOK, Some(layout))
+    };
+    let letters = letters.get(..usize::try_from(count).ok()?)?;
+    char::decode_utf16(letters.iter().copied()).next()?.ok().filter(|letter| !letter.is_control())
+}
+
 /// Says once that keys arrive, never which.
 static HEARD: Once = Once::new();
 
 fn name_of(key: &KBDLLHOOKSTRUCT) -> String {
     if key.vkCode == u32::from(VK_PACKET.0) {
         // programs for writing Vietnamese and other languages send letters instead of keys
-        return u16::try_from(key.scanCode)
-            .ok()
-            .and_then(|letter| String::from_utf16(&[letter]).ok())
-            .unwrap_or_default();
+        let mut halves = HALVES.get();
+        let letter = u16::try_from(key.scanCode).ok().and_then(|half| halves.take(half));
+        HALVES.set(halves);
+        return letter.map_or_default(String::from);
     }
     let extended = u32::from(key.flags.contains(LLKHF_EXTENDED));
     let place = (key.scanCode << 16) | (extended << 24);

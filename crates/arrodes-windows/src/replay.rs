@@ -67,8 +67,12 @@ impl Parts {
         let mut have = Duration::ZERO;
         for (path, part, closing) in newest {
             let whole = closing.is_none_or(|closing| matches!(closing.join(), Ok(Ok(()))));
-            // a part that did not become a file costs its seconds, not the whole
-            if have < length && whole {
+            if !whole {
+                // it costs its seconds, not the whole, and the next time nobody asks for it again
+                arrodes_core::log::note("a part of the last moments could not be written");
+                self.all().retain(|part| part.path != path);
+                let _ = std::fs::remove_file(path);
+            } else if have < length {
                 have += part;
                 wanted.insert(0, path);
             }

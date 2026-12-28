@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -275,6 +275,8 @@ struct Pipeline {
     born: Instant,
     /// When the pause began, and how long earlier pauses were.
     paused: Option<Instant>,
+    /// When the last pause ended.
+    resumed: Option<Instant>,
     skipped: Duration,
     /// When the sound came last. It comes all the time, also as silence.
     beat: Instant,
@@ -355,11 +357,19 @@ impl Pipeline {
         }
     }
 
-    fn hear(&mut self, heard: input::Heard) {
+    /// `at` is when it was done, which is a little earlier than now.
+    fn hear(&mut self, at: Instant, heard: input::Heard) {
+        // what is typed in a pause, such as a password, is not for the video, also not in the first moment after it
+        if self.paused.is_some() || self.resumed.is_some_and(|resumed| at < resumed) {
+            return;
+        }
+        if matches!(heard, input::Heard::Keys { .. }) && !self.extras.keys {
+            return;
+        }
         let now = self.running();
         if let (Some(tracks), Some(now)) = (self.tracks.as_mut(), now) {
             match &heard {
-                input::Heard::Keys { press, .. } if self.extras.keys && self.mixer.takes(press) => {
+                input::Heard::Keys { press, .. } if self.mixer.takes(press) => {
                     tracks.keys(now, press);
                 }
                 input::Heard::Keys { .. } => {}
@@ -461,10 +471,13 @@ impl Pipeline {
 
     fn pause(&mut self, paused: bool) {
         match (paused, self.paused) {
-            (true, None) => self.paused = Some(Instant::now()),
+            (true, None) => {
+                self.paused = Some(Instant::now());
+                self.mixer.forget();
+            }
             (false, Some(since)) => {
                 self.skipped += since.elapsed();
-                self.paused = None;
+                (self.paused, self.resumed) = (None, Some(Instant::now()));
             }
             _ => {}
         }
@@ -594,6 +607,27 @@ fn concerns(app: Option<Host>, heard: &input::Heard) -> bool {
     }
 }
 
+/// Hands what the person does to the pipeline. On a thread of its own: the pipeline is busy for as long as a picture is made, and
+/// Windows holds back every key and every move of the mouse on this machine until its listener has answered. One that answers
+/// too late is removed, and nobody is told.
+fn listen(app: Option<Host>, pipeline: Weak<Mutex<Pipeline>>) -> PortResult<Input> {
+    let (tell, told) = mpsc::channel::<(Instant, input::Heard)>();
+    let input = Input::listen(move |event| {
+        // asked at once: a moment later another app may be in front
+        if concerns(app, &event) {
+            let _ = tell.send((Instant::now(), event));
+        }
+    })?;
+    // it ends with the listener, which holds the other end
+    std::thread::spawn(move || {
+        for (at, event) in told {
+            let Some(pipeline) = pipeline.upgrade() else { return };
+            lock(&pipeline).hear(at, event);
+        }
+    });
+    Ok(input)
+}
+
 type Control = CaptureControl<Handler, Failure>;
 
 /// The connection to Windows, which is made again when it breaks. The file, the sound and the hooks do not notice.
@@ -703,8 +737,10 @@ pub struct Capture {
     /// How many pictures a second Windows is asked for.
     rate: Arc<AtomicU32>,
     pipeline: Shared,
+    app: Option<Host>,
     beat: Option<Beat>,
     sound: Option<Sound>,
+    /// Only while keys or clicks are wanted.
     input: Option<Input>,
     problems: Problems,
     health: Arc<Mutex<Health>>,
@@ -765,16 +801,11 @@ impl Capture {
             broken: false,
             born: Instant::now(),
             paused: None,
+            resumed: None,
             skipped: Duration::ZERO,
             beat: Instant::now(),
         }));
         arrodes_core::log::note(format_args!("begin {} x {}, {fps} fps, {extras:?}", area.width, area.height));
-        let heard = Arc::downgrade(&pipeline);
-        let input = Input::listen(move |event| {
-            if let Some(pipeline) = heard.upgrade().filter(|_| concerns(app, &event)) {
-                lock(&pipeline).hear(event);
-            }
-        })?;
         // weak: the thread that begins again must not hold the file open
         let held = Arc::downgrade(&pipeline);
         let rate = Arc::new(AtomicU32::new(fps));
@@ -808,7 +839,26 @@ impl Capture {
             move |problem| failed.note(problem),
         );
         let beat = Some(Beat::start(Arc::downgrade(&pipeline), fps));
-        Ok(Self { line, rate, pipeline, beat, sound: Some(sound), input: Some(input), problems, health })
+        let mut capture = Self { line, rate, pipeline, app, beat, sound: Some(sound), input: None, problems, health };
+        capture.follow_input();
+        Ok(capture)
+    }
+
+    /// Listens to keys and clicks for as long as something of them is wanted, and not a moment longer. A recording that is edited
+    /// afterwards always wants the clicks. Without them the recording goes on, and the person is told.
+    fn follow_input(&mut self) {
+        let wanted = {
+            let pipeline = lock(&self.pipeline);
+            pipeline.tracks.is_some() || pipeline.extras.keys || pipeline.extras.clicks
+        };
+        if !wanted {
+            self.input = None;
+        } else if self.input.is_none() {
+            match listen(self.app, Arc::downgrade(&self.pipeline)) {
+                Ok(input) => self.input = Some(input),
+                Err(error) => self.problems.note(error.to_string()),
+            }
+        }
     }
 
     /// Fewer pictures are taken from what comes. For more of them Windows has to be asked anew: the line is cut, and whoever
@@ -960,12 +1010,13 @@ impl WindowsRecorder {
     fn begin(&self, plan: &RecordPlan, writing: &Path, raw: bool) -> PortResult<Capture> {
         let at = writing.to_owned();
         let sink = move |_: &RecordPlan, format| Ok(Box::new(SingleFile::new(format, at)?) as Box<dyn Sink>);
-        let capture = Capture::start(plan.clone(), self.writer.clone(), sink)?;
+        let mut capture = Capture::start(plan.clone(), self.writer.clone(), sink)?;
         if raw {
             let folder = writing.parent().unwrap_or(Path::new("."));
             let tracks = Tracks::new(folder, plan.extras.microphone, plan.extras.system_sound);
             let tracks = tracks.map_err(|e| PortError::failed("sound file", e))?;
             lock(&capture.pipeline).tracks = Some(tracks);
+            capture.follow_input();
         }
         if capture.begins(plan.app) {
             return Ok(capture);
@@ -1121,6 +1172,7 @@ impl Take for WindowsTake {
 
     fn switch(&mut self, extras: Extras) {
         lock(&self.capture.pipeline).extras = extras;
+        self.capture.follow_input();
         if let Some(sound) = &self.capture.sound {
             sound.switch(extras.microphone, extras.system_sound);
         }
