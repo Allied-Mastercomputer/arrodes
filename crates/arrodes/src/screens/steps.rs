@@ -8,11 +8,11 @@ use allied_gpui::{
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    div, img, prelude::FluentBuilder, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
+    div, img, prelude::FluentBuilder, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
 };
 
-use super::support::{act, change, hint, title_bar, to_image};
+use super::support::{act, change, hint, title_bar, to_image, Titled};
 use crate::studio::{Studio, StudioEvent};
 
 /// Pixels of the picture of a step on the screen: enough for a window at 200%.
@@ -108,6 +108,16 @@ impl StepsScreen {
     }
 }
 
+impl Titled for StepsScreen {
+    fn title(&self, cx: &App) -> String {
+        self.studio.read(cx).words().record_steps().to_owned()
+    }
+
+    fn closing(&mut self, window: &mut Window, _: &mut Context<'_, Self>) {
+        window.remove_window();
+    }
+}
+
 impl Render for StepsScreen {
     #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -131,21 +141,28 @@ impl Render for StepsScreen {
             })
             .collect();
         let empty = rows.is_empty();
-        let list = WindowPanel::new(PanelSide::Start).child(
-            div()
-                .id("steps")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .gap(d.inline_gap)
-                .children(rows)
-                .when(empty, |list| {
-                    list.child(EmptyState { title: words.no_steps().into(), hint: words.no_steps_hint().into() })
-                })
-                .children((empty || recording).then(|| div().p(d.inset).child(hint(words.steps_hint(), cx)))),
-        );
+        let clear = Button::new("clear", words.clear_steps())
+            .icon(Icon::Trash)
+            .tone(Tone::Ghost)
+            .disabled(empty || recording)
+            .on_click(act(cx, |screen: &mut Self, _, cx| {
+                screen.rows.clear();
+                screen.studio.update(cx, Studio::clear_steps);
+            }));
+        let steps = div()
+            .id("steps")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(d.inline_gap)
+            .children(rows)
+            .when(empty, |list| {
+                list.child(EmptyState { title: words.no_steps().into(), hint: words.no_steps_hint().into() })
+            })
+            .children((empty || recording).then(|| div().p(d.inset).child(hint(words.steps_hint(), cx))));
+        let list = WindowPanel::new(PanelSide::Start).child(steps).child(div().flex_none().child(clear));
         let picture = match self.shown.clone() {
             Some((_, image)) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
             None => MediaPlaceholder(Icon::Steps).into_any_element(),
@@ -211,17 +228,9 @@ impl Render for StepsScreen {
                         });
                     })),
             );
-        let clear = Button::new("clear", words.clear_steps())
-            .icon_only(Icon::Trash)
-            .tone(Tone::Ghost)
-            .disabled(empty || recording)
-            .on_click(act(cx, |screen: &mut Self, _, cx| {
-                screen.rows.clear();
-                screen.studio.update(cx, Studio::clear_steps);
-            }));
-        let title = title_bar(words.record_steps(), |window, _| window.remove_window(), cx)
-            .action(clear)
-            .minimize(|window, _| window.minimize_window());
-        WindowFrame::new().child(title).child(div().flex().flex_1().min_h_0().child(list).child(shown)).child(bar)
+        WindowFrame::new()
+            .children(title_bar(self, window, cx))
+            .child(div().flex().flex_1().min_h_0().child(list).child(shown))
+            .child(bar)
     }
 }

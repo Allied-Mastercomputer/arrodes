@@ -5,11 +5,11 @@ use allied_gpui::{
     WindowFrame,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder, AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    div, prelude::FluentBuilder, AnyElement, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
 
-use super::support::{act, change, title_bar};
+use super::support::{act, change, title_bar, Titled};
 use crate::studio::{Purpose, Studio};
 
 /// The lengths that are offered, in seconds.
@@ -59,8 +59,18 @@ impl MomentsScreen {
     }
 }
 
+impl Titled for MomentsScreen {
+    fn title(&self, cx: &App) -> String {
+        self.studio.read(cx).words().last_moments().to_owned()
+    }
+
+    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.emit(MomentsClosed);
+    }
+}
+
 impl Render for MomentsScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let studio = self.studio.read(cx);
@@ -105,9 +115,8 @@ impl Render for MomentsScreen {
             .wide()
             .disabled(!studio.keeps_replay())
             .on_click(act(cx, |screen: &mut Self, _, cx| screen.studio.update(cx, Studio::save_replay)));
-        let close = act(cx, |_: &mut Self, _, cx| cx.emit(MomentsClosed));
         WindowFrame::new()
-            .child(title_bar(words.last_moments(), close, cx).minimize(|window, _| window.minimize_window()))
+            .children(title_bar(self, window, cx))
             .child(
                 div()
                     .id("moments")

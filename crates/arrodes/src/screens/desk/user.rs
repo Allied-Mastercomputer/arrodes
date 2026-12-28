@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrodes_core::port::Call;
 use arrodes_core::settings::{AfterPicture, Settings, Source};
 use gpui_kit::component::WindowExt;
-use gpui_kit::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui_kit::{Bounds, Decorations, Modifiers, MouseButton, TestAppContext, Tiling, VisualTestContext};
 
 use super::*;
 use crate::screens::machine::{Machine, Tray};
@@ -167,8 +167,34 @@ impl<'a> User<'a> {
         middle
     }
 
+    /// Presses the button that closes the window, in the title bar of the system.
+    #[track_caller]
+    fn closes(&mut self, slot: Slot) {
+        let window = self.window(slot);
+        assert!(!VisualTestContext::from_window(window, self.cx).simulate_close(), "{slot:?} would go without a word");
+        self.settle();
+    }
+
+    /// What the system calls the window.
+    pub fn title(&mut self, slot: Slot) -> Option<String> {
+        let window = self.window(slot);
+        VisualTestContext::from_window(window, self.cx).window_title().filter(|title| !title.is_empty())
+    }
+
+    /// The system draws no title bar around this window, as on some desktops.
+    pub fn loses_its_bar(&mut self, slot: Slot) {
+        let window = self.window(slot);
+        self.cx.simulate_window_decorations_change(window, Decorations::Client { tiling: Tiling::default() });
+        self.settle();
+    }
+
     #[track_caller]
     pub fn presses(&mut self, slot: Slot, label: &str) {
+        // it is in the title bar of the system, unless there is none
+        if label == "window-close" && self.finds(slot, label).is_none() {
+            self.closes(slot);
+            return;
+        }
         let at = self.middle_of(slot, label);
         let window = self.window(slot);
         let shake = self.cx.update(|cx| Look::of(cx).border.focus);

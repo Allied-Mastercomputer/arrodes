@@ -19,7 +19,7 @@ use kurbo::{Rect, Vec2};
 use super::bars::RATIOS;
 use super::{Drag, DrawEvent, DrawScreen, Place};
 use crate::screens::ink;
-use crate::screens::support::{act, everywhere, title_bar};
+use crate::screens::support::{act, everywhere, title_bar, Titled};
 use crate::words::Words;
 
 /// A part of a picture is never cut smaller than this.
@@ -355,17 +355,10 @@ impl DrawScreen {
             .gap(d.row_gap)
             .child(upper)
             .child(div().flex().flex_1().min_h_0().items_start().gap(d.row_gap).child(tools).child(seen));
-        let title = if self.work.is_sheet() {
-            words.join_pictures().to_owned()
-        } else {
-            format!("{} {}", words.picture(), self.since)
-        };
-        let title = title_bar(title, act(cx, |screen: &mut Self, _, cx| screen.close(cx)), cx)
-            .minimize(|window, _| window.minimize_window())
-            .maximize(|window, _| window.zoom_window());
+        let title = title_bar(self, window, cx);
         let panel = self.panel.then(|| self.side_panel(words, window, cx));
         WindowFrame::new()
-            .child(title)
+            .children(title)
             .child(div().flex().flex_1().min_h_0().child(WindowStage::new(stage)).children(panel))
             .child(self.foot(words, cx))
             .into_any_element()
@@ -387,6 +380,20 @@ impl DrawScreen {
         let size = ScreenNote::new(words.size(kept.width, kept.height));
         let bars = Around::new(frame).beside(self.kit(words, cx)).below(ends).above(size);
         div().relative().size_full().child(self.drawing(cx)).children(shade).child(bars).into_any_element()
+    }
+}
+
+impl Titled for DrawScreen {
+    fn title(&self, cx: &App) -> String {
+        if self.work.is_sheet() {
+            self.studio.read(cx).words().join_pictures().to_owned()
+        } else {
+            format!("{} {}", self.studio.read(cx).words().picture(), self.since)
+        }
+    }
+
+    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.close(cx);
     }
 }
 

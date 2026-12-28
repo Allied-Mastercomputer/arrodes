@@ -383,6 +383,8 @@ pub trait OwnWindows: Send + Sync {
     fn wants_motion(&self) -> bool;
     /// The window follows the pointer until the mouse button goes up. Returns at once.
     fn start_move(&self, window: isize);
+    /// The title bar the system draws is dark or light, as the app is and not as the system.
+    fn shade_title_bar(&self, _window: isize, _dark: bool) {}
     /// The window comes and goes without the animation of the system.
     fn stand_still(&self, window: isize);
     /// Puts the window over every other one, where it stands. It does not take the keyboard.

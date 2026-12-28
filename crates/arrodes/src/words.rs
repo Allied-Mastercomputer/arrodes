@@ -111,7 +111,7 @@ words! {
     fit_limit: "Giữ nhẹ để dễ gửi", "Keep it small enough to send";
     too_long: "Dài quá để còn đọc được chữ. Hãy cắt bớt", "Too long to stay readable. Trim it first";
     show_folder: "Mở thư mục", "Open the folder";
-    record_another: "Quay video khác", "Record another video";
+    record_another: "Quay video khác", "Record another";
     keep_recording_steps: "Ghi thêm", "Record more";
     with_machine: "Kèm thông tin máy", "Add details of this machine";
     copy_markdown: "Chép Markdown", "Copy as Markdown";
@@ -224,7 +224,7 @@ words! {
     remove_step: "Xóa bước này", "Remove this step";
     no_steps_hint: "Bấm Bắt đầu rồi thao tác trên app cần test", "Press Start, then use the app under test";
     steps_hint: "Mỗi lần bấm chuột hay phím tắt là một bước", "Every click or hotkey is a step";
-    clear_steps: "Xóa hết các bước", "Remove all steps";
+    clear_steps: "Xóa hết các bước", "Clear all steps";
     boxed: "Khung", "Box";
     rounded: "Bo góc", "Rounded";
     filled: "Tô kín", "Filled";

@@ -276,7 +276,7 @@ fn trim_and_send_a_video(cx: &mut TestAppContext) {
     user.lets_the_answer_go(Slot::Done);
     user.presses(Slot::Done, "Folder");
     user.got(&["show videos"]);
-    user.presses(Slot::Done, "Record another video");
+    user.presses(Slot::Done, "Record another");
     user.sees(&["Pick(1)"]);
 }
 
@@ -331,7 +331,7 @@ fn record_steps_and_send_them(cx: &mut TestAppContext) {
     user.presses(Slot::Steps, "Save");
     user.presses(Slot::Steps, "Record more");
     user.presses(Slot::Steps, "Stop");
-    user.presses(Slot::Steps, "Remove all steps");
+    user.presses(Slot::Steps, "Clear all steps");
     assert!(user.can_press(Slot::Steps, "Start"));
 }
 
@@ -650,7 +650,7 @@ const EVERYTHING: &[&str] = &[
     "24",
     "60",
     "Copy and save",
-    "Record another video",
+    "Record another",
     "Open the folder",
     "Side by side",
     "Stacked",
@@ -662,7 +662,7 @@ const EVERYTHING: &[&str] = &[
     "Record more",
     "machine",
     "Add details of this machine",
-    "Remove all steps",
+    "Clear all steps",
     "Save",
     "Copy as Markdown",
     "remove step 1",
@@ -745,7 +745,9 @@ fn anything_can_be_pressed_in_any_order(cx: &mut TestAppContext) {
             user.calls(call);
         } else {
             let slot = open[chance.below(open.len())];
-            let there: Vec<&str> = EVERYTHING.iter().copied().filter(|label| user.has_in_sight(slot, label)).collect();
+            let mut there: Vec<&str> =
+                EVERYTHING.iter().copied().filter(|label| user.has_in_sight(slot, label)).collect();
+            there.extend(user.title(slot).map(|_| "window-close"));
             if choice == 1 || there.is_empty() {
                 last.push(format!("{slot:?}: drag"));
                 user.drags(slot, (300.0, 220.0), (620.0, 430.0));
@@ -1093,7 +1095,7 @@ fn a_damaged_video_does_not_keep_the_person_waiting(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Stop");
     user.sees(&["Done", "Notice"]);
     assert!(!user.can_press(Slot::Done, "Copied"));
-    user.presses(Slot::Done, "Record another video");
+    user.presses(Slot::Done, "Record another");
     user.sees(&["Notice", "Pick(1)"]);
 }
 
@@ -1334,6 +1336,35 @@ fn a_tool_says_what_it_does_when_the_mouse_rests_on_it(cx: &mut TestAppContext) 
     assert!(user.finds(Slot::Edit, "tooltip Shape").is_none());
     user.rests_on(Slot::Edit, "Shape");
     assert!(user.finds(Slot::Edit, "tooltip Shape").is_some());
+}
+
+/// The system draws the title bars; the app tells it their words and their shade.
+#[gpui_kit::test]
+fn the_title_bar_of_the_system_goes_along_with_the_app(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-title-bar", cx, nothing_wrong);
+    let shades = |user: &User<'_>| user.machine.bars.lock().unwrap().values().copied().collect::<Vec<_>>();
+    user.settings(|settings| settings.appearance = Appearance::Light);
+    user.settle();
+    assert_eq!(shades(&user), [false]);
+    user.settings(|settings| settings.appearance = Appearance::Dark);
+    user.presses(Slot::Home, "Settings");
+    assert_eq!(shades(&user), [true, true]);
+    assert_eq!(user.title(Slot::Preferences), Some("Settings".to_owned()));
+    user.settings(|settings| settings.language = arrodes_core::settings::Language::Vietnamese);
+    user.settle();
+    assert_eq!(user.title(Slot::Preferences), Some("Cài đặt".to_owned()));
+    assert!(user.finds(Slot::Preferences, "window-close").is_none(), "there is only one bar");
+}
+
+/// Where the system draws no title bar the window has one of the app, and it closes the window the same way.
+#[gpui_kit::test]
+fn a_window_without_a_bar_of_the_system_has_one_of_the_app(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-own-bar", cx, nothing_wrong);
+    user.presses(Slot::Home, "Settings");
+    user.loses_its_bar(Slot::Preferences);
+    assert!(user.finds(Slot::Preferences, "window-close").is_some());
+    user.presses(Slot::Preferences, "window-close");
+    user.sees(&["Home"]);
 }
 
 #[gpui_kit::test]

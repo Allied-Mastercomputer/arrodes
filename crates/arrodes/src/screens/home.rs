@@ -7,11 +7,11 @@ use allied_gpui::{
 use arrodes_core::export::RATES;
 use arrodes_core::settings::{hotkey_text, Deed, Settings, Source};
 use gpui_kit::{
-    div, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
+    div, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window,
 };
 
-use super::support::{act, change, keep_out, title_bar};
+use super::support::{act, change, keep_out, title_bar, Titled};
 use crate::studio::{Purpose, Studio};
 use crate::words::Words;
 
@@ -279,8 +279,18 @@ impl HomeScreen {
     }
 }
 
+impl Titled for HomeScreen {
+    fn title(&self, _: &App) -> String {
+        "Arrodes".to_owned()
+    }
+
+    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.emit(HomeEvent::Closed);
+    }
+}
+
 impl Render for HomeScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let words = self.studio.read(cx).words();
@@ -289,9 +299,7 @@ impl Render for HomeScreen {
             .icon_only(Icon::Gear)
             .tone(Tone::Ghost)
             .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Settings)));
-        let title = title_bar("Arrodes", act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Closed)), cx)
-            .action(gear)
-            .minimize(|window, _| window.minimize_window());
+        let title = title_bar(self, window, cx);
         let kinds = Segmented::new(
             "purpose",
             [words.record_video(), words.take_picture()],
@@ -302,6 +310,7 @@ impl Render for HomeScreen {
             }),
         )
         .fill();
+        let kinds = div().flex().items_center().gap(d.row_gap).child(div().flex_1().min_w_0().child(kinds)).child(gear);
         let begin = act(cx, |screen: &mut Self, _, cx| {
             let studio = screen.studio.read(cx);
             let source = studio.settings().source;
@@ -327,7 +336,7 @@ impl Render for HomeScreen {
             self.with_a_video(words, cx).into_any_element()
         };
         WindowFrame::new()
-            .child(title)
+            .children(title)
             .child(
                 div()
                     .id("home")

@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::preferences::gigabytes;
-use super::support::{act, change, cover, hint, title_bar};
+use super::support::{act, change, cover, hint, title_bar, Titled};
 use super::thumbs::{Thumb, Thumbs};
 use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
@@ -455,9 +455,19 @@ fn about(entry: &Entry, thumb: Option<&Thumb>, rescued: bool, words: Words) -> S
     }
 }
 
+impl Titled for LibraryScreen {
+    fn title(&self, cx: &App) -> String {
+        self.studio.read(cx).words().library().to_owned()
+    }
+
+    fn closing(&mut self, window: &mut Window, _: &mut Context<'_, Self>) {
+        window.remove_window();
+    }
+}
+
 impl Render for LibraryScreen {
     #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let studio = self.studio.read(cx);
@@ -566,10 +576,8 @@ impl Render for LibraryScreen {
             let shell = div().absolute().top_0().left_0().size_full().occlude().flex().items_center().justify_center();
             shell.bg(look.color.surface_scrim).child(question)
         });
-        let title = title_bar(words.library(), |window, _| window.remove_window(), cx)
-            .minimize(|window, _| window.minimize_window());
         WindowFrame::new()
-            .child(title)
+            .children(title_bar(self, window, cx))
             .child(top)
             .child(
                 div()

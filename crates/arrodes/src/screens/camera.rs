@@ -15,11 +15,11 @@ use arrodes_core::camera::{Camera, CameraInfo, CameraMode, CameraState, Control,
 use arrodes_core::port::{Seen, GLANCE};
 use arrodes_core::settings::FaceSettings;
 use gpui_kit::{
-    div, img, AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Render, RenderImage, StatefulInteractiveElement, Styled, StyledImage, Task, Window,
+    div, img, AnyElement, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled, StyledImage, Task, Window,
 };
 
-use super::support::{act, change, hint, title_bar, to_clear_image, to_image};
+use super::support::{act, change, hint, title_bar, to_clear_image, to_image, Titled};
 use crate::studio::{face_in, Studio, StudioEvent};
 use crate::words::Words;
 
@@ -447,6 +447,16 @@ impl CameraScreen {
     }
 }
 
+impl Titled for CameraScreen {
+    fn title(&self, cx: &App) -> String {
+        self.studio.read(cx).words().webcam().to_owned()
+    }
+
+    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.emit(CameraClosed);
+    }
+}
+
 impl Render for CameraScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         for old in self.gone.drain(..) {
@@ -454,7 +464,7 @@ impl Render for CameraScreen {
         }
         let look = Look::of(cx).clone();
         let words = self.studio.read(cx).words();
-        let close = || act(cx, |_: &mut Self, _, cx| cx.emit(CameraClosed));
+        let close = act(cx, |_: &mut Self, _, cx| cx.emit(CameraClosed));
         let tabs = Segmented::new(
             "page",
             [words.webcam(), words.picture(), words.look(), words.place()],
@@ -487,9 +497,9 @@ impl Render for CameraScreen {
             .icon(Icon::Check)
             .tone(Tone::Accent)
             .size(ButtonSize::Large)
-            .on_click(close());
+            .on_click(close);
         WindowFrame::new()
-            .child(title_bar(words.webcam(), close(), cx).minimize(|window, _| window.minimize_window()))
+            .children(title_bar(self, window, cx))
             .child(div().flex().flex_1().min_h_0().child(self.stage(words, cx)).child(panel))
             .child(WindowBar::bottom().child(hint(words.kept_for_camera(), cx)).end(done))
     }

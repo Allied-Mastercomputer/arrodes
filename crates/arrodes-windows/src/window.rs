@@ -6,7 +6,9 @@ use arrodes_core::area::Area;
 use arrodes_core::port::OwnWindows;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -138,6 +140,16 @@ impl OwnWindows for AppWindows {
             let _ = PostMessageW(window, WM_LBUTTONUP, WPARAM(0), OUTSIDE);
             let _ = PostMessageW(window, WM_SYSCOMMAND, command, LPARAM(0));
         }
+    }
+
+    fn shade_title_bar(&self, window: isize, dark: bool) {
+        let dark = BOOL::from(dark);
+        let size = u32::try_from(size_of::<BOOL>()).unwrap_or_default();
+        // SAFETY: the pointer and the size describe `dark`, which lives for the call. An older Windows refuses it.
+        let _ = unsafe {
+            let dark = (&raw const dark).cast();
+            DwmSetWindowAttribute(HWND(window as *mut _), DWMWA_USE_IMMERSIVE_DARK_MODE, dark, size)
+        };
     }
 
     fn stand_still(&self, window: isize) {
