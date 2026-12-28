@@ -13,6 +13,9 @@ pub fn mark(side: Pixels, color: Hsla) -> Svg {
     svg().path(MARK).size(side).flex_none().text_color(color)
 }
 
+/// The name the desktop knows the app by. Under Wayland its windows carry it, and the portals ask for it.
+pub const APP_ID: &str = "io.github.AlliedMastercomputer.Arrodes";
+
 /// The mark, and everything the shared package brings.
 pub struct Assets;
 

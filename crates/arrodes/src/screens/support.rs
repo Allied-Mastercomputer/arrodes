@@ -127,6 +127,7 @@ pub fn floating(bounds: Bounds<Pixels>, display: DisplayId) -> WindowOptions {
         is_resizable: false,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some(crate::brand::APP_ID.to_owned()),
         ..WindowOptions::default()
     }
 }

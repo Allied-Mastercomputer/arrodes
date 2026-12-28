@@ -223,18 +223,19 @@ pub fn copy(parts: &[&Path], to: &Path) -> Result<Duration, Fault> {
     }
     let sound = known.iter().all(|(_, sound)| *sound);
     let audio_in =
-        if sound { " appsrc name=audio format=time block=true max-bytes=4000000 ! queue ! mux." } else { "" };
+        if sound { " appsrc name=audio format=time block=true max-bytes=4000000 ! queue ! mux.audio_%u" } else { "" };
+    // every stream names its pad: a source that has no caps yet would take whichever is free
     let out = Line::new(&format!(
-        "appsrc name=video format=time block=true max-bytes=32000000 ! queue ! mux. mp4mux name=mux faststart=true ! filesink name=file{audio_in}"
+        "appsrc name=video format=time block=true max-bytes=32000000 ! queue ! mux.video_%u mp4mux name=mux faststart=true ! filesink name=file{audio_in}"
     ))?;
     out.at("file", to)?;
     let (video, audio) = (out.source("video")?, if sound { Some(out.source("audio")?) } else { None });
     out.state(gst::State::Playing)?;
     let end = Arc::new(AtomicU64::new(0));
     for (part, _) in &known {
-        let audio_out = if sound { " demux. ! queue ! appsink name=audio sync=false" } else { "" };
+        let audio_out = if sound { " demux.audio_0 ! queue ! appsink name=audio sync=false" } else { "" };
         let read = Line::new(&format!(
-            "filesrc name=file ! qtdemux name=demux demux. ! queue ! h264parse ! video/x-h264,stream-format=avc,alignment=au ! appsink name=video sync=false{audio_out}"
+            "filesrc name=file ! qtdemux name=demux demux.video_0 ! queue ! h264parse ! video/x-h264,stream-format=avc,alignment=au ! appsink name=video sync=false{audio_out}"
         ))?;
         read.at("file", part)?;
         let offset = end.load(Ordering::Relaxed);

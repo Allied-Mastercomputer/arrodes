@@ -26,9 +26,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("monitors: {monitors:?}");
     let monitor = *monitors.first().ok_or("no monitor")?;
 
-    let shot = system.screen.capture(monitor.area)?;
-    system.files.save_picture(&shot.picture, &out.join("picture.png"))?;
-    println!("picture: {:?}; clipboard: {:?}", shot.picture, system.clipboard.put_picture(&shot.picture));
+    // GNOME lets only an app whose window has the focus ask for this the first time
+    match system.screen.capture(monitor.area) {
+        Ok(shot) => {
+            println!("picture: {:?}", system.files.save_picture(&shot.picture, &out.join("picture.png")));
+            println!("clipboard: {:?}", system.clipboard.put_picture(&shot.picture));
+        }
+        Err(error) => println!("picture: {error}"),
+    }
     println!("microphone: {:?}", system.microphone.problem(None));
 
     let extras = Extras { microphone: true, system_sound: true, keys: true, clicks: false, webcam: true, halo: false };

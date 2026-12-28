@@ -51,10 +51,12 @@ impl Microphone for DefaultMicrophone {
             .devices()
             .into_iter()
             .filter_map(|device| {
-                // the name the sound server knows it by is the one its source is given
-                let source = device.create_element(None).ok()?;
-                source.find_property("device")?;
-                let id = source.property::<Option<String>>("device")?;
+                // the name of the node is what the source of the sound server is given
+                let id = device.properties().and_then(|about| about.get::<String>("node.name").ok()).or_else(|| {
+                    let source = device.create_element(None).ok()?;
+                    source.find_property("device")?;
+                    source.property::<Option<String>>("device")
+                })?;
                 // what a speaker plays is not a microphone
                 (!id.ends_with(".monitor")).then(|| (id, device.display_name().to_string()))
             })
