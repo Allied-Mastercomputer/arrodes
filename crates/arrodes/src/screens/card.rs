@@ -155,7 +155,7 @@ impl PictureCard {
             Self { studio, work, file, monitor, floating, picture, small, held: None, arriving, leave: None };
         card.stay(false, cx);
         if arriving {
-            card.wait_for_place(cx);
+            Self::wait_for_place(cx);
         }
         cx.subscribe(&card.studio, |card: &mut Self, _, event: &StudioEvent, cx| {
             // it has done its work
@@ -168,7 +168,7 @@ impl PictureCard {
     }
 
     /// Tells where the picture goes as soon as the card has been measured. If the picture never comes, the card shows itself.
-    fn wait_for_place(&self, cx: &mut Context<'_, Self>) {
+    fn wait_for_place(cx: &mut Context<'_, Self>) {
         cx.spawn(async move |card, cx| {
             for turn in 0..PATIENCE {
                 cx.background_executor().timer(POLL).await;

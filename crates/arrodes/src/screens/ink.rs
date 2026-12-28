@@ -1,5 +1,6 @@
 //! Paints a drawing on the screen the way it will be in the file: the same list of things, only with the paths of the interface.
 
+use std::fmt::Write;
 use std::sync::Arc;
 
 use arrodes_common::easel::patch;
@@ -61,33 +62,35 @@ pub struct Inks {
 
 /// What an image depends on: all that lies below it where it stands, and the thing itself.
 fn recipe(below: &[Paint], paint: &Paint, area: Rect) -> String {
-    let touching = below.iter().filter(|other| bounds_of(other).is_none_or(|there| there.overlaps(area)));
+    let touching = below.iter().filter(|other| bounds_of(other).overlaps(area));
     let mut text = String::new();
     for paint in touching.chain([paint]) {
         match paint {
             // the pixels of a picture never change, so where they are says which picture it is
             Paint::Picture { picture, place, opacity } => {
-                text.push_str(&format!("{:p}{place:?}{opacity}", Arc::as_ptr(picture)));
+                let _ = write!(text, "{:p}{place:?}{opacity}", Arc::as_ptr(picture));
             }
             Paint::Surface { path, colour, opacity } => {
-                text.push_str(&format!("{}{colour:?}{opacity}", path.to_svg()));
+                let _ = write!(text, "{}{colour:?}{opacity}", path.to_svg());
             }
             Paint::Line { path, width, dashes, colour, opacity } => {
-                text.push_str(&format!("{}{width}{dashes:?}{colour:?}{opacity}", path.to_svg()));
+                let _ = write!(text, "{}{width}{dashes:?}{colour:?}{opacity}", path.to_svg());
             }
-            Paint::Hidden { .. } | Paint::Larger { .. } => text.push_str(&format!("{paint:?}")),
+            Paint::Hidden { .. } | Paint::Larger { .. } => {
+                let _ = write!(text, "{paint:?}");
+            }
         }
     }
     text
 }
 
-fn bounds_of(paint: &Paint) -> Option<Rect> {
+fn bounds_of(paint: &Paint) -> Rect {
     match paint {
-        Paint::Picture { place, .. } => Some(place.transform_rect_bbox(Rect::new(0.0, 0.0, 1.0, 1.0))),
-        Paint::Hidden { area, .. } => Some(*area),
-        Paint::Larger { area } => Some(area.bounding_box()),
-        Paint::Surface { path, .. } => Some(path.bounding_box()),
-        Paint::Line { path, width, .. } => Some(path.bounding_box().inflate(*width, *width)),
+        Paint::Picture { place, .. } => place.transform_rect_bbox(Rect::new(0.0, 0.0, 1.0, 1.0)),
+        Paint::Hidden { area, .. } => *area,
+        Paint::Larger { area } => area.bounding_box(),
+        Paint::Surface { path, .. } => path.bounding_box(),
+        Paint::Line { path, width, .. } => path.bounding_box().inflate(*width, *width),
     }
 }
 
@@ -108,7 +111,7 @@ impl Inks {
                     colour: colour(*of, *opacity),
                 }),
                 Paint::Picture { .. } | Paint::Hidden { .. } | Paint::Larger { .. } => {
-                    let Some(area) = bounds_of(paint) else { continue };
+                    let area = bounds_of(paint);
                     let alone = matches!(paint, Paint::Picture { .. });
                     let below = if alone { &[] } else { &paints[..at] };
                     let of = recipe(below, paint, area);

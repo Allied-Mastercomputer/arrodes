@@ -701,7 +701,7 @@ impl Desk {
                 let _ = desk.update(cx, |desk, cx| {
                     desk.close(slot, cx);
                     if let PinEvent::Draw(work) = event {
-                        desk.open_drawing(work.clone(), false, cx);
+                        desk.open_drawing((**work).clone(), false, cx);
                     }
                 });
             })
@@ -1018,7 +1018,7 @@ impl Desk {
         self.fly = Some(fly.clone());
         let options = WindowOptions { focus: false, ..options };
         self.open(Slot::Fly, options, cx, move |window, cx| {
-            fly.update(cx, |fly, cx| fly.show(&monitor, &system, window, cx));
+            FlyScreen::show(&monitor, &system, window, cx);
             fly
         });
         true

@@ -63,7 +63,6 @@ impl EditorScreen {
     }
 
     fn flag(
-        &self,
         id: &'static str,
         name: &'static str,
         on: bool,
@@ -113,20 +112,20 @@ impl EditorScreen {
             Page::Hide => words.hide_something(),
         };
         let rows = if let Some(Chosen::Clip(i)) = self.chosen {
-            self.clip_page(edit, i, words, cx)
+            Self::clip_page(edit, i, words, cx)
         } else {
             match self.page {
                 Page::Camera => self.camera_page(edit, film.has_camera, words, cx),
                 Page::Keys => vec![
-                    self.flag("keys", words.pressed_keys(), edit.keys, |edit, on| edit.keys = on, cx),
-                    self.flag("clicks", words.clicks_short(), edit.clicks, |edit, on| edit.clicks = on, cx),
-                    self.flag("halo", words.halo(), edit.halo, |edit, on| edit.halo = on, cx),
-                    self.keys_look(edit, words, cx),
+                    Self::flag("keys", words.pressed_keys(), edit.keys, |edit, on| edit.keys = on, cx),
+                    Self::flag("clicks", words.clicks_short(), edit.clicks, |edit, on| edit.clicks = on, cx),
+                    Self::flag("halo", words.halo(), edit.halo, |edit, on| edit.halo = on, cx),
+                    Self::keys_look(edit, words, cx),
                 ],
                 Page::Zoom => self.zoom_page(edit, words, cx),
                 Page::Sound => vec![
-                    self.volume("mic", words.microphone(), edit.microphone, |edit, to| edit.microphone = to, cx),
-                    self.volume("system", words.system_sound(), edit.system, |edit, to| edit.system = to, cx),
+                    Self::volume("mic", words.microphone(), edit.microphone, |edit, to| edit.microphone = to, cx),
+                    Self::volume("system", words.system_sound(), edit.system, |edit, to| edit.system = to, cx),
                 ],
                 Page::Hide => {
                     let mut rows = vec![hint(words.hide_by_dragging(), cx).into_any_element()];
@@ -173,7 +172,7 @@ impl EditorScreen {
     }
 
     /// How the keys look, and where they stand.
-    fn keys_look(&self, edit: &Edit, words: Words, cx: &Context<'_, Self>) -> AnyElement {
+    fn keys_look(edit: &Edit, words: Words, cx: &Context<'_, Self>) -> AnyElement {
         const LOOKS: [KeysLook; 3] = [KeysLook::Filled, KeysLook::Caps, KeysLook::Plate];
         const SIZES: [KeysSize; 3] = [KeysSize::Small, KeysSize::Medium, KeysSize::Large];
         let look = change(cx, |screen: &mut Self, to: &usize, _, cx| {
@@ -218,7 +217,7 @@ impl EditorScreen {
             .into_any_element()
     }
 
-    fn clip_page(&self, edit: &Edit, clip: usize, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+    fn clip_page(edit: &Edit, clip: usize, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
         let now = edit.clips.get(clip).map_or(1.0, |clip| clip.speed);
         let chosen = SPEEDS.iter().position(|speed| (speed - now).abs() < 0.01).unwrap_or(1);
         let pick = change(cx, move |screen: &mut Self, to: &usize, _, cx| {
@@ -334,14 +333,14 @@ impl EditorScreen {
                 }),
             )
             .into_any_element(),
-            self.flag(
+            Self::flag(
                 "mirrored",
                 words.mirrored(),
                 edit.face_look.mirrored,
                 |edit, on| edit.face_look.mirrored = on,
                 cx,
             ),
-            Self::press("split-face", Icon::Cut, words.from_here_on(), Self::split_face, cx),
+            Self::press("split-face", Icon::Cut, words.elsewhere_from_here(), Self::split_face, cx),
         ]
     }
 
@@ -376,7 +375,7 @@ impl EditorScreen {
             let scales = ChipGroup::new("scale", SCALES.map(|scale| format!("{scale}×")), chosen, pick);
             rows.push(Self::section(words.how_close(), scales, cx));
             let follow = move |edit: &mut Edit, on: bool| edit.zooms[i].middle = (!on).then_some((0.5, 0.5));
-            rows.push(self.flag("follow", words.follow_the_mouse(), zoom.middle.is_none(), follow, cx));
+            rows.push(Self::flag("follow", words.follow_the_mouse(), zoom.middle.is_none(), follow, cx));
             rows.push(hint(words.press_to_look_there(), cx).into_any_element());
             remove = Some(Self::press("remove", Icon::Trash, words.remove_this_zoom(), Self::remove_chosen, cx));
         } else {
@@ -396,7 +395,6 @@ impl EditorScreen {
     }
 
     fn volume(
-        &self,
         id: &'static str,
         name: &'static str,
         now: u32,

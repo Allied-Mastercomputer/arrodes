@@ -234,14 +234,14 @@ impl DrawScreen {
             page = page.child(section(words.size_of_it(), fields, cx));
         }
         if picture {
-            page = page.child(section(words.this_picture(), self.picture_tools(words, cx), cx));
+            page = page.child(section(words.this_picture(), Self::picture_tools(words, cx), cx));
         }
         page = page.child(section(words.arrange(), self.ways(words, cx), cx));
         if self.work.is_sheet() {
             page = page.child(self.sheet_options(words, cx));
         }
         let more = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::TakeOne));
-        let add = act(cx, |screen: &mut Self, _, cx| screen.choose_files(cx));
+        let add = act(cx, |_: &mut Self, _, cx| Self::choose_files(cx));
         // the two stand below what is scrolled, so they are always seen
         div().flex().flex_col().flex_1().min_h_0().gap(d.section_gap).child(page).child(
             // as high as their words, however high the panel is
@@ -274,7 +274,7 @@ impl DrawScreen {
     }
 
     /// What can be done with one picture on the sheet.
-    fn picture_tools(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn picture_tools(words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
         let button =
             |id: &'static str, icon, name: &'static str| Button::new(id, name).icon_only(icon).tone(Tone::Secondary);
         let turn = |by: f64| {
@@ -287,7 +287,7 @@ impl DrawScreen {
             screen.change_picture(
                 |kind| {
                     if let Kind::Picture { flipped, .. } = kind {
-                        *flipped = !*flipped
+                        *flipped = !*flipped;
                     }
                 },
                 cx,
@@ -297,7 +297,7 @@ impl DrawScreen {
             screen.change_picture(
                 |kind| {
                     if let Kind::Picture { tipped, .. } = kind {
-                        *tipped = !*tipped
+                        *tipped = !*tipped;
                     }
                 },
                 cx,
@@ -360,6 +360,7 @@ impl DrawScreen {
     }
 
     fn sheet_options(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
+        const GROUNDS: [Ground; 3] = [Ground::White, Ground::Dark, Ground::None];
         let look = Look::of(cx);
         let order = self.work.order();
         let mut page = div().flex().flex_col().gap(look.density.section_gap);
@@ -383,7 +384,6 @@ impl DrawScreen {
                 page = page.child(section(words.align(), edges, cx));
             }
         }
-        const GROUNDS: [Ground; 3] = [Ground::White, Ground::Dark, Ground::None];
         let ground = change(cx, |screen: &mut Self, to: &usize, _, cx| {
             let ground = GROUNDS[*to];
             screen.change_sheet(|work| work.set_ground(ground), cx);

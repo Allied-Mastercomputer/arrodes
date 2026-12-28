@@ -169,7 +169,7 @@ impl FaceScreen {
             CameraState::Busy => bubble.trouble(Icon::VideoCamera, words.camera_is_busy(), again()),
             CameraState::Forbidden => {
                 let open = act(cx, |screen: &mut Self, _, cx| {
-                    screen.studio.update(cx, |studio, cx| studio.open_camera_privacy(cx));
+                    screen.studio.update(cx, Studio::open_camera_privacy);
                 });
                 let button = Button::new("privacy", words.open_privacy()).size(ButtonSize::Small).tone(Tone::Secondary);
                 let open = button.on_click(open);

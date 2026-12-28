@@ -52,7 +52,7 @@ impl Cameras for WindowsCameras {
 
     fn modes(&self, id: &str) -> PortResult<Vec<CameraMode>> {
         let modes = || -> Result<Vec<CameraMode>> {
-            let Some(open) = Open::new(Some(id), None)? else { return Ok(Vec::new()) };
+            let Some(open) = Open::new(Some(id))? else { return Ok(Vec::new()) };
             let mut modes: Vec<CameraMode> = formats(&open.source)?.into_iter().map(|(mode, _)| mode).collect();
             modes.sort_unstable_by(|a, b| b.cmp(a));
             modes.dedup();
@@ -131,7 +131,8 @@ fn run(camera: &Weak<WindowsCamera>, id: Option<&str>, mode: Option<CameraMode>,
     let mut number = 0;
     let (mut set, mut flicker): (Vec<(Control, Option<i32>)>, Option<Flicker>) = (Vec::new(), None);
     loop {
-        let opened = Open::new(id, Some(mode));
+        let started = |mut open: Open| open.start(mode).map(|()| open);
+        let opened = Open::new(id).and_then(|open| open.map(started).transpose());
         let Some(shared) = camera.upgrade() else { return };
         let open = match opened {
             Ok(Some(open)) => open,
@@ -228,8 +229,8 @@ struct Open {
 }
 
 impl Open {
-    /// `None` when there is no such camera. With `mode` it is started, and this waits for it.
-    fn new(id: Option<&str>, mode: Option<Option<CameraMode>>) -> Result<Option<Self>> {
+    /// `None` when there is no such camera. It is not started yet.
+    fn new(id: Option<&str>) -> Result<Option<Self>> {
         let wish = MediaCaptureInitializationSettings::new()?;
         wish.SetStreamingCaptureMode(StreamingCaptureMode::Video)?;
         wish.SetMemoryPreference(MediaCaptureMemoryPreference::Cpu)?;
@@ -249,13 +250,10 @@ impl Open {
         });
         let Some(source) = color else { return Ok(None) };
         let none = CameraMode { width: 0, height: 0, fps: 0 };
-        let mut open = Self { camera, source, reader: None, mode: none };
-        if let Some(mode) = mode {
-            open.start(mode)?;
-        }
-        Ok(Some(open))
+        Ok(Some(Self { camera, source, reader: None, mode: none }))
     }
 
+    /// Starts it, and waits for that.
     fn start(&mut self, wanted: Option<CameraMode>) -> Result<()> {
         let all = formats(&self.source)?;
         let modes: Vec<CameraMode> = all.iter().map(|(mode, _)| *mode).collect();

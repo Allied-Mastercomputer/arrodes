@@ -305,12 +305,12 @@ impl CameraScreen {
 
     /// What the camera itself can change. A control it does not have is not shown.
     fn picture_page(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        const LAMPS: [Flicker; 2] = [Flicker::Hz50, Flicker::Hz60];
         let mut rows: Vec<AnyElement> =
             self.controls.iter().map(|range| Self::control(*range, words, cx).into_any_element()).collect();
         if rows.is_empty() {
             rows.push(hint(words.nothing_to_set(), cx).into_any_element());
         }
-        const LAMPS: [Flicker; 2] = [Flicker::Hz50, Flicker::Hz60];
         let now = self.studio.read(cx).tuning().flicker;
         let chosen = LAMPS.iter().position(|lamp| *lamp == now).unwrap_or_default();
         let lamps = change(cx, |screen: &mut Self, to: &usize, _, cx| {

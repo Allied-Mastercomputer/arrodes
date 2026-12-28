@@ -103,7 +103,7 @@ impl Render for ShortcutsScreen {
             ))
             .child(Self::keys(
                 words.while_dragging(),
-                &[(words.keep_the_shape(), &["Shift"]), (words.from_the_middle(), &["Alt"])],
+                &[(words.keep_the_shape(), &["Shift"]), (words.around_the_middle(), &["Alt"])],
             ))
             .child(Self::keys(
                 words.in_the_editor(),

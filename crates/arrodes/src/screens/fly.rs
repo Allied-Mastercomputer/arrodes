@@ -36,7 +36,7 @@ fn time(of: Transition) -> Duration {
 
 impl FlyScreen {
     /// Puts its window over the monitor.
-    pub fn show(&self, monitor: &Monitor, system: &System, window: &Window, cx: &App) {
+    pub fn show(monitor: &Monitor, system: &System, window: &Window, cx: &App) {
         keep_out(window, system);
         if let Some(number) = number(window) {
             system.own_windows.let_clicks_through(number, true);

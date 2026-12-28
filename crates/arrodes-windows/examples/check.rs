@@ -47,7 +47,10 @@ mod windows_check {
     pub fn run() -> ExitCode {
         let folder = std::env::temp_dir().join("arrodes-check");
         let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            println!("no folder for the check: {error}");
+            return ExitCode::FAILURE;
+        }
         arrodes_core::log::start(&folder.join("settings.toml"));
         arrodes_windows::stand_firm();
         let system = arrodes_windows::system();
@@ -67,7 +70,8 @@ mod windows_check {
         if let Some(app) = std::env::args().nth(1) {
             part("the app records with its hotkeys", &mut failed, || app_records(Path::new(&app)));
         }
-        for log in ["log.txt"] {
+        {
+            let log = "log.txt";
             println!("---- {log}\n{}", std::fs::read_to_string(folder.join(log)).unwrap_or_default());
         }
         println!("{failed} failed");
@@ -83,7 +87,7 @@ mod windows_check {
         let path = folder.join("picture.png");
         system.files.save_picture(&shot.picture, &path).map_err(text)?;
         system.clipboard.put_picture(&shot.picture).map_err(text)?;
-        system.clipboard.put_files(&[path.clone()]).map_err(text)?;
+        system.clipboard.put_files(std::slice::from_ref(&path)).map_err(text)?;
         let again = system.files.load_picture(&path).map_err(text)?;
         Ok(format!("{} x {}", again.width(), again.height()))
     }
@@ -192,7 +196,7 @@ mod windows_check {
         let said = drive(&mut child);
         let alive = child.try_wait().map_err(text)?;
         let _ = child.kill();
-        let log = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Arrodes").join("log.txt");
+        let log = std::env::var_os("APPDATA").map_or_default(PathBuf::from).join("Arrodes").join("log.txt");
         println!("---- the log of the app\n{}", std::fs::read_to_string(log).unwrap_or_default());
         match alive {
             Some(status) => Err(format!("the app is gone: {status}, after {said:?}")),
@@ -216,11 +220,11 @@ mod windows_check {
         wait(1, "typing")?;
         chord(&[VK_CONTROL, VK_SHIFT, VK_2]);
         wait(10, "stopping")?;
-        let videos =
-            std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos").join("Arrodes");
+        let videos = std::env::var_os("USERPROFILE").map_or_default(PathBuf::from).join("Videos").join("Arrodes");
         let files = std::fs::read_dir(&videos).map_err(|e| format!("{}: {e}", videos.display()))?;
         let names: Vec<String> = files.flatten().map(|file| file.file_name().to_string_lossy().into_owned()).collect();
-        if names.iter().any(|name| name.ends_with(".mp4") && !name.starts_with('.')) {
+        let is_video = |name: &str| Path::new(name).extension().is_some_and(|kind| kind.eq_ignore_ascii_case("mp4"));
+        if names.iter().any(|name| is_video(name) && !name.starts_with('.')) {
             Ok(format!("{names:?}"))
         } else {
             Err(format!("no video in {}: {names:?}", videos.display()))

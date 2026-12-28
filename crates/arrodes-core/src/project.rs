@@ -344,8 +344,8 @@ impl Edit {
             let first = before.filter(|before| *before <= now.source.from).unwrap_or(0);
             source.from = to.clamp(first, now.source.to.saturating_sub(least).max(first));
         } else {
-            let last = after.filter(|after| *after >= now.source.to).unwrap_or(length);
-            source.to = to.clamp((now.source.from + least).min(last), last);
+            let end = after.filter(|after| *after >= now.source.to).unwrap_or(length);
+            source.to = to.clamp((now.source.from + least).min(end), end);
         }
     }
 

@@ -17,7 +17,7 @@ use arrodes_core::drawing::mark::{
 use arrodes_core::drawing::scene::{sign_size, text_size};
 use arrodes_core::drawing::work::Work;
 use arrodes_core::port::{Monitor, PortResult, Program, Screen, Seen, Shot};
-use arrodes_core::project::{Event, Happening, Project, Stretch, Veil, Zoom, CAMERA, EVENTS};
+use arrodes_core::project::{Event, Happening, Project, Stretch, Veil, VeilLook, Zoom, CAMERA, EVENTS};
 use arrodes_core::reshape::Block;
 use arrodes_core::settings::{Language, Source};
 use arrodes_core::steps::Action;
@@ -184,7 +184,7 @@ fn recording() -> Project {
     project.edit.veils.push(Veil {
         name: "Phone number".into(),
         when,
-        look: Default::default(),
+        look: VeilLook::default(),
         left: 0.2,
         top: 0.4,
         width: 0.2,
@@ -193,6 +193,7 @@ fn recording() -> Project {
     project
 }
 
+#[allow(clippy::too_many_lines, reason = "one after another, every screen there is")]
 fn draw_all(album: &mut Album) {
     let look = album.cx.update(|cx| Look::of(cx));
     let part = &look.part;

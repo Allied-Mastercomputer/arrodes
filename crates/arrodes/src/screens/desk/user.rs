@@ -137,7 +137,7 @@ impl<'a> User<'a> {
         let Some(bounds) = self.finds(slot, label) else { return false };
         let window = self.window(slot);
         let room = self.cx.update_window(window, |_, window, _| window.viewport_size()).unwrap();
-        Bounds { origin: Default::default(), size: room }.contains(&bounds.center())
+        Bounds { origin: gpui_kit::Point::default(), size: room }.contains(&bounds.center())
     }
 
     /// Whether something is being answered in the window.

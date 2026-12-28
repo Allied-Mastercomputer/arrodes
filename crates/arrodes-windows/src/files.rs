@@ -124,7 +124,7 @@ impl Files for Explorer {
         let (pixels, kind) = if jpeg {
             let rgba = picture.rgba();
             (
-                rgba.chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect(),
+                rgba.as_chunks::<4>().0.iter().flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect(),
                 image::ExtendedColorType::Rgb8,
             )
         } else {

@@ -45,6 +45,7 @@ pub enum DoneEvent {
     RecordAnother,
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own in the window")]
 pub struct DoneScreen {
     studio: Entity<Studio>,
     path: PathBuf,
@@ -281,6 +282,7 @@ impl DoneScreen {
 }
 
 impl Render for DoneScreen {
+    #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;

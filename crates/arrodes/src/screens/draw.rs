@@ -246,14 +246,14 @@ impl DrawScreen {
             for picture in job.await {
                 let _ = screen.update(cx, |screen, cx| match picture {
                     Ok(picture) => screen.add_picture(picture, cx),
-                    Err(error) => screen.studio.update(cx, |studio, cx| studio.tell(error.to_string(), cx)),
+                    Err(error) => screen.studio.update(cx, |_, cx| Studio::tell(error.to_string(), cx)),
                 });
             }
         })
         .detach();
     }
 
-    fn choose_files(&mut self, cx: &mut Context<'_, Self>) {
+    fn choose_files(cx: &mut Context<'_, Self>) {
         let options = gpui_kit::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None };
         let answer = cx.prompt_for_paths(options);
         cx.spawn(async move |screen, cx| {
@@ -422,7 +422,7 @@ impl DrawScreen {
             }
             Some(Drag::Frame { side, from, before }) => {
                 let to = self.at(event.position);
-                let frame = stage::pull_frame(before, side, to - from, self.ratio, self.work.whole());
+                let frame = pull_frame(before, side, to - from, self.ratio, self.work.whole());
                 if self.crop.is_some() {
                     self.crop = Some(frame);
                 } else {
@@ -625,7 +625,7 @@ impl DrawScreen {
             (false, "enter") if self.crop.is_some() => self.agree_crop(cx),
             // the tools over the desktop are done with one key
             (false, "enter") if self.place != Place::Window && self.work.hand.sheet.chosen().is_empty() => {
-                self.copy(cx)
+                self.copy(cx);
             }
             (false, "enter") => {
                 let one = self.work.hand.sheet.only_chosen().map(|(id, _)| id);

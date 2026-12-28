@@ -19,8 +19,8 @@ impl<'a> Walk<'a> {
     fn new(name: &str, cx: &'a mut TestAppContext) -> Self {
         let (desk, studio) = cx.update(|cx| {
             allied_gpui::init(cx).unwrap();
-            let (mut system, places) = (system(&std::sync::Arc::new(Asked::default())), places(name));
-            system.screen = std::sync::Arc::new(Desktop);
+            let (mut system, places) = (system(&Arc::new(Asked::default())), places(name));
+            system.screen = Arc::new(Desktop);
             let studio = cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx));
             studio.update(cx, |studio, cx| {
                 studio.change_settings(|settings| settings.knows_tray = true, cx);
@@ -85,7 +85,7 @@ impl<'a> Walk<'a> {
 
 fn work() -> Work {
     let shot = Desktop::whole();
-    Work::of_shot(std::sync::Arc::new(shot), REGION, true).unwrap()
+    Work::of_shot(Arc::new(shot), REGION, true).unwrap()
 }
 
 #[gpui_kit::test]

@@ -301,7 +301,7 @@ impl RecordBar {
     /// The size and shape of a region that is not recorded yet.
     fn shape(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
         let look = Look::of(cx);
-        let area = self.studio.read(cx).plan().map(|plan| plan.area).unwrap_or_default();
+        let area = self.studio.read(cx).plan().map_or_default(|plan| plan.area);
         let is = |width: u32, height: u32| area.width * height == area.height * width;
         let chosen = SHAPES.iter().position(|(_, width, height)| is(*width, *height)).map_or(0, |i| i + 1);
         let names = std::iter::once(words.free()).chain(SHAPES.iter().map(|(name, ..)| *name));
@@ -574,8 +574,8 @@ impl RecordBar {
                     .detail(words.still_recording()),
             );
         }
-        if let Some(number) = Some(studio.marks()).filter(|_| self.marked.is_some()) {
-            notes.push(ScreenNote::done(words.marked(number)));
+        if self.marked.is_some() {
+            notes.push(ScreenNote::done(words.marked(studio.marks())));
         }
         notes
     }
@@ -607,6 +607,7 @@ fn beside(area: Area, bar: Area, monitor: Area, gap: i32) -> Area {
 }
 
 impl Render for RecordBar {
+    #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let studio = self.studio.read(cx);

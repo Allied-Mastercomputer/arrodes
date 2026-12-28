@@ -182,9 +182,9 @@ impl Pot<'_> {
         self.paints.push(Paint::Surface { path, colour, opacity: self.mark.style.opacity });
     }
 
-    fn line(&mut self, path: BezPath, width: f64, dashed: bool) {
+    fn line(&mut self, path: BezPath, width: f64, broken: bool) {
         let style = &self.mark.style;
-        let dashes = dashed.then_some((width * 3.0, width * 2.5));
+        let dashes = broken.then_some((width * 3.0, width * 2.5));
         self.paints.push(Paint::Line { path, width, dashes, colour: style.colour, opacity: style.opacity });
     }
 
@@ -281,7 +281,7 @@ pub fn paints(mark: &Mark, writer: &dyn Writer) -> Vec<Paint> {
             }
         }
         Kind::Hide { look: HideLook::Black, block } => {
-            pot.surface(standing(block) * path(around_zero(block.size)), BLACK)
+            pot.surface(standing(block) * path(around_zero(block.size)), BLACK);
         }
         Kind::Hide { look, block } => pot.paints.push(Paint::Hidden { look: *look, area: straight(block) }),
         Kind::Stress { look: StressLook::Magnifier, block } => {
@@ -441,8 +441,8 @@ mod tests {
     #[test]
     fn a_highlighter_that_crosses_itself_is_one_surface() {
         let points = [(0.0, 0.0), (80.0, 80.0), (80.0, 0.0), (0.0, 80.0)].map(Point::from).to_vec();
-        let paints = paints(&mark(Kind::Pen { highlighter: true, points }), &Squares);
-        assert!(matches!(paints.as_slice(), [Paint::Surface { opacity, .. }] if (*opacity - HIGHLIGHT).abs() < 1e-9));
+        let drawn = paints(&mark(Kind::Pen { highlighter: true, points }), &Squares);
+        assert!(matches!(drawn.as_slice(), [Paint::Surface { opacity, .. }] if (*opacity - HIGHLIGHT).abs() < 1e-9));
     }
 
     #[test]

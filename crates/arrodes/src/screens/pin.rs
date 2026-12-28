@@ -24,7 +24,7 @@ pub enum PinEvent {
     /// It is not wanted any more.
     Gone,
     /// To be drawn on, in a window of its own.
-    Draw(Work),
+    Draw(Box<Work>),
 }
 
 pub struct PinScreen {
@@ -88,7 +88,7 @@ impl Render for PinScreen {
         let copy = act(cx, |screen: &mut Self, _, cx| {
             screen.studio.update(cx, |studio, cx| studio.copy_work(&screen.work, cx));
         });
-        let draw = act(cx, |screen: &mut Self, _, cx| cx.emit(PinEvent::Draw(screen.work.clone())));
+        let draw = act(cx, |screen: &mut Self, _, cx| cx.emit(PinEvent::Draw(Box::new(screen.work.clone()))));
         let away = act(cx, |_: &mut Self, _, cx| cx.emit(PinEvent::Gone));
         let tools = Toolbar::new()
             .framed()

@@ -218,7 +218,7 @@ impl EditorScreen {
                     width: along(face.width),
                 });
             }
-            let events = library.read_text(&folder.join(EVENTS)).map(|text| Event::read_all(&text)).unwrap_or_default();
+            let events = library.read_text(&folder.join(EVENTS)).map_or_default(|text| Event::read_all(&text));
             Some(Film { project, events, has_camera, strip: Vec::new(), microphone: Vec::new(), system: Vec::new() })
         });
         let folder = self.folder.clone();
@@ -409,7 +409,7 @@ impl EditorScreen {
         let studio = self.studio.clone();
         cx.spawn(async move |_, cx| {
             if let Err(error) = job.await {
-                studio.update(cx, |studio, cx| studio.tell(error.to_string(), cx));
+                studio.update(cx, |_, cx| Studio::tell(error.to_string(), cx));
             }
         })
         .detach();

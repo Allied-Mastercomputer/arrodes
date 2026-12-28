@@ -174,8 +174,11 @@ impl DrawScreen {
         let mut all: Vec<AnyElement> = band.into_iter().collect();
         let chosen = hand.sheet.chosen();
         if chosen.len() > 1 {
-            let rooms: Vec<Rect> =
-                chosen.iter().filter_map(|id| hand.sheet.get(*id)).map(|mark| mark.bounds()).collect();
+            let rooms: Vec<Rect> = chosen
+                .iter()
+                .filter_map(|id| hand.sheet.get(*id))
+                .map(arrodes_core::drawing::mark::Mark::bounds)
+                .collect();
             all.extend(rooms.iter().map(|room| SelectionFrame::new(ink::bounds(view, *room)).into_any_element()));
         }
         if let Some((_, mark)) = hand.sheet.only_chosen().filter(|(_, mark)| self.words.is_none() && !mark.fast) {
@@ -290,7 +293,7 @@ impl DrawScreen {
             .justify_center()
             .bg(Look::of(cx).color.surface_scrim)
             .invisible()
-            .group_drag_over::<ExternalPaths>("drop", |note| note.visible())
+            .group_drag_over::<ExternalPaths>("drop", Styled::visible)
             .child(ScreenNote::new(words.let_go_to_add()).mark(Icon::Plus, NoteTone::Success))
     }
 
@@ -327,7 +330,7 @@ impl DrawScreen {
             let small = |id: &'static str, label: &'static str, icon| {
                 Button::new(id, label).icon(icon).tone(Tone::Secondary).size(ButtonSize::Small)
             };
-            let add = act(cx, |screen: &mut Self, _, cx| screen.choose_files(cx));
+            let add = act(cx, |_: &mut Self, _, cx| Self::choose_files(cx));
             let take = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::TakeOne));
             let state = FloatingCard::new(words.put_pictures_here(), words.put_pictures_hint())
                 .action(small("add-first", words.add_picture(), Icon::Plus).on_click(add))

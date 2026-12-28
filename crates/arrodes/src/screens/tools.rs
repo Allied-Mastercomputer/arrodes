@@ -276,7 +276,7 @@ const HIDES: [HideLook; 3] = [HideLook::Blur, HideLook::Blocks, HideLook::Black]
 const STRESSES: [StressLook; 3] = [StressLook::DimRest, StressLook::DimRound, StressLook::Magnifier];
 const PICTURES: [PictureLook; 3] = [PictureLook::Plain, PictureLook::Framed, PictureLook::Shadow];
 
-fn at<T: PartialEq>(all: &[T], one: T) -> usize {
+fn at<T: PartialEq + Copy>(all: &[T], one: T) -> usize {
     all.iter().position(|other| *other == one).unwrap_or_default()
 }
 
@@ -509,7 +509,7 @@ fn more<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Option<Menu> {
         .child(flag("shadow", words.shadow(), Icon::Square, mark.style.shadow, |style, on| style.shadow = on));
     if lines {
         menu = menu.child(flag("dashed", words.dashed_line(), Icon::Ellipsis, mark.style.dashed, |style, on| {
-            style.dashed = on
+            style.dashed = on;
         }));
     }
     Some(

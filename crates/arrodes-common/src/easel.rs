@@ -167,12 +167,13 @@ fn enlarge(picture: &mut Bitmap, area: kurbo::Ellipse) -> Option<()> {
 fn put(picture: &mut Bitmap, other: &Bitmap, place: Affine, opacity: f64, mask: Option<&Mask>) {
     let (width, height) = (other.width(), other.height());
     let place = place * Affine::scale_non_uniform(1.0 / f64::from(width), 1.0 / f64::from(height));
-    let [a, b, c, d, e, f] = place.as_coeffs().map(narrow);
+    let [scale_x, skew_y, skew_x, scale_y, left, top] = place.as_coeffs().map(narrow);
+    let place = Transform::from_row(scale_x, skew_y, skew_x, scale_y, left, top);
     let paint = PixmapPaint { opacity: narrow(opacity), quality: FilterQuality::Bicubic, ..PixmapPaint::default() };
     let (across, down) = (picture.width(), picture.height());
     let Some(other) = PixmapRef::from_bytes(other.bgra(), width, height) else { return };
     let Some(mut canvas) = PixmapMut::from_bytes(picture.bgra_mut(), across, down) else { return };
-    canvas.draw_pixmap(0, 0, other, &paint, Transform::from_row(a, b, c, d, e, f), mask);
+    canvas.draw_pixmap(0, 0, other, &paint, place, mask);
 }
 
 /// Puts a picture where `place` moves the square from 0 to 1, and only shows what lies inside of `shape`.
@@ -221,14 +222,13 @@ pub fn paint(picture: &mut Bitmap, paints: &[Paint]) {
 /// The part of a picture that one paint changes, with all that lies below it. Without a `ground` it is clear around the paint.
 #[must_use]
 pub fn patch(ground: Option<&Bitmap>, below: &[Paint], this: &Paint, area: Rect) -> Option<(Area, Bitmap)> {
-    let area = match ground {
-        Some(ground) => pixels_of(area, ground)?,
-        None => {
-            #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
-            let corner = |x: f64, y: f64| (x as i32, y as i32);
-            let area = area.expand();
-            Area::between(corner(area.x0, area.y0), corner(area.x1, area.y1))
-        }
+    let area = if let Some(ground) = ground {
+        pixels_of(area, ground)?
+    } else {
+        #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of i32")]
+        let corner = |x: f64, y: f64| (x as i32, y as i32);
+        let area = area.expand();
+        Area::between(corner(area.x0, area.y0), corner(area.x1, area.y1))
     };
     // what is seen larger comes from inside of its own place, so the part holds all that is needed
     let mut part = match ground {

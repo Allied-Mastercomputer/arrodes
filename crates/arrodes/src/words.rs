@@ -22,6 +22,7 @@ macro_rules! words {
             )+
 
             #[cfg(test)]
+            #[allow(clippy::large_stack_arrays, reason = "it is borrowed for good, and never on the stack")]
             const ALL: &'static [(&'static str, &'static str, &'static str)] = &[$((stringify!($name), $vi, $en)),+];
         }
     };
@@ -157,7 +158,7 @@ words! {
     theme: "Bộ màu", "Theme";
     look_of_the_app: "Giao diện", "Look";
     mirror: "Lật gương", "Mirror";
-    from_any_app: "Từ mọi app", "From any app";
+    in_any_app: "Từ mọi app", "From any app";
     as_at_first: "Như ban đầu", "As at first";
     file_names: "Tên file", "Names";
     video: "Video", "Video";
@@ -515,7 +516,7 @@ words! {
     no_camera_recorded: "Bản quay này không có camera", "No camera was recorded";
     no_face_here: "Không có khuôn mặt ở đoạn này. Di vạch đỏ tới đoạn có", "There is no face here. Move the red line to a part with one";
     show_in_this_part: "Hiện ở đoạn này", "Show in this part";
-    from_here_on: "Từ đây đổi chỗ khác", "Another place from here on";
+    elsewhere_from_here: "Từ đây đổi chỗ khác", "Another place from here on";
     how_close: "Phóng to mức nào", "How close";
     follow_the_mouse: "Theo con chuột", "Follow the mouse";
     press_to_look_there: "Bấm vào ảnh để phóng to đúng chỗ đó", "Press the picture to look right there";
@@ -583,7 +584,7 @@ words! {
     text_cursor: "Con trỏ chữ", "Text cursor";
     in_words_does: "Bấm đúp để mở lại", "Double click to open them again";
     keep_the_shape: "Giữ tỉ lệ, hoặc đường thẳng", "Keep the shape, or a straight line";
-    from_the_middle: "Từ giữa ra", "From the middle";
+    around_the_middle: "Từ giữa ra", "From the middle";
     move_by_one: "Dịch một điểm", "Move by one";
     move_by_ten: "Dịch mười điểm", "Move by ten";
     press_f1: "Bấm F1 ở bất kỳ cửa sổ nào để mở lại", "Press F1 in any window to come back here";
@@ -1005,11 +1006,10 @@ impl Words {
         let (vi, en) = match deed {
             Deed::Picture => return self.take_a_picture(),
             Deed::Video => return self.record_or_stop(),
-            Deed::Replay => return self.deed(deed),
             Deed::LastRegion => ("Chụp lại vùng lần trước", "Capture the last region again"),
             Deed::HideKeys => ("Ẩn phím khi gõ mật khẩu", "Hide keys while typing a password"),
             Deed::Pause => ("Tạm dừng, hoặc quay tiếp", "Pause, or go on"),
-            Deed::Draw | Deed::Mark | Deed::Steps => return self.deed(deed),
+            Deed::Replay | Deed::Draw | Deed::Mark | Deed::Steps => return self.deed(deed),
         };
         match self.0 {
             Language::Vietnamese => vi,

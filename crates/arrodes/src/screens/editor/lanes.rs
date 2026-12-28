@@ -140,6 +140,7 @@ impl EditorScreen {
         blocks
     }
 
+    #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
     pub(super) fn timeline(&self, words: Words, cx: &Context<'_, Self>) -> WindowPanel {
         let panel = WindowPanel::new(PanelSide::Bottom);
         let Some(film) = &self.film else { return panel };
@@ -230,7 +231,7 @@ impl EditorScreen {
             (Icon::Sound, words.system_short(), &film.system, edit.system),
         ] {
             if !levels.is_empty() {
-                let wave = TimelineWave::new(self.levels(edit, levels, film.project.length)).muted(volume == 0);
+                let wave = TimelineWave::new(Self::levels(edit, levels, film.project.length)).muted(volume == 0);
                 rows.push(TimelineRow::new(icon, name).child(wave));
             }
         }
@@ -249,7 +250,7 @@ impl EditorScreen {
     }
 
     /// How loud it is along the video: what was cut out is not shown.
-    fn levels(&self, edit: &Edit, levels: &[f32], recorded: u64) -> Vec<f32> {
+    fn levels(edit: &Edit, levels: &[f32], recorded: u64) -> Vec<f32> {
         let (count, length) = (levels.len() as u64, edit.length());
         (0..count)
             .map(|i| {

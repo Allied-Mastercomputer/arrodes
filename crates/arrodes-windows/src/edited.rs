@@ -37,7 +37,7 @@ const TICKS_PER_MILLI: i64 = 10_000;
 /// Bytes of one moment of sound: 16 bits for each channel.
 const MOMENT: usize = CHANNELS as usize * 2;
 /// Further ahead than this it is quicker to jump than to read all that lies between.
-const JUMP: i64 = 3 * TICKS_PER_SECOND as i64;
+const JUMP: i64 = 3 * TICKS_PER_SECOND.cast_signed();
 
 fn failed(error: Error) -> PortError {
     PortError::failed("video", error)
@@ -205,7 +205,7 @@ fn bytes_of(sample: &IMFSample) -> Result<Vec<u8>> {
 
 fn moments(ticks: i64) -> i64 {
     // whole seconds first, so nothing runs over
-    ticks * i64::from(RATE / 100) / (TICKS_PER_SECOND as i64 / 100)
+    ticks * i64::from(RATE / 100) / (TICKS_PER_SECOND.cast_signed() / 100)
 }
 
 impl Sounds {
@@ -263,7 +263,7 @@ impl Parts {
             camera: camera.is_file().then(|| Pictures::open(&camera)).and_then(|camera| {
                 camera
                     .inspect_err(|error| {
-                        arrodes_core::log::note(format_args!("the camera's part is unreadable: {error}"))
+                        arrodes_core::log::note(format_args!("the camera's part is unreadable: {error}"));
                     })
                     .ok()
             }),

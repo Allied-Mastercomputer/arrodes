@@ -151,7 +151,7 @@ pub enum StudioEvent {
     /// There is a picture. `edit`: the tools are wanted next, and nothing is kept before the person says so; else it is kept the
     /// way the settings say.
     Captured {
-        work: Work,
+        work: Box<Work>,
         /// The file that holds it, when there is one.
         file: Option<PathBuf>,
         edit: bool,
@@ -203,6 +203,7 @@ pub enum Warning {
 
 /// A recording from its plan to its file.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own")]
 struct Recording {
     session: Session,
     plan: Option<RecordPlan>,
@@ -243,6 +244,7 @@ struct Watching {
     _following: Task<()>,
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own")]
 pub struct Studio {
     system: System,
     shell: Box<dyn Shell>,
@@ -513,13 +515,25 @@ impl Studio {
     /// Puts a text where it can be pasted.
     pub fn copy_text(&mut self, text: &str, cx: &mut Context<'_, Self>) {
         let (clipboard, text) = (self.system.clipboard.clone(), text.to_owned());
-        Self::work(cx, move || clipboard.put_text(&text), |_, done, cx| drop(Self::report(done, cx)));
+        Self::work(
+            cx,
+            move || clipboard.put_text(&text),
+            |_, done, cx| {
+                Self::report(done, cx);
+            },
+        );
     }
 
     /// Opens the settings of the system in which the camera is allowed.
     pub fn open_camera_privacy(&mut self, cx: &mut Context<'_, Self>) {
         let files = self.system.files.clone();
-        Self::work(cx, move || files.open_camera_privacy(), |_, done, cx| drop(Self::report(done, cx)));
+        Self::work(
+            cx,
+            move || files.open_camera_privacy(),
+            |_, done, cx| {
+                Self::report(done, cx);
+            },
+        );
     }
 
     /// The area when nothing is left to pick.
@@ -761,7 +775,7 @@ impl Studio {
             // its card says it
             AfterPicture::Save => (false, Some(self.write_work(&work, false, cx))),
         };
-        cx.emit(StudioEvent::Captured { work, file, edit });
+        cx.emit(StudioEvent::Captured { work: Box::new(work), file, edit });
     }
 
     /// Opens a picture file to be marked up.
@@ -772,7 +786,8 @@ impl Studio {
             move || files.load_picture(&path),
             |_, picture, cx| {
                 if let Some(picture) = Self::report(picture, cx) {
-                    cx.emit(StudioEvent::Captured { work: Work::of_picture(picture), file: Some(file), edit: true });
+                    let work = Box::new(Work::of_picture(picture));
+                    cx.emit(StudioEvent::Captured { work, file: Some(file), edit: true });
                 }
             },
         );
@@ -786,7 +801,7 @@ impl Studio {
         };
         Self::work(cx, job, |studio, copied, cx| {
             if Self::report(copied, cx).is_some() {
-                studio.answer(studio.words().copied_no_file(), Next::Nothing, cx);
+                Self::answer(studio.words().copied_no_file(), Next::Nothing, cx);
             }
         });
     }
@@ -809,7 +824,7 @@ impl Studio {
                     studio.unsaved = false;
                     if told {
                         let next = Next::Folder(studio.picture_folder().to_owned());
-                        studio.answer(studio.words().picture_saved(), next, cx);
+                        Self::answer(studio.words().picture_saved(), next, cx);
                     }
                     studio.refresh_library(cx);
                 }
@@ -1151,7 +1166,7 @@ impl Studio {
         Self::work(cx, job, |studio, written, cx| {
             let written = Self::report(written, cx);
             if written.is_some() {
-                studio.answer(studio.words().video_ready(), Next::Folder(studio.video_folder().to_owned()), cx);
+                Self::answer(studio.words().video_ready(), Next::Folder(studio.video_folder().to_owned()), cx);
                 studio.refresh_library(cx);
             }
             then(studio, written, cx);
@@ -1319,10 +1334,10 @@ impl Studio {
         Self::work(
             cx,
             move || turn.act(|| clipboard.put_text(&text)),
-            move |studio, copied, cx| {
+            move |_, copied, cx| {
                 let copied = Self::report(copied, cx).is_some();
                 if copied {
-                    studio.answer(said, Next::Nothing, cx);
+                    Self::answer(said, Next::Nothing, cx);
                 }
                 then(copied, cx);
             },
@@ -1342,7 +1357,7 @@ impl Studio {
         };
         Self::work(cx, job, |studio, saved, cx| {
             if Self::report(saved, cx).is_some() {
-                studio.answer(studio.words().steps_saved(), Next::Folder(studio.picture_folder().to_owned()), cx);
+                Self::answer(studio.words().steps_saved(), Next::Folder(studio.picture_folder().to_owned()), cx);
                 studio.refresh_library(cx);
             }
         });
@@ -1479,7 +1494,7 @@ impl Studio {
     pub fn copy_entry(&mut self, entry: &Entry, cx: &mut Context<'_, Self>) {
         let (system, path, kind, turn) = (self.system.clone(), entry.path.clone(), entry.kind, self.copies.take());
         let job = move || {
-            if kind == library::Kind::Picture {
+            if kind == Kind::Picture {
                 let picture = system.files.load_picture(&path)?;
                 turn.act(|| system.clipboard.put_picture(&picture))
             } else {
@@ -1488,7 +1503,7 @@ impl Studio {
         };
         Self::work(cx, job, |studio, copied, cx| {
             if Self::report(copied, cx).is_some() {
-                studio.answer(studio.words().copied_files(1), Next::Nothing, cx);
+                Self::answer(studio.words().copied_files(1), Next::Nothing, cx);
             }
         });
     }
@@ -1507,7 +1522,7 @@ impl Studio {
             move |studio, copied, cx| {
                 let copied = Self::report(copied, cx).is_some();
                 if copied {
-                    studio.answer(studio.words().copied_files(count), Next::Nothing, cx);
+                    Self::answer(studio.words().copied_files(count), Next::Nothing, cx);
                 }
                 then(copied, cx);
             },
@@ -1556,7 +1571,7 @@ impl Studio {
         });
         self.leaving.push((paths, going));
         cx.emit(StudioEvent::LibraryChanged);
-        self.answer(self.words().thrown_away(count), Next::Undo, cx);
+        Self::answer(self.words().thrown_away(count), Next::Undo, cx);
     }
 
     /// Takes back what was thrown away last.
@@ -1682,7 +1697,7 @@ impl Studio {
         cx.emit(StudioEvent::SettingsChanged);
         if !self.refused.contains(&deed) && !self.settings.hotkeys.get(deed).is_empty() {
             let keys = hotkey_text(self.settings.hotkeys.get(deed));
-            self.answer(self.words().keys_changed(&keys, deed), Next::Nothing, cx);
+            Self::answer(self.words().keys_changed(&keys, deed), Next::Nothing, cx);
         }
         Ok(())
     }
@@ -1818,12 +1833,12 @@ impl Studio {
     }
 
     /// Tells the person that something did not work.
-    pub fn tell(&mut self, text: String, cx: &mut Context<'_, Self>) {
+    pub fn tell(text: String, cx: &mut Context<'_, Self>) {
         cx.emit(StudioEvent::Notice(Notice::Failed(text)));
     }
 
     /// Says in the window at hand that something went well.
-    pub fn answer(&self, text: impl Into<String>, next: Next, cx: &mut Context<'_, Self>) {
+    pub fn answer(text: impl Into<String>, next: Next, cx: &mut Context<'_, Self>) {
         cx.emit(StudioEvent::Notice(Notice::Done(Answer { text: text.into(), next })));
     }
 

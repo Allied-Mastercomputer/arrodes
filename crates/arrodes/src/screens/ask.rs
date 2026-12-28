@@ -129,7 +129,7 @@ impl Render for AskScreen {
         });
         let question = Question::new(icon, title, detail)
             .tone(tone)
-            .when_some(never, |question, never| question.child(never))
+            .when_some(never, ParentElement::child)
             .answer(Button::new("no", no).tone(Tone::Secondary).on_click(answer(false)))
             .answer(Button::new("yes", yes).tone(last).on_click(answer(true)));
         let monitor = self.monitor.area;

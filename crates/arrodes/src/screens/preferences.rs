@@ -391,7 +391,7 @@ impl PreferencesScreen {
             };
             let name = theme.name;
             let pick = act(cx, move |screen: &mut Self, _, cx| {
-                screen.set(|settings| settings.theme = name.to_owned(), cx);
+                screen.set(|settings| name.clone_into(&mut settings.theme), cx);
             });
             MediaTile::new(name, sample, theme_name(name), pick).selected(now == name)
         });
@@ -624,7 +624,7 @@ impl PreferencesScreen {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().text(&look.text.label_13_strong).child(words.from_any_app()))
+            .child(div().text(&look.text.label_13_strong).child(words.in_any_app()))
             .child(Button::new("as-at-first", words.as_at_first()).tone(Tone::Link).on_click(first));
         vec![
             hint(words.click_hotkey(), cx).into_any_element(),
@@ -784,7 +784,7 @@ fn theme_name(name: &str) -> String {
     }
     let word = |word: &str| {
         let mut letters = word.chars();
-        letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default()
+        letters.next().map_or_default(|first| first.to_uppercase().chain(letters).collect::<String>())
     };
     name.split('-').map(word).collect::<Vec<_>>().join(" ")
 }

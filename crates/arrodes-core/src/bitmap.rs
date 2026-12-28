@@ -58,7 +58,7 @@ impl Bitmap {
     /// From pixels with red first; `None` when there are not as many as the size says.
     #[must_use]
     pub fn from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Self> {
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         Self::new(width, height, rgba)

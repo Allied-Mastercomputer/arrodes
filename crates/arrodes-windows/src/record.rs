@@ -185,7 +185,7 @@ impl Sink for SingleFile {
     }
 
     fn close(&mut self) -> Result<(), Error> {
-        self.encoder.take().map_or(Ok(()), |encoder| encoder.finish())
+        self.encoder.take().map_or(Ok(()), VideoWriter::finish)
     }
 }
 
@@ -360,7 +360,7 @@ impl Pipeline {
         if let (Some(tracks), Some(now)) = (self.tracks.as_mut(), now) {
             match &heard {
                 input::Heard::Keys { press, .. } if self.extras.keys && self.mixer.takes(press) => {
-                    tracks.keys(now, press)
+                    tracks.keys(now, press);
                 }
                 input::Heard::Keys { .. } => {}
                 input::Heard::Down(place) => {
@@ -785,24 +785,23 @@ impl Capture {
                 return Err(PortError::failed("video file", "it cannot be written any more"));
             };
             let flags = (pipeline, ground.clone());
-            match app {
-                Some(app) => begin(windows_capture::window::Window::from_raw_hwnd(handle(app).0), fps, menus(), flags),
-                None => {
-                    let monitor = windows_capture::monitor::Monitor::from_raw_hmonitor(monitor.id as *mut _);
-                    begin(monitor, fps, SecondaryWindowSettings::Default, flags)
-                }
+            if let Some(app) = app {
+                begin(windows_capture::window::Window::from_raw_hwnd(handle(app).0), fps, menus(), flags)
+            } else {
+                let monitor = windows_capture::monitor::Monitor::from_raw_hmonitor(monitor.id as *mut _);
+                begin(monitor, fps, SecondaryWindowSettings::Default, flags)
             }
         };
         let line = Arc::new(Mutex::new(Line { control: Some(connect()?), cut: false, over: false }));
         let (watched, told) = (Arc::downgrade(&line), problems.clone());
         std::thread::spawn(move || keep_alive(&watched, app, &told, connect));
-        let (mixed, lost, failed) = (pipeline.clone(), problems.clone(), problems.clone());
+        let (heard, lost, failed) = (pipeline.clone(), problems.clone(), problems.clone());
         let sound = Sound::start(
             (extras.microphone, chosen),
             extras.system_sound,
             app.filter(|app| app.own_sound).map(|app| app.process),
             move |microphone, system, samples| {
-                if let Err(error) = lock(&mixed).sound(microphone, system, samples) {
+                if let Err(error) = lock(&heard).sound(microphone, system, samples) {
                     lost.note(format!("sound was lost: {error}"));
                 }
             },
@@ -1108,7 +1107,7 @@ fn made(path: PathBuf, raw: bool, (width, height, fps): (u32, u32, u32), length:
     if !raw {
         return Ok(path);
     }
-    let folder = path.parent().map(Path::to_owned).unwrap_or_default();
+    let folder = path.parent().map_or_default(Path::to_owned);
     let project = Project::new(width, height, fps, arrodes_core::project::millis(length));
     let text = serde_json::to_string_pretty(&project).map_err(|e| PortError::failed("project", e))?;
     std::fs::write(Project::file(&folder), text).map_err(|e| PortError::failed("project", e))?;

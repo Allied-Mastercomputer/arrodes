@@ -123,6 +123,7 @@ impl FaceShape {
 /// How the face is drawn, wherever it stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a switch of its own")]
 pub struct FaceLook {
     pub shape: FaceShape,
     /// Hundredths of half the shorter side; a round one takes no notice of it.

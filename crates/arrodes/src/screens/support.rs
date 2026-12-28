@@ -51,7 +51,7 @@ pub fn to_image(picture: &Bitmap) -> Arc<RenderImage> {
 /// as they are.
 pub fn to_clear_image(picture: &Bitmap) -> Arc<RenderImage> {
     let mut picture = picture.clone();
-    for pixel in picture.bgra_mut().chunks_exact_mut(4) {
+    for pixel in picture.bgra_mut().as_chunks_mut::<4>().0 {
         let cover = u16::from(pixel[3]);
         if (1..255).contains(&cover) {
             for part in &mut pixel[..3] {

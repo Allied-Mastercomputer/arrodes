@@ -369,7 +369,7 @@ impl ChooseScreen {
     }
 
     /// One app: the whole of it or a part, right on its picture.
-    fn closer(&self, closer: &Closer, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn closer(closer: &Closer, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let area = closer.program.area;
         let whole = Rect::new(0.0, 0.0, f64::from(area.width), f64::from(area.height));
@@ -442,7 +442,7 @@ impl ChooseScreen {
     }
 
     /// Above the picture of one app: back to all, its name, and how much of it is taken.
-    fn closer_bar(&self, closer: &Closer, words: Words, cx: &Context<'_, Self>) -> WindowBar {
+    fn closer_bar(closer: &Closer, words: Words, cx: &Context<'_, Self>) -> WindowBar {
         let look = Look::of(cx);
         let back = act(cx, |screen: &mut Self, _, cx| {
             screen.closer = None;
@@ -603,27 +603,26 @@ impl Render for ChooseScreen {
         let menus =
             (!can.app_menus.is_ready()).then(|| Note::new(words.menus_may_be_missing()).tone(NoteTone::Warning));
         let mut frame = WindowFrame::new().child(title);
-        frame = match &self.closer {
-            Some(closer) => frame
-                .child(self.closer_bar(closer, words, cx))
-                .child(self.closer(closer, words, cx))
-                .children(menus.map(|note| div().flex_none().p(look.density.panel_padding).child(note))),
-            None => {
-                let tab = self.kind == Kind::Tab;
-                frame.child(
-                    div()
-                        .id("choices")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .gap(look.density.region_gap)
-                        .p(look.density.card_padding)
-                        .child(tabs)
-                        .child(if tab { self.tabs(words, cx) } else { self.tiles(words, cx) }),
-                )
-            }
+        frame = if let Some(closer) = &self.closer {
+            frame
+                .child(Self::closer_bar(closer, words, cx))
+                .child(Self::closer(closer, words, cx))
+                .children(menus.map(|note| div().flex_none().p(look.density.panel_padding).child(note)))
+        } else {
+            let tab = self.kind == Kind::Tab;
+            frame.child(
+                div()
+                    .id("choices")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap(look.density.region_gap)
+                    .p(look.density.card_padding)
+                    .child(tabs)
+                    .child(if tab { self.tabs(words, cx) } else { self.tiles(words, cx) }),
+            )
         };
         let screen = cx.weak_entity();
         let (moves, ends) = (screen.clone(), screen);

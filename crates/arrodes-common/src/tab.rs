@@ -280,6 +280,7 @@ enum Stage {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is asked for by itself")]
 struct State {
     stage: Stage,
     paused: bool,
@@ -335,7 +336,7 @@ impl Tab {
     fn open(path: &Path, key: &str, page: String) -> std::io::Result<Self> {
         let file = File::create(path)?;
         let server = Arc::new(Server::http("127.0.0.1:0").map_err(std::io::Error::other)?);
-        let port = server.server_addr().to_ip().map(|address| address.port()).unwrap_or_default();
+        let port = server.server_addr().to_ip().map_or_default(|address| address.port());
         let shared = Arc::new(Shared::default());
         let desk = Desk { shared: shared.clone(), root: format!("/{key}/"), page };
         let (listener, file) = (server.clone(), Arc::new(Mutex::new(file)));
@@ -608,7 +609,7 @@ mod tests {
         format!("/{KEY}/{place}")
     }
 
-    fn opened(name: &str) -> (Tab, std::path::PathBuf) {
+    fn opened(name: &str) -> (Tab, PathBuf) {
         let path = std::env::temp_dir().join(format!("arrodes-tab-{name}-{}.mp4", std::process::id()));
         (Tab::open(&path, KEY, dressed_page(30, true, "github", Appearance::System)).unwrap(), path)
     }

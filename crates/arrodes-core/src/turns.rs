@@ -46,8 +46,18 @@ mod tests {
     fn what_was_asked_for_last_wins_however_long_the_others_take() {
         let (turns, mut clipboard) = (Turns::default(), Vec::new());
         let (first, second) = (turns.take(), turns.take());
-        second.act(|| Ok::<(), ()>(clipboard.push("second"))).unwrap();
-        first.act(|| Ok::<(), ()>(clipboard.push("first"))).unwrap();
+        second
+            .act(|| {
+                let _: () = clipboard.push("second");
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        first
+            .act(|| {
+                let _: () = clipboard.push("first");
+                Ok::<(), ()>(())
+            })
+            .unwrap();
         assert_eq!(clipboard, ["second"]);
     }
 }

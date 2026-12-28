@@ -1723,7 +1723,7 @@ fn cards_stand_above_each_other_and_close_in_any_order(cx: &mut TestAppContext) 
     user.settings(|settings| settings.replay = true);
     user.calls(Call::Deed(Deed::Replay));
     user.has_a_picture();
-    user.studio.update(user.cx, |studio, cx| studio.tell("clipboard: busy".into(), cx));
+    user.studio.update(user.cx, |_, cx| Studio::tell("clipboard: busy".into(), cx));
     user.settle();
     user.sees(&["Card", "Home", "Notice", "Replay"]);
     let places = user.machine.places();
@@ -1876,7 +1876,7 @@ fn the_bar_says_that_the_video_is_being_saved(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Start");
     assert!(!user.can_press(Slot::Bar, "30"), "it cannot be changed any more");
     // the moment in between, before anything else may go on
-    user.studio.update(user.cx, |studio, cx| studio.stop_recording(cx));
+    user.studio.update(user.cx, Studio::stop_recording);
     let bar = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Bar]);
     user.cx.update_window(bar, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
     assert!(user.can_press(Slot::Bar, "Saving the video…") && !user.can_press(Slot::Bar, "Start"));
@@ -1993,7 +1993,7 @@ fn there_is_always_a_way_out_of_the_frame(cx: &mut TestAppContext) {
 fn the_screen_does_not_jump_when_a_region_is_asked_for(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-no-jump", cx, nothing_wrong);
     let whole = MONITOR.area;
-    let stands = |user: &mut User, slot: Slot| {
+    let stands = |user: &mut User<'_>, slot: Slot| {
         let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&slot]);
         let number = isize::try_from(window.window_id().as_u64() & 0xffff_ffff).unwrap();
         user.machine.places().get(&number).copied()

@@ -245,8 +245,7 @@ impl Hand {
     /// Opens the words of a mark again, as a double click does.
     pub fn open_words(&mut self, id: Id) -> bool {
         let words = match self.sheet.get(id).map(|mark| &mark.kind) {
-            Some(Kind::Text { text, .. }) => text.clone(),
-            Some(Kind::Sign { sign: Sign::Bubble(text), .. }) => text.clone(),
+            Some(Kind::Text { text, .. } | Kind::Sign { sign: Sign::Bubble(text), .. }) => text.clone(),
             _ => return false,
         };
         self.hold = None;
@@ -389,9 +388,9 @@ impl Hand {
     }
 
     pub fn move_to(&mut self, at: Point, held: Held, reach: f64, writer: &dyn Writer) {
-        let Some(mut hold) = self.hold.take() else { return };
+        let Some(mut under_way) = self.hold.take() else { return };
         self.guides.clear();
-        match &mut hold {
+        match &mut under_way {
             Hold::Drawing { id, from } => {
                 let to = self.drawn_to(*from, at, held);
                 let from = if held.alt { *from + (*from - to) } else { *from };
@@ -440,7 +439,7 @@ impl Hand {
             }
             Hold::Band { to, .. } => *to = at,
         }
-        self.hold = Some(hold);
+        self.hold = Some(under_way);
     }
 
     /// Where a new mark reaches to.
@@ -479,8 +478,10 @@ impl Hand {
             self.guides = snap.guides;
         }
         match (&mut mark.kind, handle) {
-            (Kind::Line { from: start, to: end }, Handle::From | Handle::To)
-            | (Kind::Arrow { from: start, to: end, .. }, Handle::From | Handle::To) => {
+            (
+                Kind::Line { from: start, to: end } | Kind::Arrow { from: start, to: end, .. },
+                Handle::From | Handle::To,
+            ) => {
                 let (moved, fixed) = if handle == Handle::From { (start, *end) } else { (end, *start) };
                 if held.shift {
                     let way = to - fixed;
@@ -605,8 +606,7 @@ impl Hand {
 fn with_words(mark: &Mark, words: String, writer: &dyn Writer) -> Mark {
     let mut mark = mark.clone();
     match &mut mark.kind {
-        Kind::Text { text, .. } => *text = words,
-        Kind::Sign { sign: Sign::Bubble(text), .. } => *text = words,
+        Kind::Text { text, .. } | Kind::Sign { sign: Sign::Bubble(text), .. } => *text = words,
         _ => return mark,
     }
     with_boldness(&mark, mark.style.boldness, writer)
@@ -730,7 +730,7 @@ mod tests {
         assert_eq!(hand.typing().unwrap().text, "Nút\nlệch");
         hand.type_words(String::new(), &Even);
         hand.finish_typing(&Even);
-        assert!(hand.sheet.items().is_empty());
+        assert_eq!(hand.sheet.items(), []);
         hand.sheet.undo();
         assert!(matches!(&only(&hand).kind, Kind::Text { text, .. } if text == "Nút\nlệch"));
     }
