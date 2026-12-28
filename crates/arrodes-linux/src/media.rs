@@ -79,6 +79,16 @@ impl Line {
         }
     }
 
+    /// What has gone wrong and the name of the element it came from.
+    pub fn fault_of(&self) -> Option<(String, Fault)> {
+        let message = self.0.bus()?.pop_filtered(&[gst::MessageType::Error])?;
+        let from = message.src().map(|source| source.name().to_string()).unwrap_or_default();
+        match message.view() {
+            gst::MessageView::Error(error) => Some((from, Fault::of(error.error()))),
+            _ => None,
+        }
+    }
+
     /// Waits until everything has passed through, at most `patience`.
     pub fn wait_for_end(&self, patience: Duration) -> Result<(), Fault> {
         let bus = self.0.bus().ok_or_else(|| Fault::of("no bus"))?;

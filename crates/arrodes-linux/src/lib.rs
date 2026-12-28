@@ -93,6 +93,7 @@ pub fn system() -> System {
         capabilities: Capabilities {
             // Wayland shows no app the windows of another: the person picks one in the dialog of the portal instead
             window_capture: Support::Unavailable,
+            app_menus: Support::Unavailable,
             system_audio: Support::Ready,
             global_hotkeys: Support::Ready,
             input_overlay: if input::is_allowed() { Support::Ready } else { Support::NeedsPermission },

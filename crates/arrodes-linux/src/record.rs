@@ -11,12 +11,12 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsFd, IntoRawFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use arrodes_common::mixer::{Heard as Seen, Mixer};
+use arrodes_common::mixer::{Heard as Seen, Mixer, Stamp};
 use arrodes_common::Folders;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
@@ -27,6 +27,7 @@ use arrodes_core::library::UNFINISHED;
 use arrodes_core::port::{Extras, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take};
 use arrodes_core::project::{self, Event, Happening, Project};
 use arrodes_core::repository::LibraryRepository;
+use arrodes_core::settings::KeysStyle;
 use arrodes_core::typed::Typed;
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -40,6 +41,8 @@ use crate::sound;
 
 /// How long the first picture may take once the person has chosen.
 const FIRST: Duration = Duration::from_secs(5);
+/// A still screen is written again after so long: oftener would only keep the machine busy.
+const STILL: Duration = Duration::from_millis(100);
 /// How often the disk is looked at.
 const DISK: Duration = Duration::from_secs(2);
 /// How long the end of a file may take.
@@ -73,6 +76,12 @@ struct Shared {
     skipped: AtomicU64,
     /// Whether the first picture is in the video; sound before it is left out.
     begun: AtomicBool,
+    /// How many pictures a second are written from now on.
+    fps: AtomicU32,
+    /// The microphone that is wanted, when the person has just chosen another; `None` inside is the usual one.
+    microphone: Mutex<Option<Option<String>>>,
+    /// The microphone gives nothing, as after it was unplugged.
+    voice_lost: AtomicBool,
     due: AtomicU64,
     lost: AtomicU64,
     /// The time the video has reached, in nanoseconds.
@@ -110,6 +119,8 @@ impl Shared {
 struct Source {
     line: Line,
     newest: Arc<Mutex<Option<Bitmap>>>,
+    /// How many frames have come: a still screen sends none.
+    frames: Arc<AtomicU64>,
     /// Held, not read: the stream lasts as long as the session of the portal.
     _cast: Cast,
 }
@@ -123,16 +134,19 @@ impl Source {
         ))?;
         let newest = Arc::<Mutex<Option<Bitmap>>>::default();
         let keep = newest.clone();
+        let frames = Arc::<AtomicU64>::default();
+        let came = frames.clone();
         let callbacks = gst_app::AppSinkCallbacks::builder().new_sample(move |sink| {
             let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
             if let Some(frame) = media::picture(&sample) {
                 *lock(&keep) = Some(frame);
+                came.fetch_add(1, Ordering::Relaxed);
             }
             Ok(gst::FlowSuccess::Ok)
         });
         line.sink("frames")?.set_callbacks(callbacks.build());
         line.state(gst::State::Playing)?;
-        Ok(Self { line, newest, _cast: cast })
+        Ok(Self { line, newest, frames, _cast: cast })
     }
 
     fn first(&self) -> Result<(u32, u32), Fault> {
@@ -303,6 +317,14 @@ impl Sink {
         }
     }
 
+    /// Goes on with another microphone, after a gap of a moment. `None` is the one the system uses.
+    fn listen_to(&self, device: Option<&str>) -> bool {
+        let Some(source) = self.line.0.by_name("from_microphone") else { return false };
+        let _ = source.set_state(gst::State::Null);
+        source.set_property("device", device);
+        source.sync_state_with_parent().is_ok()
+    }
+
     fn close(&self) -> Result<(), Fault> {
         self.line.0.send_event(gst::event::Eos::new());
         self.line.wait_for_end(END)
@@ -369,17 +391,20 @@ struct Drawer {
     part: Area,
     size: (u32, u32),
     fps: u32,
+    /// What the picture written last was made of, and when.
+    written: Option<(u64, Stamp, Instant)>,
 }
 
 impl Drawer {
     /// Returns the length of the video.
     fn run(mut self) -> Result<Duration, Fault> {
-        let beat = Duration::from_secs(1) / self.fps.max(1);
         let born = self.sink.line.0.current_running_time();
         let mut next = Instant::now();
         let mut paused: Option<Instant> = None;
         let mut last = gst::ClockTime::ZERO;
         while !self.shared.stop.load(Ordering::Relaxed) {
+            self.fps = self.shared.fps.load(Ordering::Relaxed).max(1);
+            let beat = Duration::from_secs(1) / self.fps;
             next += beat;
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
             // after the machine slept the beats are not made up
@@ -390,9 +415,19 @@ impl Drawer {
                 self.shared.ended.store(true, Ordering::Relaxed);
                 break;
             }
-            if let Some(fault) = self.sink.line.fault() {
-                self.shared.ended.store(true, Ordering::Relaxed);
-                return Err(fault);
+            if let Some((from, fault)) = self.sink.line.fault_of() {
+                // a microphone that goes away does not end the recording: the usual one is taken
+                if from != "from_microphone" {
+                    self.shared.ended.store(true, Ordering::Relaxed);
+                    return Err(fault);
+                }
+                self.problems.note(format!("microphone: {fault}"));
+                let taken = self.sink.listen_to(None);
+                self.shared.voice_lost.store(!taken, Ordering::Relaxed);
+            }
+            if let Some(chosen) = lock(&self.shared.microphone).take() {
+                let taken = self.sink.listen_to(chosen.as_deref());
+                self.shared.voice_lost.store(!taken, Ordering::Relaxed);
             }
             let extras = *lock(&self.shared.extras);
             self.sink.switch(extras);
@@ -411,7 +446,14 @@ impl Drawer {
             if paused.is_some() {
                 continue;
             }
+            let seen = (self.source.frames.load(Ordering::Relaxed), lock(&self.shared.mixer).stamp(extras));
+            let still = self.written.is_some_and(|(frames, stamp, at)| (frames, stamp) == seen && at.elapsed() < STILL);
+            // the camera of a recording that is edited moves in a file of its own, over a screen that may stand still
+            if still && (self.folder.is_none() || lock(&self.shared.face).is_none()) {
+                continue;
+            }
             let Some(mut frame) = self.frame() else { continue };
+            self.written = Some((seen.0, seen.1, Instant::now()));
             // the parts that are edited afterwards have nothing laid over them
             if self.folder.is_none() {
                 // Wayland tells no place of the pointer, so no click has one
@@ -522,6 +564,9 @@ impl Capture {
             ended: AtomicBool::new(false),
             skipped: AtomicU64::new(0),
             begun: AtomicBool::new(false),
+            fps: AtomicU32::new(plan.fps),
+            microphone: Mutex::default(),
+            voice_lost: AtomicBool::new(false),
             due: AtomicU64::new(0),
             lost: AtomicU64::new(0),
             time: AtomicU64::new(0),
@@ -542,7 +587,7 @@ impl Capture {
         let told = shared.clone();
         let input = Input::listen(move |event| {
             if let Heard::Keys { press, .. } = event {
-                if lock(&told.extras).keys {
+                if lock(&told.extras).keys && lock(&told.mixer).takes(&press) {
                     let mut typed = lock(&typed);
                     typed.press(&press, Instant::now());
                     told.happened(Happening::Keys { shown: typed.shown().to_owned() });
@@ -572,6 +617,7 @@ impl Capture {
             part,
             size,
             fps: plan.fps,
+            written: None,
         };
         arrodes_core::log::note(format_args!("begin {} x {}, {} fps, {:?}", size.0, size.1, plan.fps, plan.extras));
         let drawer = Some(std::thread::spawn(move || drawer.run()));
@@ -692,6 +738,23 @@ impl Take for LinuxTake {
         Err(PortError::Unsupported)
     }
 
+    fn keys(&self) -> Option<String> {
+        let shown = lock(&self.capture.shared.extras).keys;
+        lock(&self.capture.shared.mixer).shown_keys().filter(|_| shown).map(str::to_owned)
+    }
+
+    fn style_keys(&mut self, style: KeysStyle) {
+        lock(&self.capture.shared.mixer).style_keys(style);
+    }
+
+    fn change_microphone(&mut self, id: Option<String>) {
+        *lock(&self.capture.shared.microphone) = Some(id);
+    }
+
+    fn change_rate(&mut self, fps: u32) {
+        self.capture.shared.fps.store(fps, Ordering::Relaxed);
+    }
+
     fn draw_over(&mut self, drawing: Option<Arc<Bitmap>>) {
         lock(&self.capture.shared.mixer).draw_over(drawing);
     }
@@ -716,7 +779,8 @@ impl Take for LinuxTake {
         *disk = Some((Instant::now(), bytes, free));
         let due = self.capture.shared.due.load(Ordering::Relaxed);
         let lost = self.capture.shared.lost.load(Ordering::Relaxed);
-        Health { due, lost, bytes, free, ..Health::default() }
+        let voice_lost = self.capture.shared.voice_lost.load(Ordering::Relaxed);
+        Health { due, lost, bytes, free, voice_lost, ..Health::default() }
     }
 
     fn finish(mut self: Box<Self>) -> PortResult<Report> {

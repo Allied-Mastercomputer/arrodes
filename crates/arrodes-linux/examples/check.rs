@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
     use arrodes_core::port::{Extras, RecordPlan};
     use arrodes_core::project::Project;
-    use arrodes_core::settings::{KeysLook, KeysPlace};
+    use arrodes_core::settings::{Appearance, KeysLook, KeysPlace};
 
     let system = arrodes_linux::system();
     for camera in system.cameras.all() {
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("picture: {:?}; clipboard: {:?}", shot.picture, system.clipboard.put_picture(&shot.picture));
     println!("microphone: {:?}", system.microphone.problem(None));
 
-    let extras = Extras { microphone: true, system_sound: true, keys: true, clicks: false, webcam: true };
+    let extras = Extras { microphone: true, system_sound: true, keys: true, clicks: false, webcam: true, halo: false };
     let plan = RecordPlan {
         monitor,
         area: monitor.area,
@@ -43,6 +43,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         keys_place: KeysPlace::default(),
         keys_look: KeysLook::default(),
         microphone: None,
+        theme: String::new(),
+        appearance: Appearance::default(),
     };
     let mut take = system.recorder.start(plan.clone())?;
     let place = Area { left: 20, top: 20, width: 240, height: 240 };

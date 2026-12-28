@@ -30,6 +30,7 @@ fn named(deed: Deed) -> (&'static str, &'static str) {
         Deed::Pause => ("pause", "Pause the recording"),
         Deed::Draw => ("draw", "Draw on the screen"),
         Deed::Mark => ("mark", "Mark this moment"),
+        Deed::Steps => ("steps", "Record what is done step by step, or end that"),
     }
 }
 

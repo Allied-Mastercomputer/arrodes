@@ -194,7 +194,14 @@ impl Parts {
             folder: folder.to_owned(),
             size: (width, height),
             screen: Pictures::open(&folder.join(SCREEN))?,
-            camera: camera.is_file().then(|| Pictures::open(&camera)).transpose()?,
+            // a recording without its face is still worth to be edited
+            camera: camera.is_file().then(|| Pictures::open(&camera)).and_then(|camera| {
+                camera
+                    .inspect_err(|fault| {
+                        arrodes_core::log::note(format_args!("the camera's part is unreadable: {fault}"))
+                    })
+                    .ok()
+            }),
             events: Events::read(folder),
         })
     }
