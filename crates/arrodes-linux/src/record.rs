@@ -624,8 +624,12 @@ impl Capture {
         let typed = Mutex::new(Typed::default());
         let told = shared.clone();
         let input = Input::listen(move |event| {
+            // nothing typed during a pause or while keys are not wanted may show up later: it may be a password
+            if told.paused.load(Ordering::Relaxed) || !lock(&told.extras).keys {
+                return;
+            }
             if let Heard::Keys { press, .. } = event {
-                if lock(&told.extras).keys && lock(&told.mixer).takes(&press) {
+                if lock(&told.mixer).takes(&press) {
                     let mut typed = lock(&typed);
                     typed.press(&press, Instant::now());
                     told.happened(Happening::Keys { shown: typed.shown().to_owned() });
