@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use am_tokens::window::INK;
 use kurbo::{Point, Rect, Size, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +32,7 @@ impl Ground {
     pub const fn bgra(self) -> [u8; 4] {
         match self {
             Self::White => [255; 4],
-            Self::Dark => [0x29, 0x23, 0x1d, 0xff],
+            Self::Dark => [INK.ground.b, INK.ground.g, INK.ground.r, 0xff],
             Self::None => [0; 4],
         }
     }
@@ -300,7 +301,7 @@ impl Work {
     fn numbers(&self) -> Vec<Mark> {
         let boldness = Boldness::Thick;
         let size = sign_size(boldness);
-        let style = Style { colour: Colour([0xf0, 0x56, 0x56]), boldness, ..Style::default() };
+        let style = Style { colour: Colour::of(INK.pen_red), boldness, ..Style::default() };
         let pictures = self
             .hand
             .sheet

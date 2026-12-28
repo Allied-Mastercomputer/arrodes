@@ -6,6 +6,7 @@ use allied_gpui::{
     Button, ButtonSize, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, SizePicker, SliderRow,
     Swatches, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarRule, ToolbarSeparator,
 };
+use am_tokens::window::PENS as INKS;
 use arrodes_core::drawing::align::{Axis, Edge};
 use arrodes_core::drawing::hand::{Hand, PenTool, ShapeTool, SignTool, Tool};
 use arrodes_core::drawing::mark::{
@@ -21,17 +22,9 @@ use super::support::{act, change};
 use crate::words::Words;
 
 /// The colours that are offered; any other can be mixed.
-const COLOURS: [Colour; 9] = [
-    Colour([0xf0, 0x56, 0x56]),
-    Colour([0xff, 0xd2, 0x3f]),
-    Colour([0x3e, 0xcf, 0x6e]),
-    Colour([0x47, 0x85, 0xff]),
-    Colour([0xff, 0xff, 0xff]),
-    Colour([0x15, 0x19, 0x1c]),
-    Colour([0xff, 0x8a, 0x3d]),
-    Colour([0x9b, 0x6b, 0xff]),
-    Colour([0x22, 0xb8, 0xb0]),
-];
+fn colours() -> [Colour; INKS.len()] {
+    INKS.map(|(_, pen)| Colour::of(pen))
+}
 
 /// The little pictures that are offered as signs.
 const EMOJI: [&str; 8] = ["👀", "👍", "👎", "✅", "❌", "⚠️", "🔥", "❓"];
@@ -300,7 +293,7 @@ fn reshaped(kind: &Kind, to: ShapeTool) -> Kind {
 }
 
 /// A group of tools: its icon and its name.
-pub fn group(tool: Tool, words: Words) -> (Icon, &'static str) {
+fn group(tool: Tool, words: Words) -> (Icon, &'static str) {
     match tool {
         Tool::Choose => (Icon::Pointer, words.choose_and_move()),
         Tool::View => (Icon::Hand, words.move_the_view()),
@@ -345,8 +338,8 @@ pub fn history<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> [ToolBu
     let undo = act(cx, |view: &mut T, _, cx| view.edit(|hand| hand.sheet.undo(), cx));
     let redo = act(cx, |view: &mut T, _, cx| view.edit(|hand| hand.sheet.redo(), cx));
     [
-        ToolButton::new("undo", Icon::Undo2, words.undo(), undo).disabled(!sheet.can_undo()),
-        ToolButton::new("redo", Icon::Redo, words.redo(), redo).disabled(!sheet.can_redo()),
+        ToolButton::new("undo", Icon::Undo2, words.undo(), undo).keys(["Ctrl", "Z"]).disabled(!sheet.can_undo()),
+        ToolButton::new("redo", Icon::Redo, words.redo(), redo).keys(["Ctrl", "Y"]).disabled(!sheet.can_redo()),
     ]
 }
 
@@ -401,16 +394,16 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
         });
         bar = bar.child(ToolbarSeparator).child(ChipGroup::new("emoji", EMOJI, chosen, pick));
     } else if about.has_colour() && !erases {
-        let known = COLOURS.iter().position(|other| *other == style.colour);
+        let known = colours().iter().position(|other| *other == style.colour);
         let names = words.colours();
         let swatches: Vec<(SharedString, Hsla)> =
-            COLOURS.iter().zip(names).map(|(of, name)| (name.into(), colour(*of, 1.0))).collect();
+            colours().into_iter().zip(names).map(|(of, name)| (name.into(), colour(of, 1.0))).collect();
         let pick = change(cx, |view: &mut T, to: &usize, _, cx| {
-            let colour = COLOURS[*to];
+            let colour = colours()[*to];
             view.restyle(|style| style.colour = colour, cx);
         });
         let own = act(cx, |view: &mut T, _, cx| toggle(view, Open::Colour, cx));
-        bar = bar.child(ToolbarSeparator).child(Swatches::new(swatches, known.unwrap_or(COLOURS.len()), pick)).child(
+        bar = bar.child(ToolbarSeparator).child(Swatches::new(swatches, known.unwrap_or(INKS.len()), pick)).child(
             ToolButton::new("own-colour", Icon::Palette, words.own_colour(), own)
                 .pressed(open == Some(Open::Colour) || known.is_none()),
         );

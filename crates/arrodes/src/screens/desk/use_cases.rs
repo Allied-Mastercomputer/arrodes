@@ -1329,11 +1329,11 @@ fn a_tool_says_what_it_does_when_the_mouse_rests_on_it(cx: &mut TestAppContext) 
     let mut user = User::starts("uc-tooltip", cx, nothing_wrong);
     user.takes_a_picture();
     user.rests_on(PICK, "Cancel");
-    assert!(user.finds(PICK, "tooltip Cancel (Esc)").is_some());
+    assert!(user.finds(PICK, "tooltip Cancel").is_some());
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
-    assert!(user.finds(Slot::Edit, "tooltip Shape (R)").is_none());
+    assert!(user.finds(Slot::Edit, "tooltip Shape").is_none());
     user.rests_on(Slot::Edit, "Shape");
-    assert!(user.finds(Slot::Edit, "tooltip Shape (R)").is_some());
+    assert!(user.finds(Slot::Edit, "tooltip Shape").is_some());
 }
 
 #[gpui_kit::test]

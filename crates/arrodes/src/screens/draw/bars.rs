@@ -9,7 +9,7 @@ use arrodes_core::drawing::work::Work;
 use gpui_kit::{div, AnyElement, Context, IntoElement, ParentElement, Styled};
 
 use super::{DrawEvent, DrawScreen, Place};
-use crate::screens::support::{act, change, hint, told};
+use crate::screens::support::{act, change, hint};
 use crate::screens::tools::{self, Drawn, Open};
 use crate::words::Words;
 
@@ -37,8 +37,10 @@ pub fn tool_of(letter: &str) -> Option<Tool> {
     LETTERS.iter().find(|(own, _)| own.eq_ignore_ascii_case(letter)).map(|(_, tool)| *tool)
 }
 
-fn letter_of(tool: Tool) -> Option<&'static str> {
-    LETTERS.iter().find(|(_, own)| *own == tool).map(|(letter, _)| *letter)
+/// The button of a tool, with the letter that takes it.
+fn lettered(button: ToolButton, tool: Tool) -> ToolButton {
+    let letter = LETTERS.iter().find(|(_, own)| *own == tool).map(|(letter, _)| *letter);
+    button.keys(letter)
 }
 
 fn large(id: &'static str, label: &'static str, icon: Icon, tone: Tone) -> Button {
@@ -48,7 +50,7 @@ fn large(id: &'static str, label: &'static str, icon: Icon, tone: Tone) -> Butto
 impl DrawScreen {
     /// All tools at the left of the window: one below the other, or in two columns when the window is too low for that.
     pub(super) fn instruments(&self, low: bool, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
-        let tool = |which| tools::tool(self, which, words, cx);
+        let tool = |which| lettered(tools::tool(self, which, words, cx), which);
         let pen = |which| tools::pen(self, which, words, cx);
         let first = Toolbar::new()
             .upright()
@@ -74,16 +76,14 @@ impl DrawScreen {
     /// Fewer of them, beside the place where a picture was just taken.
     pub(super) fn kit(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
         let kinds = [Tool::Shape, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sign, Tool::Hide, Tool::Stress];
-        let tool = |which| told(tools::group(which, words).1, letter_of(which), tools::tool(self, which, words, cx));
-        let [undo, redo] = tools::history(self, words, cx);
+        let tool = |which| lettered(tools::tool(self, which, words, cx), which);
         Toolbar::new()
             .upright()
             .child(tool(Tool::Choose))
             .child(tools::rule(true))
             .children(kinds.map(tool))
             .child(tools::rule(true))
-            .child(told(words.undo(), Some("Ctrl+Z"), undo))
-            .child(told(words.redo(), Some("Ctrl+Y"), redo))
+            .children(tools::history(self, words, cx))
     }
 
     /// The bar that agrees to another part of the picture.
@@ -212,21 +212,21 @@ impl DrawScreen {
         let go =
             |event: fn(Work) -> DrawEvent| act(cx, move |screen: &mut Self, _, cx| cx.emit(event(screen.work.clone())));
         debug_assert!(self.place != Place::Window, "a window has its own lower edge");
-        let copy = large("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy);
-        let save = large("save", words.save(), Icon::Download, Tone::Secondary).on_click(save);
+        let copy = large("copy", words.copy(), Icon::Copy, Tone::Accent).keys(["Enter"]).on_click(copy);
+        let save = large("save", words.save(), Icon::Download, Tone::Secondary).keys(["Ctrl", "S"]).on_click(save);
         let more = [
             ("join", Icon::Merge, words.join_with_others(), DrawEvent::Join as fn(Work) -> DrawEvent),
             ("pin", Icon::Pin, words.keep_on_top(), DrawEvent::Pin),
             ("window", Icon::Ellipsis, words.open_in_a_window(), DrawEvent::OpenWindow),
         ];
-        let more = more.map(|(id, icon, name, event)| told(name, None, ToolButton::new(id, icon, name, go(event))));
-        let close = ToolButton::new("close", Icon::Close, words.close_keep_nothing(), close);
+        let more = more.map(|(id, icon, name, event)| ToolButton::new(id, icon, name, go(event)));
+        let close = ToolButton::new("close", Icon::Close, words.close_keep_nothing(), close).keys(["Esc"]);
         Toolbar::new()
-            .child(told(words.copy(), Some("Enter"), copy))
-            .child(told(words.save(), Some("Ctrl+S"), save))
+            .child(copy)
+            .child(save)
             .child(ToolbarSeparator)
             .children(more)
             .child(ToolbarSeparator)
-            .child(told(words.close_keep_nothing(), Some("Esc"), close))
+            .child(close)
     }
 }

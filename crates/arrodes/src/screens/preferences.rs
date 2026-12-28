@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use allied_gpui::{
-    Button, ButtonSize, ChipGroup, Icon, Kbd, Look, MediaTile, OptionList, OptionRow, Progress, ProgressTone, Select,
-    Styling, Switch, Tone, WindowFrame, WindowNav,
+    Button, ButtonSize, ChipGroup, Icon, Kbd, Look, MediaTile, OptionList, OptionRow, Progress, ProgressTone,
+    SampleWords, Select, Styling, Switch, ThemeSample, Tone, WindowFrame, WindowNav,
 };
-use am_tokens::window::{COMFORTABLE, THEMES};
+use am_tokens::window::THEMES;
 use am_tokens::Shade;
 use arrodes_core::camera::FaceShape;
 use arrodes_core::export::RATES;
@@ -15,9 +15,8 @@ use arrodes_core::settings::{
     Settings,
 };
 use gpui_kit::{
-    div, relative, AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window,
-    WindowAppearance,
+    div, AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window, WindowAppearance,
 };
 
 use super::support::{act, change, hint, title_bar};
@@ -351,43 +350,14 @@ impl PreferencesScreen {
         };
         let now = settings.theme.clone();
         let tiles = THEMES.iter().map(|theme| {
-            let own = Look::new(theme, shade, &COMFORTABLE);
-            // the parts of the design system take their colours from the theme of the app, so a sample of another one is drawn
-            // from the tokens of that theme
             let sample = move |corner| {
-                let (c, d, pill) = (&own.color, &own.density, own.radius.pill);
-                let badge = |words: &'static str, ground, color| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(d.icon_lg)
-                        .px(d.inset)
-                        .rounded(pill)
-                        .bg(ground)
-                        .text(&own.text.label_12_strong)
-                        .text_color(color)
-                        .child(words)
+                let words = SampleWords {
+                    title: words.record().into(),
+                    detail: words.webcam().into(),
+                    on: words.on().into(),
+                    live: "0:42".into(),
                 };
-                let half = div().h_full().w(relative(0.6)).rounded(pill).bg(c.accent_default);
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap(d.row_gap)
-                    .p(d.inset_wide)
-                    .rounded(corner)
-                    .bg(c.surface_ground)
-                    .child(div().text(&own.text.label_13_strong).text_color(c.text_primary).child(words.record()))
-                    .child(div().text(&own.text.label_12).text_color(c.text_secondary).child(words.webcam()))
-                    .child(div().w_full().h(d.bar).rounded(pill).bg(c.surface_active).child(half))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(d.inline_gap)
-                            .child(badge(words.on(), c.accent_subtle, c.text_link))
-                            .child(badge("0:42", c.status_danger_bg, c.status_danger_fg)),
-                    )
-                    .into_any_element()
+                ThemeSample::new(theme, shade, words, corner).into_any_element()
             };
             let name = theme.name;
             let pick = act(cx, move |screen: &mut Self, _, cx| {

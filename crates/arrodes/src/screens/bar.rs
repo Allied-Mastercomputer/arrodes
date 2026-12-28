@@ -379,7 +379,7 @@ impl RecordBar {
     fn rates(now: u32, cx: &Context<'_, Self>) -> ChipGroup {
         let [slow, middle, fast] = RATES;
         let names = [slow.to_string(), middle.to_string(), format!("{fast} fps")];
-        let chosen = RATES.iter().position(|rate| *rate == now).unwrap_or(1);
+        let chosen = RATES.iter().position(|rate| *rate == now);
         let choose = change(cx, |bar: &mut Self, chosen: &usize, _, cx| bar.set_rate(RATES[*chosen], cx));
         ChipGroup::new("fps", names, chosen, choose)
     }

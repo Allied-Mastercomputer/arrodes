@@ -147,7 +147,7 @@ impl EditorScreen {
         let rates = if wanted.gif {
             hint(words.gif_rate(GIF_FPS), cx).into_any_element()
         } else {
-            let chosen = RATES.iter().position(|rate| *rate == wanted.rate).unwrap_or(usize::MAX);
+            let chosen = RATES.iter().position(|rate| *rate == wanted.rate);
             let names = RATES.map(|rate| rate.to_string());
             ChipGroup::new("rate", names, chosen, pick(|w, to| w.rate = RATES[to])).into_any_element()
         };

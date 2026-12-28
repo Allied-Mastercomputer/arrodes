@@ -1,8 +1,8 @@
 //! The drawing itself: the picture, the marks over it, their handles, and the two ways it stands on the screen.
 
 use allied_gpui::{
-    Button, ButtonSize, FloatingCard, Guide, Icon, Look, MarkHandles, NoteTone, Ruler, ScreenNote, SelectionFrame,
-    SheetClear, SheetGrid, Tone, WindowFrame, WindowStage,
+    Around, Button, ButtonSize, FloatingCard, Guide, Icon, Look, MarkHandles, NoteTone, Ruler, ScreenNote,
+    SelectionFrame, SheetClear, SheetGrid, Tone, Toolbar, WindowFrame, WindowStage,
 };
 use arrodes_core::drawing::align;
 use arrodes_core::drawing::hand::{Handle, Tool};
@@ -136,7 +136,7 @@ impl DrawScreen {
             .child(ground)
             .child(inks)
             .children(self.handles(cx))
-            .children(self.field(cx))
+            .children(self.field())
             .into_any_element()
     }
 
@@ -227,10 +227,10 @@ impl DrawScreen {
         all
     }
 
-    fn field(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    fn field(&self) -> Option<AnyElement> {
         let words = self.words.as_ref()?;
         let mark = self.work.hand.sheet.get(self.work.hand.typing()?.id)?;
-        Some(ink::field(self.view, mark, &words.state, &*self.writer, cx))
+        Some(ink::field(self.view, mark, &words.state, &*self.writer))
     }
 
     /// Hears the size of the room the drawing has; the view follows it in the next frame.
@@ -304,9 +304,9 @@ impl DrawScreen {
         let look = Look::of(cx).clone();
         let d = &look.density;
         let upper = self.upper_bars(words, cx).into_any_element();
-        // fifteen tools with their gaps, and the bars above and below them
-        let needed = (d.control_lg + d.inline_gap) * 21.0;
-        let tools = self.instruments(window.viewport_size().height < needed, words, cx);
+        // the tools stand beside the drawing, which was measured when it was drawn last
+        let (beside, needed) = (self.room.size.height, Toolbar::length(14, 2, &look));
+        let tools = self.instruments(beside > Pixels::ZERO && beside < needed, words, cx);
         let rulers = self.rulers();
         let (level, upright) = rulers.map_or((None, None), |(level, upright)| (Some(level), Some(upright)));
         let empty = self.work.is_sheet() && self.work.hand.sheet.items().is_empty();
@@ -380,60 +380,13 @@ impl DrawScreen {
         let frame = ink::bounds(self.view, self.work.frame());
         let kept = self.work.kept();
         let shade = self.crop.is_none().then(|| SelectionFrame::new(frame).handles(true).shade());
-        // the tools stand at the right, and inside of the picture when it reaches the edge of the screen
-        let (wide, tall) = (d.control_height * 2.0, d.control_height * 4.0);
-        let fits_right = frame.right() + wide < room.width;
-        // eleven tools with their rules; a part that stands low or far to a side leaves no room beside or below it
-        let kit_tall = (d.control_lg + d.inline_gap) * 11.5;
-        let low = frame.size.height < kit_tall + tall;
-        // the bar of a mark or a tool is wider than the few words that stand there without one
-        let resting = self.work.hand.tool() == Tool::Choose && self.work.hand.sheet.chosen().is_empty();
-        let bar = d.control_lg * if resting { 15.0 } else { 24.0 };
-        let short = frame.right() < bar;
-        let kit = div().absolute().top(frame.top().min(room.height - kit_tall).max(d.inset)).map(|s| {
-            if fits_right {
-                s.left(frame.right() + d.inset_wide)
-            } else {
-                s.right(room.width - frame.right() + d.inset_wide)
-            }
-        });
-        let kit = kit.child(self.kit(words, cx));
-        let fits_below = frame.bottom() + tall < room.height;
         let hand = self.hand_bar(words, cx);
         let note = self.warned.then(|| ScreenNote::new(words.drop_changes()).mark(Icon::Alert, NoteTone::Warning));
-        let ends = div().absolute().flex().flex_col().gap(d.row_gap).map(|s| {
-            let beside_kit = wide + d.inset_wide;
-            let s = if short {
-                let left = if low { (frame.right() + beside_kit).min(room.width - bar) } else { d.inset_wide };
-                s.items_start().left(left.max(d.inset_wide))
-            } else {
-                let edge = (room.width - frame.right()).max(d.inset_wide);
-                s.items_end().right(if low && !fits_right { edge + beside_kit } else { edge })
-            };
-            if fits_below {
-                s.top(frame.bottom() + d.inset_wide)
-            } else {
-                s.bottom((room.height - frame.bottom()).max(d.inset_wide) + d.inset_wide)
-            }
-        });
+        let ends = div().flex().flex_col().items_end().gap(d.row_gap);
         let ends = ends.child(self.ends(words, cx)).child(hand).children(note);
-        let size = div()
-            .absolute()
-            .left(frame.left())
-            .map(|s| {
-                let above = d.control_height + d.row_gap;
-                s.top(if frame.top() > above { frame.top() - above } else { frame.top() + d.row_gap })
-            })
-            .child(ScreenNote::new(words.size(kept.width, kept.height)));
-        div()
-            .relative()
-            .size_full()
-            .child(self.drawing(cx))
-            .children(shade)
-            .child(size)
-            .child(kit)
-            .child(ends)
-            .into_any_element()
+        let size = ScreenNote::new(words.size(kept.width, kept.height));
+        let bars = Around::new(frame).beside(self.kit(words, cx)).below(ends).above(size);
+        div().relative().size_full().child(self.drawing(cx)).children(shade).child(bars).into_any_element()
     }
 }
 

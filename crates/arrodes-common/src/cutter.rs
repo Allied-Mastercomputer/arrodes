@@ -12,10 +12,8 @@ use arrodes_core::drawing::scene::Writer;
 use arrodes_core::project::{Cut, Edit, Event, Happening, VeilLook, EVENTS};
 use kurbo::Point;
 
-use crate::mixer::{draw_halo, lay, make_face, make_keys, ring, Laid};
+use crate::mixer::{draw_halo, lay, make_face, make_keys, ring, Laid, CLICK_STAYS};
 
-/// How long a click is seen after it happened, in milliseconds.
-const CLICK_STAYS: u64 = 350;
 /// The blocks that hide something, in pixels of the recording.
 const BLOCK: u32 = 16;
 /// How far a blur reaches: far enough that no letter can be guessed.

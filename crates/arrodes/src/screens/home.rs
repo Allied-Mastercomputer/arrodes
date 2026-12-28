@@ -178,7 +178,7 @@ impl HomeScreen {
         let rates = ChipGroup::new(
             "fps",
             RATES.map(|rate| format!("{rate} fps")),
-            RATES.iter().position(|rate| *rate == s.fps).unwrap_or(1),
+            RATES.iter().position(|rate| *rate == s.fps),
             change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
                 let fps = RATES[*chosen];
                 screen.set(|settings| settings.fps = fps, cx);

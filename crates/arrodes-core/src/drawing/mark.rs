@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use am_tokens::window::{Rgba, INK};
 use kurbo::{Point, Rect, Size, Vec2};
 
 use crate::bitmap::Bitmap;
@@ -12,6 +13,12 @@ use crate::reshape::Block;
 pub struct Colour(pub [u8; 3]);
 
 impl Colour {
+    /// A colour of the design, for what is drawn into a picture.
+    #[must_use]
+    pub const fn of(token: Rgba) -> Self {
+        Self([token.r, token.g, token.b])
+    }
+
     /// Whether dark words are easier to read on it than light ones.
     #[must_use]
     pub fn is_light(self) -> bool {
@@ -199,7 +206,7 @@ pub struct Style {
 
 impl Default for Style {
     fn default() -> Self {
-        let colour = Colour([0xf0, 0x56, 0x56]);
+        let colour = Colour::of(INK.pen_red);
         Self { colour, boldness: Boldness::default(), opacity: 1.0, shadow: false, dashed: false }
     }
 }
