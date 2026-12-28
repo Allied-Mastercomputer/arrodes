@@ -188,12 +188,12 @@ impl HomeScreen {
             let delay = if *on { COUNT } else { 0 };
             screen.set(|settings| settings.delay = delay, cx);
         });
-        let chips = [
-            Self::chip(Icon::Keys, words.keys(), s.keys, |s| &mut s.keys, cx),
-            Self::chip(Icon::Click, words.clicks_short(), s.clicks, |s| &mut s.clicks, cx),
-            Self::chip(Icon::Pointer, words.pointer_short(), s.pointer, |s| &mut s.pointer, cx),
-            Chip::new("count", words.count_down(), s.delay > 0, count).icon(Icon::Timer),
-        ];
+        let mut chips = vec![Self::chip(Icon::Keys, words.keys(), s.keys, |s| &mut s.keys, cx)];
+        if self.studio.read(cx).can_point() {
+            chips.push(Self::chip(Icon::Click, words.clicks_short(), s.clicks, |s| &mut s.clicks, cx));
+            chips.push(Self::chip(Icon::Pointer, words.pointer_short(), s.pointer, |s| &mut s.pointer, cx));
+        }
+        chips.push(Chip::new("count", words.count_down(), s.delay > 0, count).icon(Icon::Timer));
         div()
             .flex()
             .flex_col()
@@ -239,10 +239,9 @@ impl HomeScreen {
         );
         let pointer = Self::switch("pointer", s.pointer, |s| &mut s.pointer, cx);
         let detail = if s.pointer { words.in_the_picture() } else { words.not_in_the_picture() };
-        let rows = [
-            OptionRow::new(words.pointer(), pointer).icon(Icon::Pointer).detail(detail),
-            OptionRow::new(words.delay(), delays).icon(Icon::Timer),
-        ];
+        let pointer = OptionRow::new(words.pointer(), pointer).icon(Icon::Pointer).detail(detail);
+        let rows = self.studio.read(cx).can_point().then_some(pointer);
+        let rows = rows.into_iter().chain([OptionRow::new(words.delay(), delays).icon(Icon::Timer)]);
         div()
             .flex()
             .flex_col()

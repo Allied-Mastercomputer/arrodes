@@ -436,13 +436,18 @@ impl PreferencesScreen {
             )
             .detail(words.count_before_hint()),
         ];
-        let shown = [
-            Self::flag("pointer", words.pointer(), s.pointer, |s, v| s.pointer = v, cx),
-            Self::flag("clicks", words.clicks_short(), s.clicks, |s, v| s.clicks = v, cx).detail(words.clicks_hint()),
-            Self::flag("halo", words.halo(), s.halo, |s, v| s.halo = v, cx).detail(words.halo_hint()),
-            Self::flag("keys", words.pressed_keys(), s.keys, |s, v| s.keys = v, cx)
-                .detail(words.keys_off_for_passwords()),
-        ];
+        // what needs to know where the pointer is is offered only where the system tells it
+        let points = self.studio.read(cx).can_point().then(|| {
+            [
+                Self::flag("pointer", words.pointer(), s.pointer, |s, v| s.pointer = v, cx),
+                Self::flag("clicks", words.clicks_short(), s.clicks, |s, v| s.clicks = v, cx)
+                    .detail(words.clicks_hint()),
+                Self::flag("halo", words.halo(), s.halo, |s, v| s.halo = v, cx).detail(words.halo_hint()),
+            ]
+        });
+        let keys = Self::flag("keys", words.pressed_keys(), s.keys, |s, v| s.keys = v, cx)
+            .detail(words.keys_off_for_passwords());
+        let shown = points.into_iter().flatten().chain([keys]);
         let megabytes = [10, 20, 50].map(|n| (n, format!("{n} MB")));
         let other = [
             Self::flag("fades", words.marks_fade(), s.ink_fades, |s, v| s.ink_fades = v, cx),

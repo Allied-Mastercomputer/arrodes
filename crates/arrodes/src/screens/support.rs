@@ -10,11 +10,12 @@ use arrodes_core::bitmap::Bitmap;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::{Monitor, OwnWindows, System};
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::window_paddings;
 use gpui_kit::{
-    canvas, div, img, AnyElement, App, Bounds, Context, CursorStyle, DisplayId, Div, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions,
+    canvas, div, img, size, AnyElement, App, Bounds, Context, CursorStyle, DisplayId, Div, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point,
+    RenderImage, SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -179,10 +180,19 @@ pub fn everywhere<E: MouseEvent>(heard: impl Fn(&E, &mut Window, &mut App) + 'st
     canvas(|_, _, _| {}, listen).absolute().size_0()
 }
 
+/// The size a window is given so that its content has the wanted one. Where the system draws no frame the interface draws
+/// one with a shadow around the content, and that is part of the window.
+pub fn with_frame(content: Size<Pixels>, window: &Window) -> Size<Pixels> {
+    let around = window_paddings(window);
+    size(content.width + around.left + around.right, content.height + around.top + around.bottom)
+}
+
 /// A window without a frame, exactly as large as its content, so nothing around the content catches a click. It stands where
 /// it is put until the person drags it away.
 pub struct Floating {
     own_windows: Arc<dyn OwnWindows>,
+    /// The system lets no app size its own windows from outside: the window asks for its size itself.
+    sizes_itself: bool,
     monitor: Monitor,
     /// Its place among the cards in the corner, as long as it was not dragged away from there.
     seat: Cell<Option<usize>>,
@@ -194,8 +204,10 @@ pub struct Floating {
 impl Floating {
     pub fn new(system: &System, monitor: Monitor) -> Rc<Self> {
         let own_windows = system.own_windows.clone();
+        let sizes_itself = !system.capabilities.own_windows.is_ready();
         Rc::new(Self {
             own_windows,
+            sizes_itself,
             monitor,
             seat: Cell::default(),
             placed: Cell::default(),
@@ -287,6 +299,13 @@ impl Floating {
         let this = self.clone();
         let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let wanted = place(on_desktop(&this.monitor, Bounds { origin: Point::default(), size: bounds.size }), cx);
+            if this.sizes_itself {
+                if this.placed.replace(Some(wanted)) != Some(wanted) {
+                    let content = bounds.size;
+                    window.defer(cx, move |window, _| window.resize(with_frame(content, window)));
+                }
+                return;
+            }
             let Some(number) = number(window).filter(|_| this.placed.replace(Some(wanted)) != Some(wanted)) else {
                 return;
             };

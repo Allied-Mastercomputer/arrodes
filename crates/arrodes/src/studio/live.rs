@@ -423,6 +423,12 @@ impl Studio {
             && self.recording.browser.is_none()
     }
 
+    /// Whether the system tells where the pointer is and where it is pressed: what shows it or its clicks is offered then.
+    #[must_use]
+    pub fn can_point(&self) -> bool {
+        self.system.capabilities.pointer_places.is_ready()
+    }
+
     /// Whether the system tells where the pointer is, and lets a window go along with it.
     #[must_use]
     pub fn can_halo(&self) -> bool {

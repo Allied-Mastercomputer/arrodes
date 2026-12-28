@@ -461,7 +461,7 @@ impl RecordBar {
         }
         let mut extras: Vec<(&'static str, Icon, &'static str, bool, Flag)> =
             vec![("sound-item", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound)];
-        if !studio.records_tab() {
+        if !studio.records_tab() && studio.can_point() {
             extras.push(("clicks-item", Icon::Click, words.clicks_short(), settings.clicks, |s| &mut s.clicks));
         }
         menu = menu.child(MenuTitle(words.also_in_the_video().into())).children(extras.into_iter().map(
@@ -622,7 +622,7 @@ impl Render for RecordBar {
             "microphone" => true,
             "webcam" => !tab || laid,
             "sound" => !runs,
-            "clicks" => !runs && !tab,
+            "clicks" => !runs && !tab && studio.can_point(),
             "halo" => runs && !tab && studio.can_halo(),
             _ => !tab,
         };

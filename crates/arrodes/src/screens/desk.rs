@@ -42,7 +42,7 @@ use super::preferences::{gigabytes, Page, PreferencesEvent, PreferencesScreen};
 use super::say::{Said, SayScreen};
 use super::shortcuts::{ShortcutsEvent, ShortcutsScreen};
 use super::steps::StepsScreen;
-use super::support::{cover_monitor, floating, overlay};
+use super::support::{cover_monitor, floating, overlay, with_frame};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
 use super::welcome::{WelcomeScreen, Welcomed};
@@ -218,7 +218,13 @@ impl Desk {
             StudioEvent::ReplaySaved(path) => self.open_replay(path.clone(), Made::Moments, cx),
             StudioEvent::Rescued(path) => self.open_replay(path.clone(), Made::Rescued, cx),
             StudioEvent::SettingsChanged => self.follow_appearance(cx),
-            StudioEvent::OpenRequested => self.open_home(cx),
+            StudioEvent::OpenRequested => {
+                // while a recording runs its bar is what the person looks for, not the window that begins one
+                let runs = self.studio.read(cx).session().recorded(std::time::Instant::now()).is_some();
+                if !(runs && self.raise(Slot::Bar, cx)) {
+                    self.open_home(cx);
+                }
+            }
             StudioEvent::ReplayWanted => self.open_moments(cx),
             StudioEvent::CountGivenUp => {
                 self.follow_waiting(cx);
@@ -299,7 +305,17 @@ impl Desk {
         // whatever is opened unseen has to be shown by somebody; here, so that none is forgotten
         let covered = options.display_id.filter(|_| !options.show && options.focus);
         let covered = covered.and_then(|id| system.screen.monitors().into_iter().find(|m| DisplayId::new(m.id) == id));
+        let framed = options.titlebar.as_ref().and(options.window_bounds).map(|bounds| bounds.get_bounds().size);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            // the frame the interface draws itself takes its room from the size that was asked for
+            if let Some(content) = framed {
+                window.defer(cx, move |window, _| {
+                    let size = with_frame(content, window);
+                    if size != content {
+                        window.resize(size);
+                    }
+                });
+            }
             let view = build(window, cx);
             if let Some(monitor) = covered {
                 cover_monitor(window, &system, &monitor, true, cx);
