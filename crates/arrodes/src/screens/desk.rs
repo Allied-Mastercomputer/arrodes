@@ -12,6 +12,7 @@ use arrodes_common::easel::render;
 use arrodes_core::area::Area;
 use arrodes_core::drawing::work::Work;
 use arrodes_core::library::Kind;
+use arrodes_core::pieces::pieces;
 use arrodes_core::port::{Monitor, Program, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
 use gpui_kit::{
@@ -77,6 +78,8 @@ enum Slot {
     Ask,
     Wait,
     Frame,
+    /// The frame of a region that reaches over to this monitor.
+    FrameBeside(u64),
     Bar,
     Choose,
     Camera,
@@ -122,6 +125,8 @@ pub struct Desk {
     /// Whether the main window began what is going on.
     from_home: bool,
     quitting: bool,
+    /// The monitor the frame of a recording was opened on.
+    framed: Option<u64>,
     /// The recording that was begun last, to try it once more.
     last: Option<Start>,
     /// The picture on its way, and the card that waits for it.
@@ -163,6 +168,7 @@ impl Desk {
             leaving: Vec::new(),
             from_home: false,
             quitting: false,
+            framed: None,
             last: None,
             fly: None,
             card: None,
@@ -337,6 +343,7 @@ impl Desk {
         match slot {
             Slot::Pick(_) => studio.is_picking(),
             Slot::Frame | Slot::Bar | Slot::App => studio.plan().is_some(),
+            Slot::FrameBeside(id) => self.frames_beside(cx).iter().any(|monitor| monitor.id == id),
             Slot::Face => studio.face_place().is_some(),
             Slot::Keys => studio.shows_keys(),
             Slot::Halo => studio.shows_halo(),
@@ -1134,6 +1141,8 @@ impl Desk {
             {
                 self.close(slot, cx);
             }
+            self.framed = None;
+            self.follow_frames(cx);
             if self.quitting {
                 cx.quit();
             } else if !studio_picks {
@@ -1186,17 +1195,59 @@ impl Desk {
             });
         }
         self.follow_drawing_tools(draws, cx);
+        self.follow_frames(cx);
         if self.windows.contains_key(&Slot::Frame) {
             return;
         }
         if let Some(options) = overlay(&recorded, cx) {
             let studio = self.studio.clone();
+            self.framed = Some(recorded.id);
             self.open(Slot::Frame, options, cx, move |window, cx| {
                 cx.new(|cx| RecordFrame::new(studio, recorded, window, cx))
             });
+            self.follow_frames(cx);
         } else if !self.windows.contains_key(&Slot::Bar) {
             // no frame, but never a recording that nobody can stop
             self.open_bar(cx);
+        }
+    }
+
+    /// The monitors that need a frame beside the first one: those the region reaches over to.
+    fn frames_beside(&self, cx: &App) -> Vec<Monitor> {
+        let studio = self.studio.read(cx);
+        let Some((plan, framed)) = studio.plan().filter(|plan| plan.app.is_none()).zip(self.framed) else {
+            return Vec::new();
+        };
+        if studio.records_tab() {
+            return Vec::new();
+        }
+        let pieces = pieces(plan.area, &studio.system().screen.monitors());
+        pieces.into_iter().map(|piece| piece.monitor).filter(|monitor| monitor.id != framed).collect()
+    }
+
+    fn follow_frames(&mut self, cx: &mut Context<'_, Self>) {
+        let wanted = self.frames_beside(cx);
+        let there: Vec<Slot> =
+            self.windows.keys().filter(|slot| matches!(slot, Slot::FrameBeside(_))).copied().collect();
+        for slot in there {
+            if !wanted.iter().any(|monitor| slot == Slot::FrameBeside(monitor.id)) {
+                self.close(slot, cx);
+            }
+        }
+        for monitor in wanted {
+            let slot = Slot::FrameBeside(monitor.id);
+            if self.windows.contains_key(&slot) || self.opening.contains(&slot) {
+                continue;
+            }
+            let Some(options) = overlay(&monitor, cx) else { continue };
+            // not in front: the hand may be pulling the region at this moment, in the other frame
+            let options = WindowOptions { focus: false, ..options };
+            let studio = self.studio.clone();
+            self.open(slot, options, cx, move |window, cx| {
+                let system = studio.read(cx).system().clone();
+                cover_monitor(window, &system, &monitor, false, cx);
+                cx.new(|cx| RecordFrame::new(studio, monitor, window, cx))
+            });
         }
     }
 

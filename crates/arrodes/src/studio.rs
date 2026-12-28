@@ -18,6 +18,7 @@ use arrodes_core::export::ExportPlan;
 use arrodes_core::health::{self, Disk, Watch};
 use arrodes_core::library::{self, Entry, Kind};
 use arrodes_core::part::Part;
+use arrodes_core::pieces::{around, largest};
 use arrodes_core::port::{
     Browser, Call, Extras, Film, Host, Monitor, PortError, PortResult, Program, RecordPlan, Replay, Report, Shell,
     Shot, Speaker, System, Take, POLL,
@@ -842,22 +843,39 @@ impl Studio {
     // ---- recording ----
 
     fn prepare_recording(&mut self, area: Area, monitors: &[Monitor], cx: &mut Context<'_, Self>) {
-        let largest = monitors
-            .iter()
-            .filter_map(|m| area.within(m.area).map(|part| (m, part)))
-            .max_by_key(|(_, part)| u64::from(part.width) * u64::from(part.height));
-        let Some((monitor, area)) = largest else {
+        let Some((monitor, area)) = self.recordable(area, monitors) else {
             Self::report::<()>(Err(PortError::EmptyArea), cx);
             return;
         };
-        let mut plan = self.plan_for(*monitor, area, 0);
-        if let Some(app) = self.app_at(*monitor, area) {
+        let mut plan = self.plan_for(monitor, area, 0);
+        if let Some(app) = self.app_at(monitor, area) {
             // the whole of it, also what lies beyond the edge of the screen
             (plan.app, plan.area) = (Some(app), app.frame);
         }
         self.recording.plan = Some(plan);
         self.check_microphone(cx);
         cx.emit(StudioEvent::RecordingChanged);
+    }
+
+    /// What can be recorded of a region, and the monitor with most of it: all of it that lies on the desktop, or only the part on
+    /// that monitor where the system cannot put several together.
+    fn recordable(&self, area: Area, monitors: &[Monitor]) -> Option<(Monitor, Area)> {
+        let (monitor, part) = largest(area, monitors)?;
+        let wide = self.system.capabilities.wide_regions.is_ready();
+        let whole = around(monitors).filter(|_| wide).and_then(|desktop| area.within(desktop));
+        Some((monitor, whole.unwrap_or(part)))
+    }
+
+    /// How far the area of a recording can reach that has not begun.
+    #[must_use]
+    pub fn recording_room(&self) -> Option<Area> {
+        let plan = self.recording.plan.as_ref()?;
+        if let Some(app) = plan.app {
+            return Some(app.frame);
+        }
+        let wide = self.system.capabilities.wide_regions.is_ready();
+        let desktop = wide.then(|| around(&self.system.screen.monitors())).flatten();
+        Some(desktop.unwrap_or(plan.monitor.area))
     }
 
     /// The program whose window was chosen, when a window was asked for and not a place on the screen.
@@ -897,15 +915,18 @@ impl Studio {
         if !self.recording.session.is_idle() {
             return;
         }
-        if let Some(plan) = self.recording.plan.as_mut() {
-            let bounds = plan.app.map_or(plan.monitor.area, |app| app.frame);
-            if let Some(area) = area.within(bounds) {
-                if let Some((app, part)) = plan.app.as_mut().zip(Part::new(area, bounds)) {
-                    app.part = part;
-                }
-                plan.area = area;
-                cx.emit(StudioEvent::RecordingChanged);
+        let Some(bounds) = self.recording_room() else { return };
+        let monitors = self.system.screen.monitors();
+        if let Some((plan, area)) = self.recording.plan.as_mut().zip(area.within(bounds)) {
+            if let Some(app) = plan.app.as_mut() {
+                app.part = Part::new(area, bounds).unwrap_or(app.part);
+            } else {
+                // a place between the monitors shows nothing
+                let Some((monitor, _)) = largest(area, &monitors) else { return };
+                plan.monitor = monitor;
             }
+            plan.area = area;
+            cx.emit(StudioEvent::RecordingChanged);
         }
     }
 
@@ -1179,11 +1200,7 @@ impl Studio {
     #[must_use]
     pub fn replay_place(&self) -> Option<(Monitor, Area)> {
         let monitors = self.system.screen.monitors();
-        let chosen = self.settings.replay_area.map(Area::from).and_then(|area| {
-            let size = |part: Area| u64::from(part.width) * u64::from(part.height);
-            let parts = monitors.iter().filter_map(|monitor| Some((*monitor, area.within(monitor.area)?)));
-            parts.max_by_key(|(_, part)| size(*part))
-        });
+        let chosen = self.settings.replay_area.map(Area::from).and_then(|area| self.recordable(area, &monitors));
         let main = || monitors.iter().find(|monitor| monitor.primary).or(monitors.first());
         chosen.or_else(|| main().map(|monitor| (*monitor, monitor.area)))
     }
@@ -1874,16 +1891,6 @@ fn chosen<'a>(own: &'a Path, proposed: &'a Path) -> &'a Path {
     } else {
         own
     }
-}
-
-/// The smallest rectangle around every monitor.
-fn around(monitors: &[Monitor]) -> Option<Area> {
-    let areas = || monitors.iter().map(|m| m.area);
-    let left = areas().map(|a| a.left).min()?;
-    let top = areas().map(|a| a.top).min()?;
-    let right = areas().map(|a| a.left.saturating_add_unsigned(a.width)).max()?;
-    let bottom = areas().map(|a| a.top.saturating_add_unsigned(a.height)).max()?;
-    Some(Area::between((left, top), (right, bottom)))
 }
 
 #[cfg(test)]

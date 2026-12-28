@@ -1,6 +1,8 @@
 //! Brings the microphone and the system sound into an even flow, and mixes them.
 
 use std::collections::VecDeque;
+use std::ops::Range;
+use std::time::Duration;
 
 /// Adds two streams of samples from -1 to 1 into `samples` samples of 16-bit sound. A stream that is too short is silent
 /// for the rest, so a source that sends nothing never holds the other one back.
@@ -15,6 +17,32 @@ pub fn mix(one: &[f32], other: &[f32], samples: usize) -> Vec<u8> {
             sample.to_le_bytes()
         })
         .collect()
+}
+
+/// Which samples of a piece belong to the video when a pause begins or ends within it. The piece holds what was heard in the last
+/// `gap`; `paused` and `resumed` tell how long ago a pause that lasts has begun and the last one has ended. Left and right stay
+/// together. Without this every pause would move the sound by a part of a piece.
+#[must_use]
+pub fn outside_pause(
+    samples: usize,
+    gap: Duration,
+    paused: Option<Duration>,
+    resumed: Option<Duration>,
+) -> Range<usize> {
+    let count = |time: Duration| {
+        let part = time.as_secs_f64() / gap.as_secs_f64().max(f64::EPSILON);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a part of a short piece"
+        )]
+        let pairs = (samples as f64 / 2.0 * part.min(1.0)).round() as usize;
+        (pairs * 2).min(samples)
+    };
+    let end = paused.map_or(samples, |ago| samples - count(ago));
+    let start = resumed.filter(|_| paused.is_none()).map_or(0, |ago| samples - count(ago));
+    start..end
 }
 
 /// Sound of one device on its way. It comes in pieces of its own size and at its own time. A little is held back, so a piece
@@ -131,6 +159,27 @@ mod tests {
     #[test]
     fn two_loud_streams_do_not_wrap_around() {
         assert_eq!(samples(&mix(&[0.9, -0.9], &[0.9, -0.9], 2)), [i16::MAX, -i16::MAX]);
+    }
+
+    #[test]
+    fn a_pause_cuts_a_piece_where_it_begins_and_ends() {
+        let ms = Duration::from_millis;
+        let (gap, all) = (ms(20), 1920);
+        assert_eq!(outside_pause(all, gap, None, None), 0..all);
+        assert_eq!(outside_pause(all, gap, None, Some(ms(5000))), 0..all, "long ago");
+        assert_eq!(outside_pause(all, gap, Some(ms(5)), None), 0..1440, "the last quarter is in the pause");
+        assert_eq!(outside_pause(all, gap, Some(ms(300)), None), 0..0, "the whole piece is");
+        assert_eq!(outside_pause(all, gap, None, Some(ms(5))), 1440..all, "only the last quarter is not");
+        // many pauses at any moment: what is kept is as long as what was recorded
+        let (mut kept, mut wanted) = (0, 0.0);
+        for i in 0..200_u64 {
+            let (before, after) = (ms(i * 7 % 20), ms(i * 13 % 20));
+            let ago = ms(20 - i * 7 % 20);
+            kept += outside_pause(all, gap, Some(ago), None).len() + outside_pause(all, gap, None, Some(after)).len();
+            wanted += (before + after).as_secs_f64() * 96_000.0;
+        }
+        let kept = f64::from(u32::try_from(kept).unwrap());
+        assert!((kept - wanted).abs() < 96.0, "less than a thousandth of a second: {kept} of {wanted}");
     }
 
     #[test]

@@ -359,6 +359,7 @@ pub fn system(asked: &Arc<Asked>) -> System {
     System {
         capabilities: Capabilities {
             window_capture: ready,
+            wide_regions: ready,
             app_menus: ready,
             system_audio: ready,
             global_hotkeys: ready,
@@ -532,7 +533,7 @@ fn a_click_takes_the_window_cut_to_its_monitor(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_video_over_two_monitors_keeps_the_larger_part(cx: &mut TestAppContext) {
+fn a_video_over_two_monitors_is_whole(cx: &mut TestAppContext) {
     let stage = stage("video", cx);
     stage.studio.update(cx, |studio, cx| {
         studio.begin(Purpose::Video, cx);
@@ -540,7 +541,7 @@ fn a_video_over_two_monitors_keeps_the_larger_part(cx: &mut TestAppContext) {
         studio.start_recording(cx);
     });
     cx.run_until_parked();
-    assert!(stage.asked.all().contains(&"record 80x50".to_owned()), "{:?}", stage.asked.all());
+    assert!(stage.asked.all().contains(&"record 100x50".to_owned()), "{:?}", stage.asked.all());
 }
 
 #[gpui_kit::test]

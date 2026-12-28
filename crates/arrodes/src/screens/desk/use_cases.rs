@@ -842,6 +842,22 @@ fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "30");
 }
 
+/// A region that reaches over to the next monitor is recorded whole, and pulled over to it before it starts.
+#[gpui_kit::test]
+fn record_a_region_over_two_monitors(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-wide", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
+    user.records();
+    user.drags(PICK, (1000.0, 200.0), (1500.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.got(&["record 500x300"]);
+    user.presses(Slot::Bar, "Stop");
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (900.0, 200.0), (1200.0, 500.0));
+    user.drags(Slot::Frame, (1200.0, 350.0), (1400.0, 350.0));
+    user.presses(Slot::Bar, "Start");
+    user.got(&["record 500x300"]);
+}
+
 // ---- the rest of the settings, the library and the steps ----
 
 #[gpui_kit::test]

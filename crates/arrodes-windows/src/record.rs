@@ -17,11 +17,12 @@ use arrodes_core::health::Health;
 use arrodes_core::library::UNFINISHED;
 use arrodes_core::pace::Pace;
 use arrodes_core::paint::flip_rows;
-use arrodes_core::port::{Extras, Host, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Take};
+use arrodes_core::pieces::{pieces, Piece};
+use arrodes_core::port::{Extras, Host, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Screen, Take};
 use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
 use arrodes_core::settings::KeysStyle;
-use arrodes_core::sound::mix;
+use arrodes_core::sound::{mix, outside_pause};
 use windows::core::Error;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE};
@@ -44,7 +45,7 @@ use crate::input::{self, Input};
 use crate::media::{self, Layout};
 use crate::raw::Tracks;
 use crate::replay::Rolling;
-use crate::screen::{frame_of, process_of};
+use crate::screen::{frame_of, process_of, Desktop};
 use crate::sound::{Sound, ASLEEP};
 use crate::transcoder::Transcoder;
 
@@ -66,6 +67,8 @@ const STEADY: Duration = Duration::from_secs(60);
 const DISK: Duration = Duration::from_secs(2);
 /// How often it is looked at whether the recorded app can be seen.
 const SIGHT: Duration = Duration::from_millis(250);
+/// How long the first picture waits for the part of every monitor. One that sends nothing leaves its part black.
+const EVERY_PART: Duration = Duration::from_secs(1);
 /// How long the last frame waits for room at the end.
 const LAST_FRAME: Duration = Duration::from_secs(1);
 /// Windows counts time in steps of 100 nanoseconds.
@@ -261,6 +264,8 @@ struct Pipeline {
     extras: Extras,
     /// The last frame as it came from the screen, and what was drawn into it.
     screen: Option<Vec<u8>>,
+    /// The monitors whose part of the picture has not come yet, when there are several.
+    missing: Vec<usize>,
     drawn: Stamp,
     /// Whether `screen` is newer than what was written.
     fresh: bool,
@@ -294,6 +299,28 @@ impl Pipeline {
         self.counts.came += 1;
         (self.screen, self.fresh) = (Some(pixels), true);
         self.draw_when_due().inspect_err(|_| self.broken = true)
+    }
+
+    /// The part of the picture that one of several monitors shows.
+    fn part(&mut self, number: usize, piece: &Piece, pixels: Vec<u8>) -> Result<(), Error> {
+        let area = self.plan.area;
+        let known = self.screen.take().and_then(|pixels| Bitmap::new(area.width, area.height, pixels));
+        let mut whole = known.unwrap_or_else(|| Bitmap::filled(area.width, area.height, [0, 0, 0, 255]));
+        if let Some(part) = Bitmap::new(piece.part.width, piece.part.height, pixels) {
+            whole.put(&part, piece.at.0, piece.at.1);
+        }
+        self.missing.retain(|other| *other != number);
+        self.counts.came += 1;
+        (self.screen, self.fresh) = (Some(whole.into_bgra()), true);
+        if self.may_begin() {
+            self.draw_when_due().inspect_err(|_| self.broken = true)?;
+        }
+        Ok(())
+    }
+
+    /// Whether every monitor has sent its part, or was waited for long enough.
+    fn may_begin(&self) -> bool {
+        self.screen.is_some() && (self.missing.is_empty() || self.born.elapsed() >= EVERY_PART)
     }
 
     /// Writes the newest frame when its time has come and there is something new on it.
@@ -429,7 +456,18 @@ impl Pipeline {
             self.skipped += gap;
         }
         // sound before the first picture would shift everything after it
-        if self.paused.is_some() || self.last.is_none() {
+        if self.last.is_none() {
+            return Ok(());
+        }
+        // a piece in which a pause begins or ends is cut there, so that the sound stays with the pictures
+        let ago = |moment: Option<Instant>| moment.map(|moment| moment.elapsed());
+        let kept = outside_pause(samples, gap, ago(self.paused), ago(self.resumed));
+        let cut = |sound: &[f32]| {
+            let end = kept.end.min(sound.len());
+            sound.get(kept.start.min(end)..end).unwrap_or_default().to_vec()
+        };
+        let (microphone, system, samples) = (&cut(microphone)[..], &cut(system)[..], kept.len());
+        if samples == 0 {
             return Ok(());
         }
         if let Some(tracks) = self.tracks.as_mut() {
@@ -438,6 +476,9 @@ impl Pipeline {
             self.sink.sound(&mix(&[], &[], samples))?;
         } else {
             self.sink.sound(&mix(microphone, system, samples))?;
+        }
+        if self.paused.is_some() {
+            return Ok(());
         }
         self.counts.tell(self.born.elapsed());
         self.draw_when_due()?;
@@ -499,37 +540,53 @@ impl Pipeline {
 type Shared = Arc<Mutex<Pipeline>>;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
+/// What a capture is told when it begins.
+#[derive(Clone)]
+struct Flags {
+    pipeline: Shared,
+    ground: SharedGround,
+    /// The monitor that is captured and its number; `None` for an app.
+    piece: Option<(usize, Piece)>,
+}
+
 /// Receives the frames of Windows and hands them to the pipeline.
 struct Handler {
     pipeline: Shared,
     area: Area,
-    screen: Area,
+    piece: Option<(usize, Piece)>,
     app: Option<Host>,
     ground: SharedGround,
 }
 
 impl GraphicsCaptureApiHandler for Handler {
-    type Flags = (Shared, SharedGround);
+    type Flags = Flags;
     type Error = Failure;
 
     fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        let (pipeline, ground) = context.flags;
-        let (area, screen, app) = {
+        let Flags { pipeline, ground, piece } = context.flags;
+        let (area, app) = {
             let plan = &lock(&pipeline).plan;
-            (plan.area, plan.monitor.area, plan.app)
+            (plan.area, plan.app)
         };
-        Ok(Self { pipeline, area, screen, app, ground })
+        Ok(Self { pipeline, area, piece, app, ground })
     }
 
     fn on_frame_arrived(&mut self, frame: &mut Frame<'_>, _: InternalCaptureControl) -> Result<(), Self::Error> {
         if let Some(app) = self.app {
             return self.app_frame(app, frame);
         }
-        let (left, top) = (self.area.left.abs_diff(self.screen.left), self.area.top.abs_diff(self.screen.top));
-        let part = frame.buffer_crop(left, top, left + self.area.width, top + self.area.height)?;
+        let Some((number, piece)) = &self.piece else { return Ok(()) };
+        let seen = piece.part;
+        let (left, top) = (seen.left.unsigned_abs(), seen.top.unsigned_abs());
+        let part = frame.buffer_crop(left, top, left + seen.width, top + seen.height)?;
         let mut spare = Vec::new();
         let pixels = part.as_nopadding_buffer(&mut spare).to_vec();
-        lock(&self.pipeline).frame(pixels)?;
+        let mut pipeline = lock(&self.pipeline);
+        if (seen.width, seen.height) == (self.area.width, self.area.height) {
+            pipeline.frame(pixels)?;
+        } else {
+            pipeline.part(*number, piece, pixels)?;
+        }
         Ok(())
     }
 }
@@ -713,7 +770,7 @@ impl Beat {
                 std::thread::sleep(every);
                 let Some(shared) = pipeline.upgrade() else { return };
                 let mut pipeline = lock(&shared);
-                if pipeline.last.is_some() && !pipeline.broken && pipeline.draw_when_due().is_err() {
+                if pipeline.may_begin() && !pipeline.broken && pipeline.draw_when_due().is_err() {
                     pipeline.broken = true;
                 }
             }
@@ -733,7 +790,8 @@ impl Drop for Beat {
 
 /// A running capture: the frames, the sound and the hooks. Both a recording and a replay are one of these.
 pub struct Capture {
-    line: Arc<Mutex<Line>>,
+    /// One for each monitor, or the one of an app.
+    lines: Vec<Arc<Mutex<Line>>>,
     /// How many pictures a second Windows is asked for.
     rate: Arc<AtomicU32>,
     pipeline: Shared,
@@ -766,11 +824,9 @@ impl Capture {
         sink: impl FnOnce(&RecordPlan, Format) -> Result<Box<dyn Sink>, Error>,
     ) -> PortResult<Self> {
         let app = plan.app;
-        plan.area = match app {
-            Some(_) => plan.area.even(),
-            None => plan.area.within(plan.monitor.area).ok_or(PortError::EmptyArea)?.even(),
-        };
-        if plan.area.width == 0 || plan.area.height == 0 {
+        plan.area = plan.area.even();
+        let parts = if app.is_some() { Vec::new() } else { pieces(plan.area, &Desktop.monitors()) };
+        if plan.area.width == 0 || plan.area.height == 0 || app.is_none() && parts.is_empty() {
             return Err(PortError::EmptyArea);
         }
         let (problems, health) = (Problems::default(), Arc::<Mutex<Health>>::default());
@@ -781,7 +837,7 @@ impl Capture {
         let format =
             Format { width: area.width, height: area.height, fps: plan.fps, video_bps: plan.video_bps, sound: true };
         let sink = sink(&plan, format).map_err(|e| PortError::failed("video file", e))?;
-        let (extras, monitor, fps, chosen) = (plan.extras, plan.monitor, plan.fps, plan.microphone.clone());
+        let (extras, fps, chosen) = (plan.extras, plan.fps, plan.microphone.clone());
         let pipeline: Shared = Arc::new(Mutex::new(Pipeline {
             plan,
             mixer,
@@ -791,6 +847,7 @@ impl Capture {
             sink,
             extras,
             screen: None,
+            missing: (0..parts.len()).filter(|_| parts.len() > 1).collect(),
             drawn: Stamp::default(),
             fresh: false,
             pace: Pace::new(fps),
@@ -806,26 +863,25 @@ impl Capture {
             beat: Instant::now(),
         }));
         arrodes_core::log::note(format_args!("begin {} x {}, {fps} fps, {extras:?}", area.width, area.height));
-        // weak: the thread that begins again must not hold the file open
-        let held = Arc::downgrade(&pipeline);
         let rate = Arc::new(AtomicU32::new(fps));
-        let asked = rate.clone();
-        let connect = move || {
-            let fps = asked.load(Ordering::Relaxed);
-            let Some(pipeline) = held.upgrade().filter(|pipeline| !lock(pipeline).broken) else {
-                return Err(PortError::failed("video file", "it cannot be written any more"));
+        let targets: Vec<_> =
+            if app.is_some() { vec![None] } else { parts.into_iter().enumerate().map(Some).collect() };
+        let mut lines = Vec::new();
+        for piece in targets {
+            // weak: the thread that begins again must not hold the file open
+            let (held, ground, asked) = (Arc::downgrade(&pipeline), ground.clone(), rate.clone());
+            let connect = move || {
+                let Some(pipeline) = held.upgrade().filter(|pipeline| !lock(pipeline).broken) else {
+                    return Err(PortError::failed("video file", "it cannot be written any more"));
+                };
+                connect(app, Flags { pipeline, ground: ground.clone(), piece }, asked.load(Ordering::Relaxed))
             };
-            let flags = (pipeline, ground.clone());
-            if let Some(app) = app {
-                begin(windows_capture::window::Window::from_raw_hwnd(handle(app).0), fps, menus(), flags)
-            } else {
-                let monitor = windows_capture::monitor::Monitor::from_raw_hmonitor(monitor.id as *mut _);
-                begin(monitor, fps, SecondaryWindowSettings::Default, flags)
-            }
-        };
-        let line = Arc::new(Mutex::new(Line { control: Some(connect()?), cut: false, over: false }));
-        let (watched, told) = (Arc::downgrade(&line), problems.clone());
-        std::thread::spawn(move || keep_alive(&watched, app, &told, connect));
+            let control = connect().inspect_err(|_| end(&lines, &problems))?;
+            let line = Arc::new(Mutex::new(Line { control: Some(control), cut: false, over: false }));
+            let (watched, told) = (Arc::downgrade(&line), problems.clone());
+            std::thread::spawn(move || keep_alive(&watched, app, &told, connect));
+            lines.push(line);
+        }
         let (heard, lost, failed) = (pipeline.clone(), problems.clone(), problems.clone());
         let sound = Sound::start(
             (extras.microphone, chosen),
@@ -839,7 +895,7 @@ impl Capture {
             move |problem| failed.note(problem),
         );
         let beat = Some(Beat::start(Arc::downgrade(&pipeline), fps));
-        let mut capture = Self { line, rate, pipeline, app, beat, sound: Some(sound), input: None, problems, health };
+        let mut capture = Self { lines, rate, pipeline, app, beat, sound: Some(sound), input: None, problems, health };
         capture.follow_input();
         Ok(capture)
     }
@@ -868,22 +924,24 @@ impl Capture {
         if self.rate.fetch_max(fps, Ordering::Relaxed) >= fps {
             return;
         }
-        let control = {
-            let mut line = lock(&self.line);
-            line.cut = true;
-            line.control.take()
-        };
-        std::thread::spawn(move || {
-            if let Some(Err(error)) = control.map(Control::stop) {
-                arrodes_core::log::note(format_args!("the capture ended badly for another rate: {error}"));
-            }
-        });
+        for line in &self.lines {
+            let control = {
+                let mut line = lock(line);
+                line.cut = true;
+                line.control.take()
+            };
+            std::thread::spawn(move || {
+                if let Some(Err(error)) = control.map(Control::stop) {
+                    arrodes_core::log::note(format_args!("the capture ended badly for another rate: {error}"));
+                }
+            });
+        }
     }
 
-    /// Whether no picture will come any more.
+    /// Whether no picture will come any more, from no monitor: the part of one that was unplugged stays as it was.
     /// While a new capture is being made nobody waits for it: it is not over.
     fn is_over(&self) -> bool {
-        self.line.try_lock().is_ok_and(|line| line.over)
+        self.lines.iter().all(|line| line.try_lock().is_ok_and(|line| line.over))
     }
 
     /// Waits for the first picture. `false` when the capture is over before one came, or a screen sent none.
@@ -909,14 +967,7 @@ impl Capture {
         drop(self.beat.take());
         drop(self.sound.take());
         drop(self.input.take());
-        let control = {
-            let mut line = lock(&self.line);
-            line.over = true;
-            line.control.take()
-        };
-        if let Some(Err(error)) = control.map(Control::stop) {
-            self.problems.note(error.to_string());
-        }
+        end(&self.lines, &self.problems);
         let mut pipeline = lock(&self.pipeline);
         pipeline.counts.told = None;
         let age = pipeline.born.elapsed();
@@ -935,12 +986,36 @@ impl Capture {
     }
 }
 
+/// Ends the captures for good.
+fn end(lines: &[Arc<Mutex<Line>>], problems: &Problems) {
+    for line in lines {
+        let control = {
+            let mut line = lock(line);
+            line.over = true;
+            line.control.take()
+        };
+        if let Some(Err(error)) = control.map(Control::stop) {
+            problems.note(error.to_string());
+        }
+    }
+}
+
+/// Asks Windows for the pictures of the app, or of the monitor that is named.
+fn connect(app: Option<Host>, flags: Flags, fps: u32) -> PortResult<Control> {
+    if let Some(app) = app {
+        return begin(windows_capture::window::Window::from_raw_hwnd(handle(app).0), fps, menus(), flags);
+    }
+    let Some((_, piece)) = flags.piece else { return Err(PortError::EmptyArea) };
+    let monitor = windows_capture::monitor::Monitor::from_raw_hmonitor(piece.monitor.id as *mut _);
+    begin(monitor, fps, SecondaryWindowSettings::Default, flags)
+}
+
 fn begin<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     item: T,
     fps: u32,
     others: SecondaryWindowSettings,
-    flags: (Shared, SharedGround),
-) -> PortResult<CaptureControl<Handler, Failure>> {
+    flags: Flags,
+) -> PortResult<Control> {
     let settings = Settings::new(
         item,
         CursorCaptureSettings::WithCursor,
