@@ -16,7 +16,8 @@ use arrodes_core::port::{Monitor, Program, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
 use gpui_kit::{
     size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, PathPromptOptions, Pixels, Render,
-    RenderImage, Size, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
+    RenderImage, Size, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowDecorations,
+    WindowOptions,
 };
 
 use super::applive::AppScreen;
@@ -388,6 +389,8 @@ impl Desk {
                 ..gpui_kit::component::TitleBar::title_bar_options()
             }),
             window_min_size: Some(size),
+            // the app draws its title bar itself; under X11 the system would draw another one over it
+            window_decorations: Some(WindowDecorations::Client),
             app_id: Some(crate::brand::APP_ID.to_owned()),
             ..WindowOptions::default()
         }
