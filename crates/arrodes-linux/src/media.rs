@@ -82,7 +82,7 @@ impl Line {
     /// What has gone wrong and the name of the element it came from.
     pub fn fault_of(&self) -> Option<(String, Fault)> {
         let message = self.0.bus()?.pop_filtered(&[gst::MessageType::Error])?;
-        let from = message.src().map(|source| source.name().to_string()).unwrap_or_default();
+        let from = message.src().map_or_else(String::new, |source| source.name().to_string());
         match message.view() {
             gst::MessageView::Error(error) => Some((from, Fault::of(error.error()))),
             _ => None,

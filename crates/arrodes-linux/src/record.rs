@@ -66,6 +66,9 @@ impl Problems {
     }
 }
 
+/// A microphone by its name in the sound server; `None` is the usual one.
+struct Chosen(Option<String>);
+
 /// What the interface switches while the recording runs, and what the recording tells back.
 struct Shared {
     extras: Mutex<Extras>,
@@ -78,8 +81,8 @@ struct Shared {
     begun: AtomicBool,
     /// How many pictures a second are written from now on.
     fps: AtomicU32,
-    /// The microphone that is wanted, when the person has just chosen another; `None` inside is the usual one.
-    microphone: Mutex<Option<Option<String>>>,
+    /// The microphone the person has just chosen.
+    microphone: Mutex<Option<Chosen>>,
     /// The microphone gives nothing, as after it was unplugged.
     voice_lost: AtomicBool,
     due: AtomicU64,
@@ -425,7 +428,7 @@ impl Drawer {
                 let taken = self.sink.listen_to(None);
                 self.shared.voice_lost.store(!taken, Ordering::Relaxed);
             }
-            if let Some(chosen) = lock(&self.shared.microphone).take() {
+            if let Some(Chosen(chosen)) = lock(&self.shared.microphone).take() {
                 let taken = self.sink.listen_to(chosen.as_deref());
                 self.shared.voice_lost.store(!taken, Ordering::Relaxed);
             }
@@ -748,7 +751,7 @@ impl Take for LinuxTake {
     }
 
     fn change_microphone(&mut self, id: Option<String>) {
-        *lock(&self.capture.shared.microphone) = Some(id);
+        *lock(&self.capture.shared.microphone) = Some(Chosen(id));
     }
 
     fn change_rate(&mut self, fps: u32) {
