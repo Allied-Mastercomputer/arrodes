@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use am_tokens::window::{theme, Rgba, BORDER_WIDTH, COMFORTABLE, OPACITY, RADIUS, TEXT_STYLES, THEMES};
+use am_tokens::window::{theme, Rgba, BORDER_WIDTH, COMFORTABLE, INK, RADIUS, TEXT_STYLES, THEMES};
 use am_tokens::{Roles, Shade};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
@@ -20,21 +20,20 @@ use crate::easel::{masked, paint};
 
 /// How many seconds keys stay after the press.
 const KEYS_STAY: u64 = 2;
-/// How long the mark of a click stays after the button is up.
-const CLICK_STAYS: Duration = Duration::from_millis(350);
+/// How long the mark of a click stays after the button is up, in milliseconds.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "some hundred milliseconds")]
+pub(crate) const CLICK_STAYS: u64 = INK.pointer_stay as u64;
 /// The ring of a click: large enough to be seen around the pointer, small enough to hide nothing beside it.
 #[allow(clippy::cast_lossless, reason = "a constant cannot be made with From")]
 const CLICK_SIZE: f64 = COMFORTABLE.icon as f64;
 /// The ring that is there all the time, a little around that of a click.
 #[allow(clippy::cast_lossless, reason = "a constant cannot be made with From")]
 pub const HALO_SIZE: f64 = COMFORTABLE.icon_lg as f64;
-/// The yellow of the two rings belongs to the video, as the colours of the pen do: no theme has a yellow of its own.
-const CLICK: Colour = Colour([0xf5, 0xbe, 0x28]);
-const CLICK_LINE: Colour = Colour([0xf5, 0xa3, 0x00]);
+const CLICK: Colour = Colour::of(INK.pointer_fill);
+const CLICK_LINE: Colour = Colour::of(INK.pointer_line);
 /// What is laid over a video has the colours of this theme, so that it looks the same whoever makes it.
 const THEME: &str = "github";
-const WHITE: Colour = Colour([0xff; 3]);
-const BLACK: Colour = Colour([0; 3]);
+const WHITE: Colour = Colour::of(INK.pen_white);
 /// How exactly curves are followed.
 const FINE: f64 = 0.1;
 
@@ -193,7 +192,7 @@ impl Mixer {
     }
 
     fn shows_click(&self) -> bool {
-        self.click.is_some_and(|(_, at)| self.held || at.elapsed() < CLICK_STAYS)
+        self.click.is_some_and(|(_, at)| self.held || at.elapsed() < Duration::from_millis(CLICK_STAYS))
     }
 
     /// Lays everything over a picture of the video. `to_picture` turns a place of the desktop into one in the picture.
@@ -260,7 +259,7 @@ pub fn draw_halo(picture: &mut Bitmap, at: Point, scale: f64) {
     let circle = Circle::new(at, HALO_SIZE * scale).to_path(FINE);
     let line =
         Paint::Line { path: circle.clone(), width: line_width(scale), dashes: None, colour: CLICK_LINE, opacity: 1.0 };
-    paint(picture, &[Paint::Surface { path: circle, colour: CLICK, opacity: f64::from(OPACITY.halo) }, line]);
+    paint(picture, &[Paint::Surface { path: circle, colour: CLICK, opacity: f64::from(INK.pointer_halo) }, line]);
 }
 
 fn line_width(scale: f64) -> f64 {
@@ -272,7 +271,7 @@ pub(crate) fn ring(picture: &mut Bitmap, at: Point, scale: f64) {
     let circle = Circle::new(at, CLICK_SIZE * scale).to_path(FINE);
     let line =
         Paint::Line { path: circle.clone(), width: line_width(scale), dashes: None, colour: CLICK_LINE, opacity: 1.0 };
-    paint(picture, &[Paint::Surface { path: circle, colour: CLICK, opacity: f64::from(OPACITY.disabled) }, line]);
+    paint(picture, &[Paint::Surface { path: circle, colour: CLICK, opacity: f64::from(INK.pointer_click) }, line]);
 }
 
 /// What is written for a press: its keys, how often it was pressed, and whether it is a word that was typed.
@@ -377,15 +376,15 @@ pub(crate) fn make_face(camera: &Bitmap, place: Area, look: FaceLook, scale: f64
         if look.shape == FaceShape::Round { shorter } else { shorter * f64::from(look.corners.min(100)) / 100.0 };
     let shape = RoundedRect::from_rect(rect, round).to_path(FINE);
     if look.shadow {
-        let down = Affine::translate((0.0, 6.0 * scale)) * shape.clone();
-        let layer = |wide: f64, opacity: f64| Paint::Line {
-            path: down.clone(),
-            width: wide * scale,
+        // the widest lies lowest
+        let layers = INK.face_shadow.iter().rev().map(|layer| Paint::Line {
+            path: Affine::translate((f64::from(layer.x) * scale, f64::from(layer.y) * scale)) * shape.clone(),
+            width: f64::from(layer.blur) * scale,
             dashes: None,
-            colour: BLACK,
-            opacity,
-        };
-        paint(&mut picture, &[layer(28.0, 0.07), layer(18.0, 0.1), layer(8.0, 0.16)]);
+            colour: Colour::of(layer.color),
+            opacity: f64::from(layer.color.a) / 255.0,
+        });
+        paint(&mut picture, &layers.collect::<Vec<_>>());
     }
     // it fills the place: what does not fit is cut off at both sides
     let (across, down) = (f64::from(camera.width()), f64::from(camera.height()));
@@ -398,7 +397,13 @@ pub(crate) fn make_face(camera: &Bitmap, place: Area, look: FaceLook, scale: f64
         * Affine::translate((-0.5, -0.5));
     masked(&mut picture, camera, stands, &shape);
     if look.border {
-        let line = Paint::Line { path: shape, width: 3.0 * scale, dashes: None, colour: WHITE, opacity: 1.0 };
+        let line = Paint::Line {
+            path: shape,
+            width: f64::from(INK.face_line) * scale,
+            dashes: None,
+            colour: WHITE,
+            opacity: 1.0,
+        };
         paint(&mut picture, &[line]);
     }
     #[allow(clippy::cast_possible_truncation, reason = "a few pixels")]

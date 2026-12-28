@@ -72,7 +72,13 @@ impl Render for RecordFrame {
         }
         self.follow_clicks(!idle, window, cx);
         let bounds = self.view.bounds(area);
-        let note = if session == Session::Closing {
+        // what is written stands in the part that is seen here
+        let here = self.view.bounds(area.within(self.monitor.area).unwrap_or(area));
+        // a region over several monitors has a frame on each, and only one of them says its size and counts
+        let speaks = plan.monitor.id == self.monitor.id;
+        let note = if !speaks {
+            None
+        } else if session == Session::Closing {
             Some(words.saving_video().to_owned())
         } else if session.recorded(now).is_some() || count.is_some() {
             None
@@ -106,7 +112,8 @@ impl Render for RecordFrame {
                     .on_mouse_move(cx.listener(move |screen, event: &MouseMoveEvent, _, cx| {
                         let place = round(screen.view.to_picture(event.position));
                         if let Some((grip, from, before)) = screen.pull {
-                            let area = grip.drag(before, from, place, screen.monitor.area);
+                            let room = screen.studio.read(cx).recording_room();
+                            let area = grip.drag(before, from, place, room.unwrap_or(screen.monitor.area));
                             screen.studio.update(cx, |studio, cx| studio.reframe_recording(area, cx));
                             return;
                         }
@@ -122,17 +129,17 @@ impl Render for RecordFrame {
             .children(note.map(|note| {
                 div()
                     .absolute()
-                    .left(bounds.origin.x.max(look.density.inset))
+                    .left(here.origin.x.max(look.density.inset))
                     .top(above.max(look.density.inset))
                     .child(ScreenNote::new(note))
             }))
-            .children(count.map(|count| {
+            .children(count.filter(|_| speaks).map(|count| {
                 div()
                     .absolute()
-                    .left(bounds.origin.x)
-                    .top(bounds.origin.y)
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
+                    .left(here.origin.x)
+                    .top(here.origin.y)
+                    .w(here.size.width)
+                    .h(here.size.height)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -280,10 +287,10 @@ impl RecordBar {
         }
     }
 
-    /// Another region around the same middle, inside of the monitor.
+    /// Another region around the same middle, inside of what can be recorded.
     fn reshape(&mut self, change: impl FnOnce(Area) -> Area, cx: &mut Context<'_, Self>) {
         self.studio.update(cx, |studio, cx| {
-            let Some((before, room)) = studio.plan().map(|plan| (plan.area, plan.monitor.area)) else { return };
+            let Some((before, room)) = studio.plan().map(|plan| plan.area).zip(studio.recording_room()) else { return };
             let now = change(before);
             let (width, height) = (now.width.min(room.width), now.height.min(room.height));
             let stand = |at: i32, long: u32, now: u32, start: i32, whole: u32| {
@@ -372,7 +379,7 @@ impl RecordBar {
     fn rates(now: u32, cx: &Context<'_, Self>) -> ChipGroup {
         let [slow, middle, fast] = RATES;
         let names = [slow.to_string(), middle.to_string(), format!("{fast} fps")];
-        let chosen = RATES.iter().position(|rate| *rate == now).unwrap_or(1);
+        let chosen = RATES.iter().position(|rate| *rate == now);
         let choose = change(cx, |bar: &mut Self, chosen: &usize, _, cx| bar.set_rate(RATES[*chosen], cx));
         ChipGroup::new("fps", names, chosen, choose)
     }

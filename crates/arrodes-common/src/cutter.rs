@@ -7,14 +7,13 @@ use std::path::Path;
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
+use arrodes_core::camera::FaceLook;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::project::{Cut, Edit, Event, Happening, VeilLook, EVENTS};
 use kurbo::Point;
 
-use crate::mixer::{draw_halo, lay, make_face, make_keys, ring};
+use crate::mixer::{draw_halo, lay, make_face, make_keys, ring, Laid, CLICK_STAYS};
 
-/// How long a click is seen after it happened, in milliseconds.
-const CLICK_STAYS: u64 = 350;
 /// The blocks that hide something, in pixels of the recording.
 const BLOCK: u32 = 16;
 /// How far a blur reaches: far enough that no letter can be guessed.
@@ -162,12 +161,28 @@ pub fn finished_size(size: (u32, u32), edit: &Edit, height: u32) -> (u32, u32) {
     ((width & !1).max(2), (height & !1).max(2))
 }
 
+/// The picture of the camera at a moment.
+pub struct Seen<'a> {
+    pub picture: &'a Bitmap,
+    /// Another one for every picture of the camera.
+    pub number: i64,
+    /// The face that was made last. It is made again only when something of it has changed.
+    pub made: &'a mut MadeFace,
+}
+
+/// The face as it was made last, and from what.
+#[derive(Default)]
+pub struct MadeFace(Option<(Recipe, Laid)>);
+
+/// The number of the camera's picture, the place, the look and the scale.
+type Recipe = (i64, Area, FaceLook, f64);
+
 /// One picture. `screen` and `camera` are those of the moment `at` of the recording, in milliseconds; the size is that of
 /// [`finished_size`].
 #[must_use]
 pub fn compose(
     screen: &Bitmap,
-    camera: Option<&Bitmap>,
+    camera: Option<Seen<'_>>,
     events: &Events,
     edit: &Edit,
     at: u64,
@@ -216,7 +231,7 @@ pub fn compose(
         let place = Point::new(f64::from(x - seen.left) * larger, f64::from(y - seen.top) * larger);
         ring(&mut picture, place, marks);
     }
-    if let Some((camera, face)) = camera.zip(edit.face_at(at)) {
+    if let Some((Seen { picture: camera, number, made }, face)) = camera.zip(edit.face_at(at)) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in a picture")]
         let wide = (face.width * f64::from(size.0)).round().max(8.0) as u32;
         let high = edit.face_look.shape.height(wide);
@@ -227,7 +242,11 @@ pub fn compose(
             width: wide,
             height: high,
         };
-        if let Some(laid) = make_face(camera, place, edit.face_look, marks) {
+        let recipe = (number, place, edit.face_look, marks);
+        if made.0.as_ref().is_none_or(|(of, _)| *of != recipe) {
+            made.0 = make_face(camera, place, edit.face_look, marks).map(|laid| (recipe, laid));
+        }
+        if let Some((_, laid)) = &made.0 {
             lay(&mut picture, &laid.picture, laid.left, laid.top);
         }
     }
@@ -242,7 +261,6 @@ pub fn compose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrodes_core::camera::FaceLook;
     use arrodes_core::drawing::scene::Writing;
     use arrodes_core::project::{FacePart, Stretch, Veil, Zoom};
 
@@ -321,8 +339,17 @@ mod tests {
         let look = FaceLook { border: false, ..FaceLook::default() };
         let edit = Edit { faces: vec![face], face_look: look, ..Edit::default() };
         let camera = Bitmap::filled(64, 48, [200, 200, 200, 255]);
-        let picture = |at| compose(&screen(), Some(&camera), &Events::default(), &edit, at, (400, 200), &Mute);
-        assert_eq!((pixel(&picture(500), 100, 100), pixel(&picture(2000), 100, 100)), (200, 0));
+        let mut made = MadeFace::default();
+        let mut picture = |at, camera: &Bitmap, number| {
+            let seen = Seen { picture: camera, number, made: &mut made };
+            compose(&screen(), Some(seen), &Events::default(), &edit, at, (400, 200), &Mute)
+        };
+        assert_eq!(pixel(&picture(500, &camera, 1), 100, 100), 200);
+        assert_eq!(pixel(&picture(2000, &camera, 1), 100, 100), 0);
+        // the same number is the same picture, and another one is made anew
+        let other = Bitmap::filled(64, 48, [90, 90, 90, 255]);
+        assert_eq!(pixel(&picture(600, &other, 1), 100, 100), 200);
+        assert_eq!(pixel(&picture(600, &other, 2), 100, 100), 90);
     }
 
     #[test]

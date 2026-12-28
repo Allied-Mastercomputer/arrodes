@@ -147,7 +147,7 @@ pub struct Extras {
 #[derive(Debug, Clone)]
 pub struct RecordPlan {
     pub monitor: Monitor,
-    /// In desktop pixels. That of a screen is cut to the monitor.
+    /// In desktop pixels. Where wide regions are recorded it may reach beyond the monitor, which is then the one with most of it.
     pub area: Area,
     /// The program that is recorded instead of the screen.
     pub app: Option<Host>,

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use am_tokens::window::INK;
 use kurbo::{Affine, BezPath, Circle, Ellipse, ParamCurveNearest, PathEl, Point, Rect, RoundedRect, Shape, Size, Vec2};
 use perfect_freehand::{get_stroke, InputPoint, StrokeOptions};
 
@@ -18,14 +19,16 @@ pub const ROOM: Vec2 = Vec2::new(12.0, 6.0);
 /// How exactly curves are followed.
 const FINE: f64 = 0.1;
 /// How dark everything around a stressed place becomes.
-const DARK: f64 = 0.61;
+#[allow(clippy::cast_lossless, reason = "a constant cannot be made with From")]
+const DARK: f64 = INK.dim_strength as f64;
 /// How much a highlighter covers.
-const HIGHLIGHT: f64 = 0.45;
-const DIM: Colour = Colour([0x0b, 0x0e, 0x12]);
-const BLACK: Colour = Colour([0x11, 0x11, 0x11]);
-const WHITE: Colour = Colour([255; 3]);
-const EDGE: Colour = Colour([0x7d, 0x87, 0x94]);
-const INK_ON_LIGHT: Colour = Colour([0x15, 0x19, 0x1c]);
+#[allow(clippy::cast_lossless, reason = "a constant cannot be made with From")]
+const HIGHLIGHT: f64 = INK.highlight as f64;
+const DIM: Colour = Colour::of(INK.dim_color);
+const BLACK: Colour = Colour::of(INK.cover);
+const WHITE: Colour = Colour::of(INK.pen_white);
+const EDGE: Colour = Colour::of(INK.edge);
+const INK_ON_LIGHT: Colour = Colour::of(INK.pen_black);
 
 /// Words as surfaces, from their upper left corner.
 #[derive(Debug, Clone, Default)]

@@ -34,6 +34,8 @@ fn main() {
 
     impl Global for Running {}
 
+    #[cfg(target_os = "linux")]
+    backend::choose_windows();
     // a second copy only calls the first one to the front
     let Some(first) = backend::FirstCopy::claim() else { return };
     let in_tray = std::env::args().any(|argument| argument == IN_TRAY);

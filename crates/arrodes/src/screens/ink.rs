@@ -3,19 +3,16 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
-use allied_gpui::Look;
+use allied_gpui::WordsField;
 use arrodes_common::easel::{alone, patch};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::mark::{Colour, Kind, Mark};
 use arrodes_core::drawing::scene::{Paint, Writer, ROOM};
-use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::Size;
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::{
-    canvas, div, AnyElement, App, Bounds, ContentMask, Corners, Entity, FillOptions, FillRule, FontWeight, Hsla,
-    InteractiveElement, IntoElement, LineCap, LineJoin, ParentElement, PathBuilder, PathStyle, Pixels, Point,
-    RenderImage, Rgba, StrokeOptions, Styled, Window,
+    canvas, AnyElement, App, Bounds, ContentMask, Corners, Entity, FillOptions, FillRule, Hsla, IntoElement, LineCap,
+    LineJoin, PathBuilder, PathStyle, Pixels, Point, RenderImage, Rgba, StrokeOptions, Styled, Window,
 };
 use kurbo::{Affine, BezPath, PathEl, Rect, Shape, Vec2};
 
@@ -45,10 +42,8 @@ pub fn bounds(view: View, rect: Rect) -> Bounds<Pixels> {
     Bounds::from_corners(place(view, rect.origin()), place(view, kurbo::Point::new(rect.x1, rect.y1)))
 }
 
-/// The field in which the words of a mark are typed, right over them. Its own letters are clear: those that are seen are drawn
-/// with the mark. All of it is told to the field itself, which has a colour and a size of its own for what it is not told.
-pub fn field(view: View, mark: &Mark, state: &Entity<TextareaState>, writer: &dyn Writer, cx: &App) -> AnyElement {
-    let look = Look::of(cx);
+/// The field in which the words of a mark are typed, right over them: those that are seen are drawn with the mark.
+pub fn field(view: View, mark: &Mark, state: &Entity<TextareaState>, writer: &dyn Writer) -> AnyElement {
     let of_mark = mark.bounds();
     // words stand at the left inside of their room, those of a sign in its middle
     let (letters, inside) = match &mark.kind {
@@ -59,26 +54,11 @@ pub fn field(view: View, mark: &Mark, state: &Entity<TextareaState>, writer: &dy
     let above = inside.map_or((of_mark.height() - line) / 2.0, |inside| inside.y);
     let beside = inside.map_or(0.0, |inside| inside.x);
     let room = bounds(view, of_mark.inset((-beside, -above)));
-    let field = Textarea::new(state)
-        .appearance(false)
-        .size_full()
-        .text_color(gpui_kit::transparent_black())
-        .text_size(view.length(narrow(letters)))
-        .line_height(view.length(narrow(line)))
-        .font_weight(FontWeight::SEMIBOLD)
-        .when_some(writer.family(), |field, family| field.font_family(family.to_owned()))
-        .when(inside.is_none(), Styled::text_center);
-    // the field keeps its letters this far from its edge
-    let (side, top) = (Size::default().input_px(), Size::default().input_py());
-    div()
-        .absolute()
-        .occlude()
-        .left(room.origin.x - side)
-        .top(room.origin.y - top)
-        .min_w(room.size.width + side * 2.0 + if inside.is_some() { look.density.control_height } else { Pixels::ZERO })
-        .h((room.size.height + top * 2.0).max(look.density.control_sm))
-        .child(field)
-        .into_any_element()
+    let mut field = WordsField::new(state, room, view.length(narrow(letters)), view.length(narrow(line)));
+    if let Some(family) = writer.family() {
+        field = field.family(family.to_owned());
+    }
+    if inside.is_none() { field.centered() } else { field }.into_any_element()
 }
 
 /// Something that is ready to be painted in the window.

@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::place::{round, View};
-use super::support::{act, change, keep_out, to_image, told};
+use super::support::{act, change, keep_out, to_image};
 use crate::studio::{Picking, Purpose, Studio};
 
 /// How much the loupe enlarges.
@@ -186,14 +186,14 @@ impl PickScreen {
         ];
         let kinds = kinds.map(|(id, icon, label, source)| {
             let choose = act(cx, move |screen: &mut Self, _, cx| screen.tell(cx, |state, _| state.source = source));
-            told(label, None, ToolButton::new(id, icon, label, choose).pressed(now == source))
+            ToolButton::new(id, icon, label, choose).pressed(now == source)
         });
         let same = settings.last_region.map(|last| {
             let same = act(cx, move |screen: &mut Self, _, cx| {
                 screen.tell(cx, |state, cx| state.finish(Some(last.into()), cx));
             });
             let button = ToolButton::new("same", Icon::RotateCcw, words.same_region(), same);
-            told(words.same_region(), (now == Source::Region).then_some("R"), button)
+            button.keys((now == Source::Region).then_some("R"))
         });
         let later = (purpose == Purpose::Picture).then(|| {
             let on = settings.delay > 0;
@@ -202,15 +202,14 @@ impl PickScreen {
                 studio.update(cx, |studio, cx| studio.change_settings(|s| s.delay = if on { 0 } else { 3 }, cx));
                 cx.notify();
             });
-            let button = ToolButton::new("later", Icon::Timer, words.after_three_seconds(), flip).pressed(on);
-            told(words.after_three_seconds(), None, button)
+            ToolButton::new("later", Icon::Timer, words.after_three_seconds(), flip).pressed(on)
         });
         let previews = (purpose == Purpose::Video && now != Source::Region).then(|| {
             let see = act(cx, move |screen: &mut Self, _, cx| {
                 let studio = screen.state.read(cx).studio.clone();
                 studio.update(cx, |studio, cx| studio.see_previews(now, None, cx));
             });
-            told(words.see_previews(), None, ToolButton::new("previews", Icon::Images, words.see_previews(), see))
+            ToolButton::new("previews", Icon::Images, words.see_previews(), see)
         });
         let several = purpose == Purpose::Picture && now == Source::Monitor && state.picking.monitors.len() > 1;
         let all = several.then(|| {
@@ -218,7 +217,7 @@ impl PickScreen {
                 let studio = screen.state.read(cx).studio.clone();
                 studio.update(cx, Studio::picked_everything);
             });
-            told(words.all_monitors(), None, ToolButton::new("everything", Icon::Maximize, words.all_monitors(), all))
+            ToolButton::new("everything", Icon::Maximize, words.all_monitors(), all)
         });
         let cancel = act(cx, |screen: &mut Self, _, cx| screen.cancel(cx));
         Toolbar::new()
@@ -229,7 +228,7 @@ impl PickScreen {
             .children(later)
             .children(previews)
             .child(ToolbarSeparator)
-            .child(told(words.cancel(), Some("Esc"), ToolButton::new("cancel", Icon::Close, words.cancel(), cancel)))
+            .child(ToolButton::new("cancel", Icon::Close, words.cancel(), cancel).keys(["Esc"]))
     }
 
     /// What goes into the video of the app under the pointer, and whether the whole of it is recorded.

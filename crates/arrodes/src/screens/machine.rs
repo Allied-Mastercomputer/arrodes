@@ -120,6 +120,7 @@ impl Machine {
         System {
             capabilities: Capabilities {
                 window_capture: ready,
+                wide_regions: ready,
                 app_menus: ready,
                 system_audio: ready,
                 global_hotkeys: ready,

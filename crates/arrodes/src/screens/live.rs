@@ -542,7 +542,7 @@ impl LiveScreen {
         let words = self.words.as_ref()?;
         let bar = self.bar.read(cx);
         let mark = bar.hand.sheet.get(bar.hand.typing()?.id)?;
-        Some(ink::field(self.view, mark, &words.state, &*bar.writer, cx))
+        Some(ink::field(self.view, mark, &words.state, &*bar.writer))
     }
 }
 

@@ -35,6 +35,7 @@ impl Browsers for InstalledBrowsers {
     fn open(&self, browser: &Browser, address: &str) -> PortResult<()> {
         let mut child = Command::new(&browser.program)
             .arg(address)
+            .envs(crate::compositor_name().map(|name| ("WAYLAND_DISPLAY", name)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

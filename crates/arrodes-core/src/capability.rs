@@ -20,6 +20,8 @@ impl Support {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     pub window_capture: Support,
+    /// A region that lies over several monitors is recorded whole; else only its largest part.
+    pub wide_regions: Support,
     /// The menus and dialogs of an app are in its video too.
     pub app_menus: Support,
     pub system_audio: Support,

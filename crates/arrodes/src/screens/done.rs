@@ -230,7 +230,7 @@ impl DoneScreen {
             _ => words.gif_detail().to_owned(),
         };
         // what the limit chose may be none of the options; then none is marked, and the line above tells it
-        let position = |all: &[u32], one: Option<u32>| all.iter().position(|v| Some(*v) == one).unwrap_or(usize::MAX);
+        let position = |all: &[u32], one: Option<u32>| all.iter().position(|v| Some(*v) == one);
         let fit = Switch::new(
             "fit",
             choice.fit,

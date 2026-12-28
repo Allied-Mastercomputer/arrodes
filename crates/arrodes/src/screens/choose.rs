@@ -520,7 +520,7 @@ impl ChooseScreen {
             });
             let [slow, middle, fast] = RATES;
             let names = [slow.to_string(), middle.to_string(), format!("{fast} fps")];
-            let chosen = RATES.iter().position(|rate| *rate == settings.fps).unwrap_or(1);
+            let chosen = RATES.iter().position(|rate| *rate == settings.fps);
             bar = bar
                 .child(
                     Button::new("point", words.pick_on_the_screen())

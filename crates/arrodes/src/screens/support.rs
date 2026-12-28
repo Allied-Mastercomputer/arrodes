@@ -4,22 +4,21 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use allied_gpui::{shadows, Look, Styling, TitleBar};
+use allied_gpui::{Look, Styling, TitleBar};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::{Monitor, OwnWindows, System};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::window_paddings;
 use gpui_kit::{
-    canvas, div, img, size, AnyElement, App, Bounds, Context, CursorStyle, DisplayId, Div, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point,
-    RenderImage, SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    canvas, div, img, size, AnyElement, App, Bounds, Context, CursorStyle, DisplayId, Div, IntoElement, MouseButton,
+    MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, SharedString,
+    Size, Styled, StyledImage, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
+    WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::place::on_desktop;
+use super::place::{on_desktop, on_interface};
 use super::stack::Stack;
 
 /// A press that reaches the view.
@@ -90,29 +89,27 @@ pub fn hint(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     div().text(&look.text.copy_13).text_color(look.color.text_secondary).child(text.into())
 }
 
-/// A control that says what it does, and the key for it, when the mouse rests on it. The words are those it is named with.
-pub fn told(name: &str, key: Option<&str>, control: impl IntoElement) -> impl IntoElement {
-    let text = SharedString::from(key.map_or_else(|| name.to_owned(), |key| format!("{name} ({key})")));
-    let id = SharedString::from(format!("told {name}"));
-    div().id(id).flex_none().child(control).tooltip(move |window, cx| {
-        let (look, text) = (Look::of(cx), text.clone());
-        Tooltip::element(move |_, _| div().debug_selector(|| format!("tooltip {text}")).child(text.clone()))
-            .bg(look.color.surface_overlay)
-            .border_color(look.color.line_strong)
-            .rounded(look.radius.tooltip)
-            .shadow(shadows(look.elevation.tooltip))
-            .text(&look.text.label_12)
-            .text_color(look.color.text_primary)
-            .build(window, cx)
-    })
-}
-
 /// A window without a frame that covers the whole monitor and lies over everything.
 pub fn overlay(monitor: &Monitor, cx: &App) -> Option<WindowOptions> {
-    let id = DisplayId::new(monitor.id);
-    let bounds = cx.displays().iter().find(|display| display.id() == id)?.bounds();
+    let (id, bounds) = stand(monitor, cx)?;
+    let options = floating(bounds, id);
+    // the desktop of Linux hands no keys to a window that passes it by, as those over everything do there
+    let kind = if cfg!(target_os = "linux") { WindowKind::Normal } else { options.kind };
+    let window_decorations = Some(WindowDecorations::Client);
     // shown by the desk, once it no longer jumps
-    Some(WindowOptions { show: false, focus: true, ..floating(bounds, id) })
+    Some(WindowOptions { show: false, focus: true, kind, window_decorations, ..options })
+}
+
+/// Which display of the interface a monitor is, and where it stands there. Some systems give the interface one display that
+/// reaches over all monitors.
+pub fn stand(monitor: &Monitor, cx: &App) -> Option<(DisplayId, Bounds<Pixels>)> {
+    let (displays, id) = (cx.displays(), DisplayId::new(monitor.id));
+    if let Some(display) = displays.iter().find(|display| display.id() == id) {
+        return Some((id, display.bounds()));
+    }
+    let bounds = on_interface(monitor);
+    let display = displays.iter().find(|display| display.bounds().contains(&bounds.center()))?;
+    Some((display.id(), bounds))
 }
 
 /// A window without a frame over everything. Its ground is clear, so only what is drawn in it is seen.
@@ -138,6 +135,7 @@ pub fn number(window: &Window) -> Option<isize> {
     let handle = HasWindowHandle::window_handle(window).ok();
     match handle.map(|handle| handle.as_raw()) {
         Some(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
+        Some(RawWindowHandle::Xcb(handle)) => isize::try_from(handle.window.get()).ok(),
         // a window of a test has no number, but can be asked for things all the same
         _ => {
             cfg!(test).then(|| isize::try_from(window.window_handle().window_id().as_u64() & 0xffff_ffff).unwrap_or(0))
@@ -191,8 +189,6 @@ pub fn with_frame(content: Size<Pixels>, window: &Window) -> Size<Pixels> {
 /// it is put until the person drags it away.
 pub struct Floating {
     own_windows: Arc<dyn OwnWindows>,
-    /// The system lets no app size its own windows from outside: the window asks for its size itself.
-    sizes_itself: bool,
     monitor: Monitor,
     /// Its place among the cards in the corner, as long as it was not dragged away from there.
     seat: Cell<Option<usize>>,
@@ -204,10 +200,8 @@ pub struct Floating {
 impl Floating {
     pub fn new(system: &System, monitor: Monitor) -> Rc<Self> {
         let own_windows = system.own_windows.clone();
-        let sizes_itself = !system.capabilities.own_windows.is_ready();
         Rc::new(Self {
             own_windows,
-            sizes_itself,
             monitor,
             seat: Cell::default(),
             placed: Cell::default(),
@@ -299,14 +293,16 @@ impl Floating {
         let this = self.clone();
         let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let wanted = place(on_desktop(&this.monitor, Bounds { origin: Point::default(), size: bounds.size }), cx);
-            if this.sizes_itself {
+            let number = number(window);
+            // a window the system lets nobody place from outside asks for its size itself
+            if number.is_none() {
                 if this.placed.replace(Some(wanted)) != Some(wanted) {
                     let content = bounds.size;
                     window.defer(cx, move |window, _| window.resize(with_frame(content, window)));
                 }
                 return;
             }
-            let Some(number) = number(window).filter(|_| this.placed.replace(Some(wanted)) != Some(wanted)) else {
+            let Some(number) = number.filter(|_| this.placed.replace(Some(wanted)) != Some(wanted)) else {
                 return;
             };
             let (own_windows, moved) = (this.own_windows.clone(), this.moved.get());

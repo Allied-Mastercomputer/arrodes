@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use arrodes_common::cutter::{compose, finished_size, Events};
+use arrodes_common::cutter::{compose, finished_size, Events, MadeFace, Seen};
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::export::{ExportPlan, Format, GIF_FPS};
@@ -101,8 +101,8 @@ impl Pictures {
         Ok(media::picture(&sample).map(|picture| (at, picture)))
     }
 
-    /// The picture that is seen at a time. After the last one it stays that one.
-    fn at(&mut self, wanted: Duration) -> Result<Option<&Bitmap>, Fault> {
+    /// The picture that is seen at a time, and when it begins. After the last one it stays that one.
+    fn at(&mut self, wanted: Duration) -> Result<Option<(Duration, &Bitmap)>, Fault> {
         let known = self.now.as_ref().map(|(at, _)| *at);
         if known.is_some_and(|known| wanted < known || wanted > known + JUMP) {
             self.reading.jump(wanted)?;
@@ -116,7 +116,7 @@ impl Pictures {
             if due {
                 self.now = self.next.take();
             } else if self.next.is_some() || self.ended {
-                return Ok(self.now.as_ref().map(|(_, picture)| picture));
+                return Ok(self.now.as_ref().map(|(at, picture)| (*at, picture)));
             }
         }
     }
@@ -204,6 +204,7 @@ struct Parts {
     size: (u32, u32),
     screen: Pictures,
     camera: Option<Pictures>,
+    face: MadeFace,
     events: Events,
 }
 
@@ -223,6 +224,7 @@ impl Parts {
                     })
                     .ok()
             }),
+            face: MadeFace::default(),
             events: Events::read(folder),
         })
     }
@@ -239,7 +241,12 @@ impl Parts {
             Some(camera) => camera.at(at)?,
             None => None,
         };
-        let Some(screen) = self.screen.at(at)? else { return Ok(None) };
+        let camera = camera.map(|(began, picture)| Seen {
+            picture,
+            number: i64::try_from(began.as_nanos()).unwrap_or(i64::MAX),
+            made: &mut self.face,
+        });
+        let Some((_, screen)) = self.screen.at(at)? else { return Ok(None) };
         Ok(Some(compose(screen, camera, &self.events, &project.edit, source, size, writer)))
     }
 }

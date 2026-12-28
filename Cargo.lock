@@ -233,8 +233,8 @@ dependencies = [
 
 [[package]]
 name = "allied-gpui"
-version = "0.22.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.22.0#fc4582d6a9e7104758117bcc36a013f9d3fed70a"
+version = "0.23.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.23.0#c93020b0d734f82152fb97ff730481069525948e"
 dependencies = [
  "am-tokens",
  "gpui-kit",
@@ -257,8 +257,8 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "am-tokens"
-version = "0.22.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.22.0#fc4582d6a9e7104758117bcc36a013f9d3fed70a"
+version = "0.23.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.23.0#c93020b0d734f82152fb97ff730481069525948e"
 
 [[package]]
 name = "android_system_properties"
@@ -409,7 +409,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "arrodes"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "allied-gpui",
  "am-tokens",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-common"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "am-tokens",
  "arrodes-core",
@@ -445,8 +445,9 @@ dependencies = [
 
 [[package]]
 name = "arrodes-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
+ "am-tokens",
  "gif",
  "kurbo",
  "lz4_flex",
@@ -459,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-linux"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "arboard",
  "arrodes-common",
@@ -482,13 +483,14 @@ dependencies = [
  "v4l",
  "wayland-client",
  "wayland-protocols",
+ "x11rb",
  "xkbcommon 0.8.0",
  "zbus 5.19.0",
 ]
 
 [[package]]
 name = "arrodes-windows"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "arboard",
  "arrodes-common",

@@ -4,6 +4,14 @@
 use arrodes_core::area::Area;
 use arrodes_core::port::OwnWindows;
 
+/// Whether the desktop is set to move things.
+pub fn wants_motion() -> bool {
+    let asked = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output();
+    asked.map_or(true, |answer| !answer.stdout.starts_with(b"false"))
+}
+
 pub struct AppWindows;
 
 impl OwnWindows for AppWindows {
@@ -18,10 +26,7 @@ impl OwnWindows for AppWindows {
     fn show_quietly(&self, _: isize, _: Area) {}
 
     fn wants_motion(&self) -> bool {
-        let asked = std::process::Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
-            .output();
-        asked.map_or(true, |answer| !answer.stdout.starts_with(b"false"))
+        wants_motion()
     }
 
     fn start_move(&self, _: isize) {}

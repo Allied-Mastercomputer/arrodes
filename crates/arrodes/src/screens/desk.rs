@@ -12,10 +12,11 @@ use arrodes_common::easel::render;
 use arrodes_core::area::Area;
 use arrodes_core::drawing::work::Work;
 use arrodes_core::library::Kind;
+use arrodes_core::pieces::pieces;
 use arrodes_core::port::{Monitor, Program, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
 use gpui_kit::{
-    size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, PathPromptOptions, Pixels, Render,
+    size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, PathPromptOptions, Pixels, Point, Render,
     RenderImage, Size, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowDecorations,
     WindowOptions,
 };
@@ -43,7 +44,7 @@ use super::preferences::{gigabytes, Page, PreferencesEvent, PreferencesScreen};
 use super::say::{Said, SayScreen};
 use super::shortcuts::{ShortcutsEvent, ShortcutsScreen};
 use super::steps::StepsScreen;
-use super::support::{cover_monitor, floating, overlay, with_frame};
+use super::support::{cover_monitor, floating, overlay, stand, with_frame};
 use super::thumbs::Thumbs;
 use super::wait::WaitScreen;
 use super::welcome::{WelcomeScreen, Welcomed};
@@ -78,6 +79,8 @@ enum Slot {
     Ask,
     Wait,
     Frame,
+    /// The frame of a region that reaches over to this monitor.
+    FrameBeside(u64),
     Bar,
     Choose,
     Camera,
@@ -123,6 +126,8 @@ pub struct Desk {
     /// Whether the main window began what is going on.
     from_home: bool,
     quitting: bool,
+    /// The monitor the frame of a recording was opened on.
+    framed: Option<u64>,
     /// The recording that was begun last, to try it once more.
     last: Option<Start>,
     /// The picture on its way, and the card that waits for it.
@@ -164,6 +169,7 @@ impl Desk {
             leaving: Vec::new(),
             from_home: false,
             quitting: false,
+            framed: None,
             last: None,
             fly: None,
             card: None,
@@ -304,8 +310,12 @@ impl Desk {
         }
         let system = self.studio.read(cx).system().clone();
         // whatever is opened unseen has to be shown by somebody; here, so that none is forgotten
-        let covered = options.display_id.filter(|_| !options.show && options.focus);
-        let covered = covered.and_then(|id| system.screen.monitors().into_iter().find(|m| DisplayId::new(m.id) == id));
+        let unseen = !options.show && options.focus;
+        let place = options.window_bounds.filter(|_| unseen).map(|bounds| bounds.get_bounds().origin);
+        let covers = |monitor: &Monitor, origin: Point<Pixels>| {
+            stand(monitor, cx).is_some_and(|(id, area)| options.display_id == Some(id) && area.contains(&origin))
+        };
+        let covered = place.and_then(|origin| system.screen.monitors().into_iter().find(|m| covers(m, origin)));
         let framed = options.titlebar.as_ref().and(options.window_bounds).map(|bounds| bounds.get_bounds().size);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             // the frame the interface draws itself takes its room from the size that was asked for
@@ -354,6 +364,7 @@ impl Desk {
         match slot {
             Slot::Pick(_) => studio.is_picking(),
             Slot::Frame | Slot::Bar | Slot::App => studio.plan().is_some(),
+            Slot::FrameBeside(id) => self.frames_beside(cx).iter().any(|monitor| monitor.id == id),
             Slot::Face => studio.face_place().is_some(),
             Slot::Keys => studio.shows_keys(),
             Slot::Halo => studio.shows_halo(),
@@ -430,8 +441,7 @@ impl Desk {
     /// A floating window of any size on a monitor: it takes the size of its content at once.
     fn small(monitor: &Monitor, cx: &App) -> Option<WindowOptions> {
         let look = Look::of(cx);
-        let id = DisplayId::new(monitor.id);
-        let origin = cx.displays().iter().find(|display| display.id() == id)?.bounds().origin;
+        let (id, Bounds { origin, .. }) = stand(monitor, cx)?;
         let size = size(look.part.window_page_width, look.part.window_dialog_height);
         Some(floating(Bounds { origin, size }, id))
     }
@@ -1154,6 +1164,8 @@ impl Desk {
             {
                 self.close(slot, cx);
             }
+            self.framed = None;
+            self.follow_frames(cx);
             if self.quitting {
                 cx.quit();
             } else if !studio_picks {
@@ -1206,17 +1218,59 @@ impl Desk {
             });
         }
         self.follow_drawing_tools(draws, cx);
+        self.follow_frames(cx);
         if self.windows.contains_key(&Slot::Frame) {
             return;
         }
         if let Some(options) = overlay(&recorded, cx) {
             let studio = self.studio.clone();
+            self.framed = Some(recorded.id);
             self.open(Slot::Frame, options, cx, move |window, cx| {
                 cx.new(|cx| RecordFrame::new(studio, recorded, window, cx))
             });
+            self.follow_frames(cx);
         } else if !self.windows.contains_key(&Slot::Bar) {
             // no frame, but never a recording that nobody can stop
             self.open_bar(cx);
+        }
+    }
+
+    /// The monitors that need a frame beside the first one: those the region reaches over to.
+    fn frames_beside(&self, cx: &App) -> Vec<Monitor> {
+        let studio = self.studio.read(cx);
+        let Some((plan, framed)) = studio.plan().filter(|plan| plan.app.is_none()).zip(self.framed) else {
+            return Vec::new();
+        };
+        if studio.records_tab() {
+            return Vec::new();
+        }
+        let pieces = pieces(plan.area, &studio.system().screen.monitors());
+        pieces.into_iter().map(|piece| piece.monitor).filter(|monitor| monitor.id != framed).collect()
+    }
+
+    fn follow_frames(&mut self, cx: &mut Context<'_, Self>) {
+        let wanted = self.frames_beside(cx);
+        let there: Vec<Slot> =
+            self.windows.keys().filter(|slot| matches!(slot, Slot::FrameBeside(_))).copied().collect();
+        for slot in there {
+            if !wanted.iter().any(|monitor| slot == Slot::FrameBeside(monitor.id)) {
+                self.close(slot, cx);
+            }
+        }
+        for monitor in wanted {
+            let slot = Slot::FrameBeside(monitor.id);
+            if self.windows.contains_key(&slot) || self.opening.contains(&slot) {
+                continue;
+            }
+            let Some(options) = overlay(&monitor, cx) else { continue };
+            // not in front: the hand may be pulling the region at this moment, in the other frame
+            let options = WindowOptions { focus: false, ..options };
+            let studio = self.studio.clone();
+            self.open(slot, options, cx, move |window, cx| {
+                let system = studio.read(cx).system().clone();
+                cover_monitor(window, &system, &monitor, false, cx);
+                cx.new(|cx| RecordFrame::new(studio, monitor, window, cx))
+            });
         }
     }
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use arrodes_common::cutter::{compose, finished_size, Events};
+use arrodes_common::cutter::{compose, finished_size, Events, MadeFace, Seen};
 use arrodes_core::bitmap::{row_length, Bitmap};
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::export::{ExportPlan, Format as Kind, GIF_FPS};
@@ -126,8 +126,8 @@ impl Pictures {
         Ok(picture_of(&sample, self.size)?.map(|picture| (at, picture)))
     }
 
-    /// The picture that is seen at a time, in ticks. After the last one it stays that one.
-    fn at(&mut self, wanted: i64) -> Result<Option<&Bitmap>> {
+    /// The picture that is seen at a time, in ticks, and when it begins. After the last one it stays that one.
+    fn at(&mut self, wanted: i64) -> Result<Option<(i64, &Bitmap)>> {
         let known = self.now.as_ref().map(|(at, _)| *at);
         if known.is_some_and(|known| wanted < known || wanted > known + JUMP) {
             jump(&self.reader, wanted)?;
@@ -141,7 +141,7 @@ impl Pictures {
             if due {
                 self.now = self.next.take();
             } else if self.next.is_some() || self.ended {
-                return Ok(self.now.as_ref().map(|(_, picture)| picture));
+                return Ok(self.now.as_ref().map(|(at, picture)| (*at, picture)));
             }
         }
     }
@@ -272,6 +272,7 @@ struct Parts {
     folder: PathBuf,
     screen: Pictures,
     camera: Option<Pictures>,
+    face: MadeFace,
     events: Events,
 }
 
@@ -289,6 +290,7 @@ impl Parts {
                     })
                     .ok()
             }),
+            face: MadeFace::default(),
             events: Events::read(folder),
         })
     }
@@ -305,7 +307,8 @@ impl Parts {
             Some(camera) => camera.at(at)?,
             None => None,
         };
-        let Some(screen) = self.screen.at(at)? else { return Ok(None) };
+        let camera = camera.map(|(number, picture)| Seen { picture, number, made: &mut self.face });
+        let Some((_, screen)) = self.screen.at(at)? else { return Ok(None) };
         Ok(Some(compose(screen, camera, &self.events, &project.edit, source, size, writer)))
     }
 }

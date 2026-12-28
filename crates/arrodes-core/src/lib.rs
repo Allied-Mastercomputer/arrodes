@@ -18,6 +18,7 @@ pub mod log;
 pub mod pace;
 pub mod paint;
 pub mod part;
+pub mod pieces;
 pub mod port;
 pub mod project;
 pub mod queue;

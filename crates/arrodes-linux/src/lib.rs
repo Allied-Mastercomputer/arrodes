@@ -22,27 +22,54 @@ mod sound;
 mod speaker;
 mod watch;
 mod window;
+mod x11;
 
 pub use shell::{FirstCopy, LinuxShell};
 
+use std::ffi::OsString;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use arrodes_common::easel::Pen;
 use arrodes_common::{Folders, SettingsFile, TabRecorder};
 use arrodes_core::capability::{Capabilities, Support};
-use arrodes_core::port::System;
+use arrodes_core::port::{OwnWindows, System};
 use wayland_client::Connection;
 
-/// The connection to the compositor. It is also asked when `WAYLAND_DISPLAY` is taken away, which is done to have the
-/// windows drawn through `XWayland`: screens and keys are still told by the compositor, at its usual socket.
+/// The name of the compositor, once the windows go through `XWayland`.
+static COMPOSITOR: OnceLock<OsString> = OnceLock::new();
+
+/// Has the windows drawn through `XWayland`, where they can stand on the monitor they are meant for and over the others.
+/// The interface goes there when `WAYLAND_DISPLAY` is not set. With `ARRODES_WAYLAND` set, or without `XWayland`, all
+/// stays as it is. It has to come before anything else of the app, as long as nothing else reads the environment.
+pub fn choose_windows() {
+    let Some(name) = std::env::var_os("WAYLAND_DISPLAY") else { return };
+    if std::env::var_os("ARRODES_WAYLAND").is_none() && x11::XWindows::open().is_some() {
+        let _ = COMPOSITOR.set(name);
+        std::env::remove_var("WAYLAND_DISPLAY");
+    }
+}
+
+/// What `WAYLAND_DISPLAY` was, for the programs the app starts.
+fn compositor_name() -> Option<&'static OsString> {
+    COMPOSITOR.get()
+}
+
+/// The connection to the compositor, which tells of screens and keys wherever the windows go.
 fn compositor() -> Option<Connection> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return Connection::connect_to_env().ok();
     }
     let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-    Connection::from_socket(UnixStream::connect(runtime.join("wayland-0")).ok()?).ok()
+    let socket = runtime.join(compositor_name().map_or_else(|| "wayland-0".into(), PathBuf::from));
+    Connection::from_socket(UnixStream::connect(socket).ok()?).ok()
+}
+
+/// The windows can be placed only where they go through `XWayland`.
+fn own_windows() -> Arc<dyn OwnWindows> {
+    let placed = std::env::var_os("WAYLAND_DISPLAY").is_none().then(x11::XWindows::open).flatten();
+    placed.map_or_else(|| Arc::new(window::AppWindows) as Arc<dyn OwnWindows>, |windows| Arc::new(windows))
 }
 
 /// Where the settings are kept, and the folders proposed for pictures and for videos.
@@ -106,11 +133,12 @@ pub fn system() -> System {
         capabilities: Capabilities {
             // Wayland shows no app the windows of another: the person picks one in the dialog of the portal instead
             window_capture: Support::Unavailable,
+            wide_regions: Support::Unavailable,
             app_menus: Support::Unavailable,
             system_audio: Support::Ready,
             global_hotkeys: Support::Ready,
             input_overlay: if input::is_allowed() { Support::Ready } else { Support::NeedsPermission },
-            // no program is told where the pointer is, nor may it put its windows where it wants them
+            // no program is told where the pointer is, nor can it keep its windows out of a recording
             pointer_places: Support::Unavailable,
             own_windows: Support::Unavailable,
             tab_capture: Support::Ready,
@@ -129,7 +157,7 @@ pub fn system() -> System {
         settings: Arc::new(SettingsFile),
         watcher: Arc::new(watch::DeviceWatcher),
         files: Arc::new(files::Desktop),
-        own_windows: Arc::new(window::AppWindows),
+        own_windows: own_windows(),
         speaker: Arc::new(speaker::SystemSpeaker),
     }
 }

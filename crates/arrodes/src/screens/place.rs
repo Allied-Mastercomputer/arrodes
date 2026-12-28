@@ -15,6 +15,11 @@ pub struct View {
     pub zoom: f32,
 }
 
+/// Where a monitor lies on a display of the interface that reaches over the whole desktop.
+pub fn on_interface(monitor: &Monitor) -> Bounds<Pixels> {
+    View { origin: (0.0, 0.0), zoom: 1.0 / monitor.scale }.bounds(monitor.area)
+}
+
 #[allow(clippy::cast_precision_loss, reason = "a desktop is far smaller than what f32 holds exactly")]
 fn float(number: i32) -> f32 {
     number as f32
