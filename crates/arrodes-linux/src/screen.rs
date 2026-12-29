@@ -5,7 +5,7 @@
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::port::{Files, Monitor, PortError, PortResult, Program, Screen, Seen, Shot};
+use arrodes_core::port::{Monitor, PortError, PortResult, Program, Screen, Seen, Shot};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -160,7 +160,7 @@ impl Screen for Desktop {
 
     fn capture(&self, area: Area) -> PortResult<Shot> {
         let path = crate::portal::screenshot()?;
-        let whole = crate::files::Desktop.load_picture(&path);
+        let whole = crate::files::open_picture(&path);
         // the portal leaves its file behind
         let _ = std::fs::remove_file(&path);
         let picture = whole?.crop(area).ok_or(PortError::EmptyArea)?;

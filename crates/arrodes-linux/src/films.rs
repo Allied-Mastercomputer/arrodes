@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use arrodes_core::bitmap::{fit_into, Bitmap};
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
+use arrodes_core::export::{seen_rate, Cut, ExportPlan, Format, Quality};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::port::{Film, Films, PortError, PortResult};
 use arrodes_core::project::{self, Project};
@@ -23,6 +23,8 @@ use crate::edited;
 use crate::media::{self, clock, Fault, Line};
 use crate::player;
 
+/// A very long video is not read through only to know its rate.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// How long a whole export may take.
 const EXPORT: Duration = Duration::from_secs(3600);
 
@@ -148,6 +150,13 @@ impl Films for Gstreamer {
     fn open(&self, path: &Path) -> PortResult<Film> {
         let (length, width, height, _) = media::about(path).map_err(failed)?;
         Ok(Film { length, width, height })
+    }
+
+    fn rate(&self, path: &Path) -> Option<u32> {
+        let times = media::times(path, PATIENCE).inspect_err(|fault| {
+            arrodes_core::log::note(format_args!("the rate of a video is not known: {fault}"));
+        });
+        seen_rate(&times.ok()??)
     }
 
     fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>> {

@@ -13,7 +13,7 @@ use arrodes_core::drawing::scene::Writer;
 use arrodes_core::export::{ExportPlan, Format, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::port::{PortError, PortResult};
-use arrodes_core::project::{self, Clip, Edit, Project, Stretch, CAMERA, MICROPHONE, SCREEN, SYSTEM};
+use arrodes_core::project::{self, Clip, Edit, Project, Stretch, CAMERA, MICROPHONE};
 use arrodes_core::stretch::Stretcher;
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -212,13 +212,13 @@ struct Parts {
 }
 
 impl Parts {
-    fn open(folder: &Path) -> Result<Self, Fault> {
-        let camera = folder.join(CAMERA);
-        let (_, width, height, _) = media::about(&folder.join(SCREEN))?;
+    fn open(folder: &Path, project: &Project) -> Result<Self, Fault> {
+        let (camera, screen) = (folder.join(CAMERA), project.screen(folder));
+        let (_, width, height, _) = media::about(&screen)?;
         Ok(Self {
             folder: folder.to_owned(),
             size: (width, height),
-            screen: Pictures::open(&folder.join(SCREEN))?,
+            screen: Pictures::open(&screen)?,
             // a recording without its face is still worth to be edited
             camera: camera.is_file().then(|| Pictures::open(&camera)).and_then(|camera| {
                 camera
@@ -260,7 +260,7 @@ static OPEN: Mutex<Option<Parts>> = Mutex::new(None);
 pub fn picture(folder: &Path, project: &Project, at: Duration, height: u32, writer: &dyn Writer) -> PortResult<Bitmap> {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     if open.as_ref().is_none_or(|parts| parts.folder != folder) {
-        *open = Some(Parts::open(folder).map_err(failed)?);
+        *open = Some(Parts::open(folder, project).map_err(failed)?);
     }
     let Some(parts) = open.as_mut() else { return Err(PortError::EmptyArea) };
     let millis = project::millis(at).min(project.edit.length().saturating_sub(1));
@@ -297,11 +297,12 @@ pub struct Mix<'a> {
 impl<'a> Mix<'a> {
     pub fn open(folder: &Path, project: &'a Project) -> Self {
         let edit = &project.edit;
-        let part = |name: &str, loud: u32| {
-            let sounds = Some(folder.join(name)).filter(|path| loud > 0 && path.is_file())?;
+        let part = |sounds: PathBuf, loud: u32| {
+            let sounds = Some(sounds).filter(|path| loud > 0 && path.is_file())?;
             Some((Sounds::open(&sounds).ok()?, i32::try_from(loud).ok()?))
         };
-        let parts = [part(MICROPHONE, edit.microphone), part(SYSTEM, edit.system)].into_iter().flatten().collect();
+        let parts = [part(folder.join(MICROPHONE), edit.microphone), part(project.system(folder), edit.system)];
+        let parts = parts.into_iter().flatten().collect();
         Self { project, parts, clip: 0, left: None, stretcher: None, recorded: 0 }
     }
 
@@ -437,7 +438,7 @@ pub fn export(
     told: &dyn Fn(f32) -> bool,
     writer: &dyn Writer,
 ) -> PortResult<()> {
-    let mut parts = Parts::open(folder).map_err(failed)?;
+    let mut parts = Parts::open(folder, project).map_err(failed)?;
     let written = match plan.format {
         Format::Gif => export_gif(&mut parts, project, plan, to, told, writer),
         Format::Mp4 => export_mp4(&mut parts, project, plan, to, told, writer),
