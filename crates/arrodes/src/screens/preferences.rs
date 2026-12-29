@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use allied_gpui::{
     Button, ButtonSize, ChipGroup, Icon, Kbd, Look, MediaTile, OptionList, OptionRow, Progress, ProgressTone,
-    SampleWords, Select, Styling, Switch, ThemeSample, Tone, WindowFrame, WindowNav,
+    SampleWords, Select, Styling, Switch, ThemeSample, Tone,
 };
 use am_tokens::window::THEMES;
 use am_tokens::Shade;
@@ -19,7 +19,7 @@ use gpui_kit::{
     ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window, WindowAppearance,
 };
 
-use super::support::{act, change, hint, title_bar, Titled};
+use super::support::{act, change, hint, place};
 use crate::studio::{Space, Studio, StudioEvent};
 use crate::words::Words;
 
@@ -50,6 +50,8 @@ pub struct PreferencesScreen {
     typing: Option<Deed>,
     /// The deed that already has the keys which were just typed for another one.
     taken: Option<(Deed, Deed)>,
+    /// What was just pressed cannot be a hotkey.
+    unfit: bool,
     /// What the files take; `None` while it is counted.
     space: Option<Space>,
     /// What takes the room is shown one by one.
@@ -69,7 +71,7 @@ fn short(path: &Path) -> String {
 }
 
 impl PreferencesScreen {
-    pub fn new(studio: Entity<Studio>, page: Page, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(studio: Entity<Studio>, page: Page, cx: &mut Context<'_, Self>) -> Self {
         cx.subscribe(&studio, |_, _, event: &StudioEvent, cx| {
             if matches!(event, StudioEvent::SettingsChanged) {
                 cx.notify();
@@ -83,7 +85,6 @@ impl PreferencesScreen {
         })
         .detach();
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         cx.on_release(|screen, cx| screen.studio.update(cx, |studio, _| studio.set_typing_hotkey(false))).detach();
         let system = studio.read(cx).system().clone();
         // asking what is plugged in may take a moment
@@ -104,6 +105,7 @@ impl PreferencesScreen {
             page,
             typing: None,
             taken: None,
+            unfit: false,
             space: None,
             spread: false,
             cameras: Vec::new(),
@@ -131,7 +133,7 @@ impl PreferencesScreen {
     }
 
     fn await_keys(&mut self, deed: Option<Deed>, cx: &mut Context<'_, Self>) {
-        self.typing = deed;
+        (self.typing, self.unfit) = (deed, false);
         self.studio.update(cx, |studio, _| studio.set_typing_hotkey(deed.is_some()));
         cx.notify();
     }
@@ -145,9 +147,24 @@ impl PreferencesScreen {
         }
         let held = Held { control: held.control, alt: held.alt, shift: held.shift, system: held.platform };
         let keys = if key == "delete" { Some(String::new()) } else { hotkey_from(held, key) };
-        let Some(keys) = keys else { return };
+        let Some(keys) = keys else {
+            // Ctrl, Alt and the others come one after the other; only a whole press that does not do is worth a word
+            self.unfit = !["control", "alt", "shift", "platform", "function"].contains(&key);
+            cx.notify();
+            return;
+        };
         let set = self.studio.update(cx, |studio, cx| studio.set_hotkey(deed, keys, cx));
         self.taken = set.err().map(|other| (deed, other));
+        self.await_keys(None, cx);
+    }
+
+    /// Where the keys go that are typed for a hotkey.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// Another place of the window is shown: no keys are awaited any more.
+    pub fn leave(&mut self, cx: &mut Context<'_, Self>) {
         self.await_keys(None, cx);
     }
 
@@ -507,7 +524,7 @@ impl PreferencesScreen {
                     (KeysSize::Large, words.large().to_owned()),
                 ],
                 s.keys_size,
-                |s, v| s.keys_size = v,
+                |s, v| (s.keys_size, s.keys_percent) = (v, None),
                 cx,
             )
             .icon(Icon::Resize),
@@ -585,6 +602,7 @@ impl PreferencesScreen {
             let row = OptionRow::new(words.deed_long(deed), control);
             match self.taken {
                 Some((wanted, other)) if wanted == deed => row.warning(words.keys_belong_to(other)),
+                _ if typing && self.unfit => row.warning(words.keys_unfit()),
                 _ if refused.contains(&deed) => row.warning(words.hotkey_taken()),
                 _ => row,
             }
@@ -764,18 +782,8 @@ fn theme_name(name: &str) -> String {
     name.split('-').map(word).collect::<Vec<_>>().join(" ")
 }
 
-impl Titled for PreferencesScreen {
-    fn title(&self, cx: &App) -> String {
-        self.studio.read(cx).words().settings().to_owned()
-    }
-
-    fn closing(&mut self, window: &mut Window, _: &mut Context<'_, Self>) {
-        window.remove_window();
-    }
-}
-
 impl Render for PreferencesScreen {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let words = self.studio.read(cx).words();
@@ -796,31 +804,38 @@ impl Render for PreferencesScreen {
             Page::Hotkeys => self.hotkeys(words, cx),
             Page::Files => self.files(words, cx),
         };
-        WindowFrame::new().children(title_bar(self, window, cx)).child(
-            div()
-                .id("preferences")
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| screen.key(event, cx)))
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(WindowNav::new(
-                    names,
-                    page,
-                    change(cx, |screen: &mut Self, chosen: &usize, _, cx| screen.show(PAGES[*chosen], cx)),
-                ))
-                .child(
-                    div()
-                        .id("page")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_y_scroll()
-                        .gap(d.region_gap)
-                        .p(d.card_padding)
-                        .children(content),
-                ),
-        )
+        let pages = ChipGroup::new(
+            "pages",
+            names,
+            page,
+            change(cx, |screen: &mut Self, chosen: &usize, _, cx| screen.show(PAGES[*chosen], cx)),
+        );
+        place()
+            .id("preferences")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| screen.key(event, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(d.section_gap)
+                    .px(d.card_padding)
+                    .pt(d.card_padding)
+                    .child(div().text(&look.text.heading_20).child(words.settings()))
+                    .child(pages),
+            )
+            .child(
+                div()
+                    .id("page")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap(d.region_gap)
+                    .p(d.card_padding)
+                    .children(content),
+            )
     }
 }

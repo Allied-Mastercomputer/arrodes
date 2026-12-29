@@ -120,7 +120,7 @@ pub fn system() -> System {
         cameras: Arc::new(cameras::WindowsCameras),
         clipboard: Arc::new(clip::SystemClipboard),
         recorder: Arc::new(record::WindowsRecorder::new(writer.clone())),
-        writer,
+        writer: writer.clone(),
         microphone: Arc::new(sound::DefaultMicrophone),
         tabs: Arc::new(TabRecorder::new(browsers.clone(), films.clone(), library.clone())),
         browsers,
@@ -128,7 +128,7 @@ pub fn system() -> System {
         library,
         settings: Arc::new(SettingsFile),
         watcher: Arc::new(watch::HookWatcher),
-        files: Arc::new(files::Explorer),
+        files: Arc::new(files::Explorer { writer }),
         own_windows: Arc::new(window::AppWindows),
         speaker: Arc::new(speaker::SystemSpeaker),
     }

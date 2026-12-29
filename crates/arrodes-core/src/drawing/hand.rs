@@ -4,8 +4,8 @@ use kurbo::{Point, Rect, Vec2};
 
 use super::align::{snap_moved, snap_point, to_grid, Guide};
 use super::mark::{
-    block_at, block_between, ArrowLook, Boldness, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook,
-    Style, TextLook,
+    block_at, block_between, ArrowLook, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style, TextLook,
+    WORDS_ROOM,
 };
 use super::scene::{sign_size, text_size, Writer};
 use super::sheet::{Id, Sheet};
@@ -97,6 +97,38 @@ pub struct Held {
     pub alt: bool,
 }
 
+/// What a mark catches on while it is moved.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Catching {
+    /// It goes wherever the pointer goes.
+    Off,
+    /// The edges and middles of other marks, and equal gaps.
+    #[default]
+    Lines,
+    /// A grid with so many pixels from one line to the next.
+    Grid(f64),
+}
+
+impl Catching {
+    /// The key turns it round for one drag: what catches goes freely, and what goes freely catches.
+    fn with(self, held: Held) -> Self {
+        match self {
+            Self::Off if held.alt => Self::Lines,
+            Self::Lines | Self::Grid(_) if held.alt => Self::Off,
+            now => now,
+        }
+    }
+
+    #[must_use]
+    pub fn grid(self) -> Option<f64> {
+        if let Self::Grid(step) = self {
+            Some(step)
+        } else {
+            None
+        }
+    }
+}
+
 /// What of a chosen mark was taken hold of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handle {
@@ -163,9 +195,10 @@ pub struct Hand {
     pub looks: Looks,
     /// How the next mark looks.
     pub style: Style,
-    /// From one line of the grid to the next; `None` without a grid.
-    pub grid: Option<f64>,
+    pub catching: Catching,
     tool: Tool,
+    /// The tool that waits while a colour is taken or the picture is cut.
+    waiting: Tool,
     hold: Option<Hold>,
     typing: Option<Typing>,
     guides: Vec<Guide>,
@@ -177,15 +210,33 @@ impl Hand {
         self.tool
     }
 
-    /// A hand that draws the same way on an empty sheet.
+    /// A hand that draws the same way on an empty sheet, with the same tool.
     #[must_use]
     pub fn fresh(&self) -> Self {
-        Self { looks: self.looks.clone(), style: self.style, grid: self.grid, ..Self::default() }
+        let tool = if self.tool == Tool::Crop { self.waiting } else { self.tool };
+        let mut hand = Self { tool, ..Self::default() };
+        hand.draw_like(self);
+        hand
+    }
+
+    /// Takes over how another hand draws; what is drawn and the tool stay.
+    pub fn draw_like(&mut self, other: &Self) {
+        self.looks.clone_from(&other.looks);
+        (self.style, self.catching) = (other.style, other.catching);
+    }
+
+    /// The tool to go on with after one that is needed only for a moment.
+    #[must_use]
+    pub fn waiting(&self) -> Tool {
+        self.waiting
     }
 
     /// Takes a tool. What was typed is kept, and nothing is chosen any more.
     pub fn take(&mut self, tool: Tool, writer: &dyn Writer) {
         self.finish_typing(writer);
+        if !matches!(self.tool, Tool::Pipette | Tool::Crop) {
+            self.waiting = self.tool;
+        }
         self.tool = tool;
         self.hold = None;
         self.guides.clear();
@@ -258,7 +309,7 @@ impl Hand {
     // ---- the mouse ----
 
     fn place(&self, at: Point, held: Held) -> Point {
-        match self.grid.filter(|_| !held.alt) {
+        match self.catching.with(held).grid() {
             Some(step) => to_grid(at, step),
             None => at,
         }
@@ -266,13 +317,25 @@ impl Hand {
 
     /// `reach` is how near a press has to be to a mark, in pixels of the picture.
     pub fn press(&mut self, at: Point, held: Held, reach: f64, writer: &dyn Writer) -> Asked {
-        if self.typing.is_some() {
-            self.finish_typing(writer);
-            if self.tool != Tool::Text {
-                self.sheet.choose([]);
-            }
-        }
         self.guides.clear();
+        let makes = matches!(
+            self.tool,
+            Tool::Shape | Tool::Arrow | Tool::Text | Tool::Sign | Tool::Hide | Tool::Stress
+        );
+        let typed = self.typing.is_some();
+        if typed {
+            self.finish_typing(writer);
+            self.sheet.choose([]);
+        } else if makes && self.sheet.at(at, reach).is_some_and(|id| self.sheet.chosen().contains(&id)) {
+            // what was just drawn can be put right without another tool
+            self.start_moving(at);
+            return Asked::Nothing;
+        }
+        // the press beside words is done with them; the one after it begins new ones
+        if self.tool == Tool::Text && (typed || !self.sheet.chosen().is_empty()) {
+            self.sheet.choose([]);
+            return Asked::Nothing;
+        }
         let place = self.place(at, held);
         match self.tool {
             Tool::Choose => self.press_choose(at, held, reach),
@@ -296,11 +359,10 @@ impl Hand {
             }
             Tool::Text => {
                 self.sheet.begin();
-                let size = text_size(writer, " ", self.style.boldness);
+                let size = text_size(writer, " ", &self.style);
                 let kind = Kind::Text { look: self.looks.text, text: String::new(), block: block_at(place, size) };
                 let id = self.sheet.add(Mark::new(kind, self.style));
                 self.typing = Some(Typing { id, text: String::new(), fresh: true });
-                self.tool = Tool::Choose;
                 return Asked::Type;
             }
             Tool::Sign => self.put_sign(at),
@@ -354,7 +416,7 @@ impl Hand {
             SignTool::Bubble => Sign::Bubble("!".to_owned()),
             SignTool::Emoji => Sign::Emoji(self.looks.emoji.clone()),
         };
-        let size = sign_size(self.style.boldness);
+        let size = sign_size(self.style.words);
         self.sheet.add(Mark::new(Kind::Sign { sign, block: Block { middle: at, size, angle: 0.0 } }, self.style));
         // the next press puts the next one
         self.sheet.choose([]);
@@ -419,13 +481,15 @@ impl Hand {
                     // straight along the longer of the two ways
                     way = if way.x.abs() > way.y.abs() { Vec2::new(way.x, 0.0) } else { Vec2::new(0.0, way.y) };
                 }
-                if !held.alt && way.hypot() > 0.0 {
-                    if let Some(step) = self.grid {
-                        way = to_grid(bounds.origin() + way, step) - bounds.origin();
-                    } else {
-                        let snap = snap_moved(*bounds + way, &self.sheet.others(), reach);
-                        way += snap.way;
-                        self.guides = snap.guides;
+                if way.hypot() > 0.0 {
+                    match self.catching.with(held) {
+                        Catching::Off => {}
+                        Catching::Grid(step) => way = to_grid(bounds.origin() + way, step) - bounds.origin(),
+                        Catching::Lines => {
+                            let snap = snap_moved(*bounds + way, &self.sheet.others(), reach);
+                            way += snap.way;
+                            self.guides = snap.guides;
+                        }
                     }
                 }
                 for (id, before) in before.iter() {
@@ -472,7 +536,7 @@ impl Hand {
         let mut to = self.place(at, held);
         // a turned one does not stand on upright and level lines
         let straight = before.block().is_none_or(|block| block.angle == 0.0);
-        if self.grid.is_none() && !held.alt && straight && handle != Handle::Turn {
+        if self.catching.with(held) == Catching::Lines && straight && handle != Handle::Turn {
             let snap = snap_point(at, &self.sheet.others(), reach);
             to = at + snap.way;
             self.guides = snap.guides;
@@ -492,7 +556,7 @@ impl Hand {
             (Kind::Arrow { bend, .. }, Handle::Bend) => *bend = Some(at),
             (_, Handle::Turn) => {
                 if let Some(block) = before.block() {
-                    return mark.with_block(block.turned_to(at, held.shift));
+                    return mark.with_block(block.turned_by(from, at, held.shift));
                 }
             }
             (Kind::Text { .. } | Kind::Sign { .. }, Handle::Side(side)) => {
@@ -527,8 +591,7 @@ impl Hand {
                     self.sheet.give_up();
                 } else {
                     self.sheet.end();
-                    // the new mark is chosen, so it can be changed at once
-                    self.tool = Tool::Choose;
+                    // the new mark is chosen, so it can be changed at once, and the tool stays in hand for the next one
                     self.sheet.choose([id]);
                 }
             }
@@ -567,12 +630,15 @@ impl Hand {
         change(&mut self.style);
         self.sheet.change_chosen(|mark| {
             let mut mark = mark.clone();
-            let before = mark.style.boldness;
+            let before = mark.style;
             change(&mut mark.style);
-            if mark.style.boldness == before {
+            let now = mark.style;
+            #[allow(clippy::float_cmp, reason = "it was changed or it was not")]
+            let same = (now.words, now.typeface, now.align) == (before.words, before.typeface, before.align);
+            if same {
                 mark
             } else {
-                with_boldness(&mark, mark.style.boldness, writer)
+                measured(mark, writer)
             }
         });
     }
@@ -583,7 +649,7 @@ impl Hand {
             let mut mark = mark.clone();
             change(&mut mark.kind);
             if matches!(mark.kind, Kind::Text { .. }) {
-                with_boldness(&mark, mark.style.boldness, writer)
+                measured(mark, writer)
             } else {
                 mark
             }
@@ -609,17 +675,15 @@ fn with_words(mark: &Mark, words: String, writer: &dyn Writer) -> Mark {
         Kind::Text { text, .. } | Kind::Sign { sign: Sign::Bubble(text), .. } => *text = words,
         _ => return mark,
     }
-    with_boldness(&mark, mark.style.boldness, writer)
+    measured(mark, writer)
 }
 
-/// The mark with words of another size. The upper left corner stays, also when it is turned.
-fn with_boldness(mark: &Mark, boldness: Boldness, writer: &dyn Writer) -> Mark {
-    let mut mark = mark.clone();
-    mark.style.boldness = boldness;
+/// The mark as large as its words are now. The upper left corner stays, also when it is turned.
+fn measured(mark: Mark, writer: &dyn Writer) -> Mark {
     let size = match &mark.kind {
         // an empty field is as high as one with a letter
-        Kind::Text { text, .. } => text_size(writer, if text.is_empty() { " " } else { text }, boldness),
-        Kind::Sign { .. } => sign_size(boldness),
+        Kind::Text { text, .. } => text_size(writer, if text.is_empty() { " " } else { text }, &mark.style),
+        Kind::Sign { .. } => sign_size(mark.style.words),
         _ => return mark,
     };
     let Some(block) = mark.block() else { return mark };
@@ -629,17 +693,15 @@ fn with_boldness(mark: &Mark, boldness: Boldness, writer: &dyn Writer) -> Mark {
     mark.with_block(Block { middle: new.middle + shift, ..new })
 }
 
-/// Words have a few sizes. Pulling a corner outwards goes through them.
+/// Pulling a corner makes the words so large that the corner stays under the pointer.
 fn resized_words(before: &Mark, side: Side, way: Vec2, writer: &dyn Writer) -> Mark {
-    /// So far from one size to the next.
-    const NEXT: f64 = 40.0;
     let Some(block) = before.block() else { return before.clone() };
     let outwards = way.x * f64::from(side.across) + way.y * f64::from(side.down);
-    #[allow(clippy::cast_possible_truncation, reason = "a few sizes")]
-    let steps = (outwards / NEXT).round() as isize;
-    let now = Boldness::ALL.iter().position(|boldness| *boldness == before.style.boldness).unwrap_or_default();
-    let new = now.saturating_add_signed(steps).min(Boldness::ALL.len() - 1);
-    let mark = with_boldness(before, Boldness::ALL[new], writer);
+    let larger = 1.0 + outwards / (block.size.width + block.size.height).max(1.0);
+    let mut mark = before.clone();
+    // whole numbers, as they are typed
+    mark.style.words = (before.style.words * larger).round().clamp(WORDS_ROOM.0, WORDS_ROOM.1);
+    let mark = measured(mark, writer);
     // the opposite corner stays
     let fixed = Side { across: -side.across, down: -side.down };
     let Some(after) = mark.block() else { return mark };
@@ -650,6 +712,7 @@ fn resized_words(before: &Mark, side: Side, way: Vec2, writer: &dyn Writer) -> M
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::mark::Colour;
     use crate::drawing::scene::Writing;
     use kurbo::Size;
 
@@ -687,13 +750,63 @@ mod tests {
     }
 
     #[test]
-    fn a_new_mark_is_chosen_and_the_tool_is_put_down() {
+    fn a_new_mark_is_chosen_and_the_tool_stays_in_hand() {
         let mut hand = hand(Tool::Shape);
         drag(&mut hand, (10.0, 10.0), (60.0, 40.0), NONE);
-        assert_eq!((hand.tool(), hand.sheet.chosen().len()), (Tool::Choose, 1));
+        assert_eq!((hand.tool(), hand.sheet.chosen().len()), (Tool::Shape, 1));
         assert_eq!(only(&hand).bounds(), Rect::new(10.0, 10.0, 60.0, 40.0));
         hand.sheet.undo();
         assert!(hand.sheet.items().is_empty() && !hand.sheet.can_undo());
+    }
+
+    #[test]
+    fn with_a_tool_in_hand_the_chosen_mark_is_moved_and_beside_it_a_new_one_is_drawn() {
+        let mut hand = hand(Tool::Shape);
+        drag(&mut hand, (0.0, 0.0), (40.0, 40.0), NONE);
+        // by its line
+        drag(&mut hand, (0.0, 20.0), (300.0, 20.0), NONE);
+        assert_eq!(only(&hand).bounds(), Rect::new(300.0, 0.0, 340.0, 40.0));
+        drag(&mut hand, (0.0, 100.0), (40.0, 140.0), NONE);
+        assert_eq!((hand.sheet.items().len(), hand.tool()), (2, Tool::Shape));
+    }
+
+    #[test]
+    fn a_press_beside_words_ends_them_and_the_next_one_begins_new_ones() {
+        let mut hand = hand(Tool::Text);
+        hand.press(Point::new(20.0, 30.0), NONE, 4.0, &Even);
+        hand.type_words("one".into(), &Even);
+        assert_eq!(hand.press(Point::new(300.0, 300.0), NONE, 4.0, &Even), Asked::Nothing);
+        assert!(hand.typing().is_none() && hand.sheet.chosen().is_empty());
+        assert_eq!(hand.press(Point::new(300.0, 300.0), NONE, 4.0, &Even), Asked::Type);
+        assert_eq!(hand.sheet.items().len(), 2);
+    }
+
+    #[test]
+    fn the_tool_before_a_colour_was_taken_waits_and_a_new_sheet_keeps_it() {
+        let mut hand = hand(Tool::Arrow);
+        hand.take(Tool::Pipette, &Even);
+        assert!(matches!(hand.press(Point::ZERO, NONE, 4.0, &Even), Asked::Colour(_)));
+        assert_eq!(hand.waiting(), Tool::Arrow);
+        hand.take(Tool::Crop, &Even);
+        assert_eq!((hand.waiting(), hand.fresh().tool()), (Tool::Arrow, Tool::Arrow));
+    }
+
+    #[test]
+    fn catching_can_be_switched_off_and_a_key_turns_it_round() {
+        let ends = |catching, held| {
+            let mut hand = hand(Tool::Shape);
+            drag(&mut hand, (0.0, 0.0), (40.0, 40.0), NONE);
+            hand.take(Tool::Shape, &Even);
+            drag(&mut hand, (200.0, 100.0), (240.0, 140.0), NONE);
+            hand.catching = catching;
+            // almost in line with the upper edge of the first one
+            drag(&mut hand, (200.0, 120.0), (300.0, 22.0), held);
+            hand.sheet.items()[1].mark.bounds().y0
+        };
+        let alt = Held { shift: false, alt: true };
+        assert!(ends(Catching::Lines, NONE).abs() < 1e-9 && (ends(Catching::Lines, alt) - 2.0).abs() < 1e-9);
+        assert!((ends(Catching::Off, NONE) - 2.0).abs() < 1e-9 && ends(Catching::Off, alt).abs() < 1e-9);
+        assert!(ends(Catching::Grid(20.0), NONE).abs() < 1e-9);
     }
 
     #[test]
@@ -790,12 +903,22 @@ mod tests {
         hand.move_to(before.origin() - Vec2::new(30.0, 30.0), NONE, 4.0, &Even);
         hand.release(&Even);
         let after = only(&hand);
-        assert!(after.style.boldness > before_boldness() && (after.bounds().x1 - before.x1).abs() < 1e-9);
+        assert!(after.style.words > Style::default().words && (after.bounds().x1 - before.x1).abs() < 1e-9);
         assert!((after.bounds().y1 - before.y1).abs() < 1e-9);
     }
 
-    fn before_boldness() -> Boldness {
-        Boldness::default()
+    #[test]
+    fn another_size_or_typeface_measures_the_words_again_and_a_colour_does_not_move_them() {
+        let mut hand = hand(Tool::Text);
+        hand.press(Point::new(100.0, 100.0), NONE, 4.0, &Even);
+        hand.type_words("Lỗi".into(), &Even);
+        hand.finish_typing(&Even);
+        let before = only(&hand).bounds();
+        hand.restyle(|style| style.colour = Colour([9, 9, 9]), &Even);
+        assert_eq!(only(&hand).bounds(), before);
+        hand.restyle(|style| style.words = 37.0, &Even);
+        let after = only(&hand).bounds();
+        assert!(after.height() > before.height() && (after.origin() - before.origin()).hypot() < 1e-9);
     }
 
     #[test]
@@ -807,6 +930,7 @@ mod tests {
         assert!(hand.escape(&Even), "the drag");
         assert!(only(&hand).bounds().x0.abs() < 1e-9);
         assert!(hand.escape(&Even), "the choice");
+        assert!(hand.escape(&Even), "the tool");
         assert!(!hand.escape(&Even));
     }
 

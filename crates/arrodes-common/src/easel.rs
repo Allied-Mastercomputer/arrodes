@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::drawing::mark::{Colour, HideLook};
+use arrodes_core::drawing::mark::{Align, Colour, HideLook, Typeface, GRAIN_ROOM};
 use arrodes_core::drawing::scene::{Paint, Writer, Writing};
 use arrodes_core::drawing::work::Work;
 use cosmic_text::{
-    Attrs, Buffer, Command, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight, Wrap,
+    Attrs, Buffer, Command, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight, Wrap,
 };
 use kurbo::{Affine, BezPath, PathEl, Rect, Shape, Size, Vec2};
 use tiny_skia::{
@@ -18,8 +18,6 @@ use tiny_skia::{
 
 /// The height of a line of words, seen from the height of its letters.
 const LINE: f32 = 1.3;
-/// The blocks that hide something, in pixels.
-const BLOCK: u32 = 12;
 
 #[allow(clippy::cast_possible_truncation, reason = "a place in a picture is far inside the range of f32")]
 fn narrow(number: f64) -> f32 {
@@ -50,22 +48,51 @@ impl Writer for Pen {
     }
 
     fn write(&self, text: &str, height: f64) -> Writing {
+        self.write_with(text, height, Typeface::default(), Align::default())
+    }
+
+    fn families(&self) -> Vec<String> {
+        let tools = self.tools.lock().unwrap_or_else(PoisonError::into_inner);
+        // the first name is the English one, which is known everywhere
+        let names = tools.0.db().faces().filter_map(|face| face.families.first().map(|(name, _)| name.clone()));
+        // those with a dot in front belong to the system and are for no one to choose
+        let mut names: Vec<String> = names.filter(|name| !name.starts_with('.')).collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        names
+    }
+
+    fn write_with(&self, text: &str, height: f64, typeface: Typeface, align: Align) -> Writing {
         let mut tools = self.tools.lock().unwrap_or_else(PoisonError::into_inner);
         let (system, cache) = &mut *tools;
         let height = narrow(height).max(1.0);
         let mut buffer = Buffer::new(system, Metrics::new(height, height * LINE));
         buffer.set_wrap(Wrap::None);
         buffer.set_size(None, None);
-        let attrs = Attrs::new().family(Family::Name(&self.family)).weight(Weight::SEMIBOLD);
+        let family = Family::Name(typeface.family.unwrap_or(&self.family));
+        let weight = match (typeface.bold, typeface.family) {
+            // the typeface of the app is a little lighter than bold, as it is everywhere in the app
+            (true, None) => Weight::SEMIBOLD,
+            (true, Some(_)) => Weight::BOLD,
+            (false, _) => Weight::NORMAL,
+        };
+        let slant = if typeface.italic { Style::Italic } else { Style::Normal };
+        let attrs = Attrs::new().family(family).weight(weight).style(slant);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(system, false);
         let mut writing = Writing::default();
         let mut size = Size::ZERO;
+        let longest = buffer.layout_runs().map(|run| run.line_w).fold(0.0, f32::max);
         for run in buffer.layout_runs() {
             size.width = size.width.max(run.line_w.into());
             size.height = size.height.max((run.line_top + run.line_height).into());
+            let beside = match align {
+                Align::Left => 0.0,
+                Align::Middle => (longest - run.line_w) / 2.0,
+                Align::Right => longest - run.line_w,
+            };
             for glyph in run.glyphs {
-                let at = glyph.physical((0.0, run.line_y), 1.0);
+                let at = glyph.physical((beside, run.line_y), 1.0);
                 let place = Affine::translate((f64::from(at.x), f64::from(at.y))) * Affine::FLIP_Y;
                 // signs in colours of their own come as pictures
                 let image = cache.get_image_uncached(system, at.cache_key).filter(|i| i.content == SwashContent::Color);
@@ -137,18 +164,20 @@ fn pixels_of(rect: Rect, picture: &Bitmap) -> Option<Area> {
 
 /// Makes a place unreadable: only one colour of every block is kept. For the soft look those few colours are spread smoothly, so
 /// nothing more can be read from it than from the blocks.
-fn hide(picture: &mut Bitmap, area: Rect, look: HideLook) {
+fn hide(picture: &mut Bitmap, area: Rect, look: HideLook, grain: f64) {
     let Some(area) = pixels_of(area, picture) else { return };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "some ten pixels")]
+    let grain = grain.clamp(GRAIN_ROOM.0, GRAIN_ROOM.1).round() as u32;
     if look != HideLook::Blur {
-        picture.pixelate(area, BLOCK);
+        picture.pixelate(area, grain);
         return;
     }
     let Some(part) = picture.crop(area) else { return };
-    let few = part.scaled(area.width.div_ceil(BLOCK), area.height.div_ceil(BLOCK));
+    let few = part.scaled(area.width.div_ceil(grain), area.height.div_ceil(grain));
     let (width, height) = (f64::from(area.width), f64::from(area.height));
     let place = Affine::translate((f64::from(area.left), f64::from(area.top)));
     // blocks below it: at the edge the smooth picture is half see-through
-    picture.pixelate(area, BLOCK);
+    picture.pixelate(area, grain);
     put(picture, &few, place * Affine::scale_non_uniform(width, height), 1.0, None);
 }
 
@@ -202,7 +231,7 @@ pub fn paint(picture: &mut Bitmap, paints: &[Paint]) {
     let (width, height) = (picture.width(), picture.height());
     for paint in paints {
         match paint {
-            Paint::Hidden { look, area } => hide(picture, *area, *look),
+            Paint::Hidden { look, area, grain } => hide(picture, *area, *look, *grain),
             Paint::Larger { area } => {
                 enlarge(picture, *area);
             }

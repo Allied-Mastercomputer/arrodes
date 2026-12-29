@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use arrodes_common::fragments::trim;
 use arrodes_core::bitmap::{fit_into, Bitmap};
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::export::{Cut, ExportPlan, Format, Quality, GIF_FPS};
+use arrodes_core::export::{seen_rate, Cut, ExportPlan, Format, Quality, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::port::{Film, Films, PortError, PortResult};
 use arrodes_core::project::Project;
@@ -28,6 +29,8 @@ use crate::media::hardware_may;
 
 /// A GIF with a larger picture gets too large to send.
 const GIF_HEIGHT: u32 = 480;
+/// A very long video is not read through only to know its rate.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The media functions of Windows.
 pub struct MediaFoundation {
@@ -44,12 +47,25 @@ impl Films for MediaFoundation {
         clip(path).and_then(|clip| film(&clip)).map_err(failed)
     }
 
+    fn rate(&self, path: &Path) -> Option<u32> {
+        let times = crate::media::times(path, PATIENCE).inspect_err(|error| {
+            arrodes_core::log::note(format_args!("the rate of a video is not known: {error}"));
+        });
+        seen_rate(&times.ok()??)
+    }
+
     fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>> {
         let reader = Reader::open(path, height).map_err(failed)?;
         reader.pictures(moments).map_err(failed)
     }
 
     fn copy(&self, parts: &[&Path], to: &Path) -> PortResult<Duration> {
+        for part in parts {
+            // one that was cut off ends in the middle of something, and would be refused as a whole
+            if !trim(part).map_err(|error| PortError::failed("video file", error))? {
+                return Err(PortError::failed("video file", "it ended before anything was in it"));
+            }
+        }
         let length = crate::media::copy(parts, to).map_err(|e| {
             let _ = std::fs::remove_file(to);
             failed(e)

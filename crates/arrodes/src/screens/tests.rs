@@ -12,7 +12,7 @@ use arrodes_common::easel::Pen;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::mark::{
-    block_at, block_between, ArrowLook, Boldness, HideLook, Kind, Mark, ShapeLook, Sign, Style, TextLook,
+    block_at, block_between, ArrowLook, HideLook, Kind, Mark, ShapeLook, Sign, Style, TextLook,
 };
 use arrodes_core::drawing::scene::{sign_size, text_size};
 use arrodes_core::drawing::work::Work;
@@ -167,9 +167,9 @@ fn work() -> Work {
         Kind::Text {
             look: TextLook::Rounded,
             text: "Out of its card".into(),
-            block: block_at((420.0, 540.0).into(), text_size(&writer, "Out of its card", Boldness::Medium)),
+            block: block_at((420.0, 540.0).into(), text_size(&writer, "Out of its card", &Style::default())),
         },
-        Kind::Sign { sign: Sign::Number(1), block: block_at((1000.0, 390.0).into(), sign_size(Boldness::Medium)) },
+        Kind::Sign { sign: Sign::Number(1), block: block_at((1000.0, 390.0).into(), sign_size(Style::default().words)) },
     ];
     for kind in marks {
         sheet.add(Mark::new(kind, Style::default()));
@@ -180,7 +180,7 @@ fn work() -> Work {
 fn recording() -> Project {
     let mut project = Project::new(1280, 720, 30, 144_000);
     project.edit.split(95_000);
-    project.edit.zooms.push(Zoom { when: Stretch { from: 20_000, to: 56_000 }, scale: 2.0, middle: None });
+    project.edit.zooms.push(Zoom::new(Stretch { from: 20_000, to: 56_000 }, 2.0));
     let when = Stretch { from: 26_000, to: 70_000 };
     project.edit.veils.push(Veil {
         name: "Phone number".into(),

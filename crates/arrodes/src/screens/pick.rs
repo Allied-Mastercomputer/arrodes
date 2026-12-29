@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, ButtonSize, Chip, FloatingCard, Icon, Look, Loupe, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar,
+    Button, Chip, FloatingCard, Icon, Look, Loupe, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar,
     ToolbarSeparator,
 };
 use arrodes_core::area::Area;
@@ -179,15 +179,25 @@ impl PickScreen {
         let settings = state.studio.read(cx).settings();
         let words = state.studio.read(cx).words();
         let (purpose, now) = (state.picking.purpose, state.source);
-        let kinds = [
-            ("screen", Icon::Screen, words.monitor(), Source::Monitor),
-            ("app", Icon::Window, words.app(), Source::Window),
-            ("region", Icon::Region, words.region(), Source::Region),
-        ];
-        let kinds = kinds.map(|(id, icon, label, source)| {
+        let tabs = state.studio.read(cx).system().capabilities.tab_capture.is_ready();
+        // a tab is chosen in the browser, and there is no picture of one alone
+        let tab = (purpose == Purpose::Video && tabs).then(|| {
+            let choose = act(cx, |screen: &mut Self, _, cx| {
+                let studio = screen.state.read(cx).studio.clone();
+                studio.update(cx, |studio, cx| studio.see_previews(Source::Tab, None, cx));
+            });
+            ToolButton::new("tab", Icon::PanelTop, words.browser_tab(), choose)
+        });
+        let kind = |id: &'static str, icon, label: &'static str, source| {
             let choose = act(cx, move |screen: &mut Self, _, cx| screen.tell(cx, |state, _| state.source = source));
             ToolButton::new(id, icon, label, choose).pressed(now == source)
-        });
+        };
+        let kinds = [
+            Some(kind("screen", Icon::Screen, words.monitor(), Source::Monitor)),
+            Some(kind("app", Icon::Window, words.app(), Source::Window)),
+            tab,
+            Some(kind("region", Icon::Region, words.region(), Source::Region)),
+        ];
         let same = settings.last_region.map(|last| {
             let same = act(cx, move |screen: &mut Self, _, cx| {
                 screen.tell(cx, |state, cx| state.finish(Some(last.into()), cx));
@@ -221,7 +231,7 @@ impl PickScreen {
         });
         let cancel = act(cx, |screen: &mut Self, _, cx| screen.cancel(cx));
         Toolbar::new()
-            .children(kinds)
+            .children(kinds.into_iter().flatten())
             .child(ToolbarSeparator)
             .children(all)
             .children(same)
@@ -263,14 +273,12 @@ impl PickScreen {
                 Button::new("record-app", words.record_this_app())
                     .icon(Icon::Record)
                     .tone(Tone::Danger)
-                    .size(ButtonSize::Large)
                     .on_click(record),
             )
             .action(
                 Button::new("part", words.only_a_part())
                     .icon(Icon::Crop)
                     .tone(Tone::Secondary)
-                    .size(ButtonSize::Large)
                     .on_click(part),
             )
     }

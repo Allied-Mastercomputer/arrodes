@@ -1,29 +1,64 @@
 //! Hotkeys, the tray icon and the one running copy of the app.
 
-use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayWords, IN_TRAY};
+use std::time::{Duration, Instant};
+
+use arrodes_common::tray::{self, Bar};
+use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayLine, TrayMenus, TrayState, IN_TRAY};
 use arrodes_core::settings::{Deed, Hotkeys};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::core::{w, HSTRING, PCSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
-use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+use windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
+};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
-const ICON_SIDE: u32 = 32;
+/// How often it is looked whether the taskbar became dark or light.
+const LOOKED_AT: Duration = Duration::from_secs(2);
 
-/// The tray menu entries that call something.
-struct Entries {
-    open: MenuItem,
-    picture: MenuItem,
-    video: MenuItem,
-    moments: MenuItem,
-    pause: MenuItem,
-    library: MenuItem,
-    settings: MenuItem,
-    quit: MenuItem,
+/// The menus of the tray, and what their entries call.
+struct Menus {
+    waiting: Menu,
+    recording: Menu,
+    /// The line of the recording that tells how long it runs.
+    title: Option<MenuItem>,
+    calls: Vec<(MenuId, Call)>,
+}
+
+impl Menus {
+    fn new(menus: &TrayMenus) -> PortResult<Self> {
+        let mut made = Self { waiting: Menu::new(), recording: Menu::new(), title: None, calls: Vec::new() };
+        for (menu, lines) in [(&made.waiting, &menus.waiting), (&made.recording, &menus.recording)] {
+            for line in lines {
+                let added = match line {
+                    TrayLine::Between => menu.append(&PredefinedMenuItem::separator()),
+                    TrayLine::Title(text) => {
+                        let item = MenuItem::new(text, false, None);
+                        let added = menu.append(&item);
+                        made.title = Some(item);
+                        added
+                    }
+                    TrayLine::Entry { text, keys, call } => {
+                        // what stands behind a tab is set to the right, as the keys are in every menu of the system
+                        let text = if keys.is_empty() { text.clone() } else { format!("{text}\t{keys}") };
+                        let item = MenuItem::new(text, true, None);
+                        made.calls.push((item.id().clone(), *call));
+                        menu.append(&item)
+                    }
+                };
+                added.map_err(|e| PortError::failed("tray", e))?;
+            }
+        }
+        Ok(made)
+    }
+
+    fn of(&self, state: TrayState) -> Box<Menu> {
+        Box::new(if state == TrayState::Recording { self.recording.clone() } else { self.waiting.clone() })
+    }
 }
 
 /// Hotkeys and tray of Windows. Made on the thread of the interface, whose message loop they need.
@@ -32,8 +67,10 @@ pub struct WindowsShell {
     hotkeys: Vec<(HotKey, Deed)>,
     /// While Escape is asked for.
     escape: Option<HotKey>,
-    tray: Option<(TrayIcon, Entries)>,
-    recording: bool,
+    tray: Option<(TrayIcon, Menus)>,
+    state: TrayState,
+    /// The taskbar the icon was made for, and when that was last looked at.
+    bar: (Bar, Instant),
     first: FirstCopy,
 }
 
@@ -41,23 +78,29 @@ impl WindowsShell {
     pub fn new(first: FirstCopy) -> PortResult<Self> {
         follow_dark_menus();
         let manager = GlobalHotKeyManager::new().map_err(|e| PortError::failed("hotkeys", e))?;
-        Ok(Self { manager, hotkeys: Vec::new(), escape: None, tray: None, recording: false, first })
+        Ok(Self { manager, hotkeys: Vec::new(), escape: None, tray: None, state: TrayState::default(), bar: (bar(), Instant::now()), first })
+    }
+
+    fn show_icon(&self) {
+        if let (Some((tray, _)), Ok(icon)) = (&self.tray, icon(self.state != TrayState::Waiting, self.bar.0)) {
+            let _ = tray.set_icon(Some(icon));
+        }
+    }
+
+    /// The taskbar can change between dark and light while the app runs.
+    fn follow_bar(&mut self) {
+        if self.bar.1.elapsed() < LOOKED_AT {
+            return;
+        }
+        let was = std::mem::replace(&mut self.bar, (bar(), Instant::now())).0;
+        if was != self.bar.0 {
+            self.show_icon();
+        }
     }
 
     fn menu_call(&self, event: &MenuEvent) -> Option<Call> {
-        let (_, entries) = self.tray.as_ref()?;
-        [
-            (&entries.open, Call::Open),
-            (&entries.picture, Call::Deed(Deed::Picture)),
-            (&entries.video, Call::Deed(Deed::Video)),
-            (&entries.moments, Call::Deed(Deed::Replay)),
-            (&entries.pause, Call::Deed(Deed::Pause)),
-            (&entries.library, Call::Library),
-            (&entries.settings, Call::Settings),
-            (&entries.quit, Call::Quit),
-        ]
-        .into_iter()
-        .find_map(|(entry, call)| (entry.id() == event.id()).then_some(call))
+        let (_, menus) = self.tray.as_ref()?;
+        menus.calls.iter().find(|(id, _)| id == event.id()).map(|(_, call)| *call)
     }
 }
 
@@ -79,43 +122,28 @@ impl Shell for WindowsShell {
         refused
     }
 
-    fn set_words(&mut self, words: TrayWords) -> PortResult<()> {
-        let entry = |text| MenuItem::new(text, true, None);
-        let entries = Entries {
-            open: entry(words.open),
-            picture: entry(words.picture),
-            video: entry(words.video),
-            moments: entry(words.moments),
-            pause: MenuItem::new(words.pause, self.recording, None),
-            library: entry(words.library),
-            settings: entry(words.settings),
-            quit: entry(words.quit),
-        };
-        let menu = Menu::new();
-        let lines = [PredefinedMenuItem::separator(), PredefinedMenuItem::separator()];
-        menu.append_items(&[
-            &entries.open,
-            &entries.video,
-            &entries.pause,
-            &entries.picture,
-            &entries.moments,
-            &lines[0],
-            &entries.library,
-            &entries.settings,
-            &lines[1],
-            &entries.quit,
-        ])
-        .map_err(|e| PortError::failed("tray", e))?;
-        // the old icon goes first, else both stand in the tray for a moment
-        self.tray = None;
+    fn rest_hotkeys(&mut self, rest: bool) {
+        for (hotkey, _) in &self.hotkeys {
+            // one that was just set is there already, which the system answers with an error that means nothing
+            let _ = if rest { self.manager.unregister(*hotkey) } else { self.manager.register(*hotkey) };
+        }
+    }
+
+    fn set_menus(&mut self, menus: TrayMenus) -> PortResult<()> {
+        let menus = Menus::new(&menus)?;
+        if let Some((tray, old)) = &mut self.tray {
+            tray.set_menu(Some(menus.of(self.state)));
+            *old = menus;
+            return Ok(());
+        }
         let tray = TrayIconBuilder::new()
             .with_tooltip("Arrodes")
-            .with_menu(Box::new(menu))
+            .with_menu(menus.of(self.state))
             .with_menu_on_left_click(false)
-            .with_icon(icon(self.recording)?)
+            .with_icon(icon(self.state != TrayState::Waiting, self.bar.0)?)
             .build()
             .map_err(|e| PortError::failed("tray", e))?;
-        self.tray = Some((tray, entries));
+        self.tray = Some((tray, menus));
         Ok(())
     }
 
@@ -145,18 +173,24 @@ impl Shell for WindowsShell {
         }
     }
 
-    fn set_recording(&mut self, recording: bool) {
-        if self.recording == recording {
+    fn set_state(&mut self, state: TrayState) {
+        if std::mem::replace(&mut self.state, state) == state {
             return;
         }
-        self.recording = recording;
-        if let (Some((tray, entries)), Ok(icon)) = (&self.tray, icon(recording)) {
-            entries.pause.set_enabled(recording);
-            let _ = tray.set_icon(Some(icon));
+        if let Some((tray, menus)) = &self.tray {
+            tray.set_menu(Some(menus.of(state)));
+        }
+        self.show_icon();
+    }
+
+    fn tell_recorded(&mut self, title: &str) {
+        if let Some(line) = self.tray.as_ref().and_then(|(_, menus)| menus.title.as_ref()) {
+            line.set_text(title);
         }
     }
 
     fn next_call(&mut self) -> Option<Call> {
+        self.follow_bar();
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
             if self.escape.is_some_and(|escape| escape.id() == event.id) {
                 return Some(Call::Escape);
@@ -199,21 +233,33 @@ fn follow_dark_menus() {
     }
 }
 
-/// A mirror: a ring on a clear ground, filled while a recording runs.
-#[allow(clippy::cast_precision_loss, reason = "an icon has a few dozen pixels a side")]
-fn icon(recording: bool) -> PortResult<Icon> {
-    let half = ICON_SIDE as f32 / 2.0;
-    let color = if recording { [217, 32, 39] } else { [205, 217, 229] };
-    let mut pixels = Vec::with_capacity((ICON_SIDE * ICON_SIDE * 4) as usize);
-    for y in 0..ICON_SIDE {
-        for x in 0..ICON_SIDE {
-            let (dx, dy) = ((x as f32 + 0.5 - half) / (half * 0.72), (y as f32 + 0.5 - half) / (half * 0.94));
-            let far = dx.hypot(dy);
-            let inside = far <= 1.0 && (recording || far >= 0.72);
-            pixels.extend([color[0], color[1], color[2], if inside { 255 } else { 0 }]);
-        }
+/// The picture for the bar the tray is on now.
+fn icon(recording: bool, bar: Bar) -> PortResult<Icon> {
+    let picture = tray::picture(recording, bar)?;
+    let (width, height) = picture.dimensions();
+    Icon::from_rgba(picture.into_raw(), width, height).map_err(|e| PortError::failed("tray", e))
+}
+
+/// The taskbar has its own choice of dark or light, apart from the one for programs. It is dark where nothing was ever chosen.
+fn bar() -> Bar {
+    let (mut light, mut bytes) = (0_u32, 4_u32);
+    // SAFETY: `light` has room for the number that is asked for, and `bytes` tells how much room that is.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&raw mut bytes),
+        )
+    };
+    if read.is_ok() && light != 0 {
+        Bar::Light
+    } else {
+        Bar::Dark
     }
-    Icon::from_rgba(pixels, ICON_SIDE, ICON_SIDE).map_err(|e| PortError::failed("tray", e))
 }
 
 /// Held by the one running copy of the app. A second copy calls the first one and ends.

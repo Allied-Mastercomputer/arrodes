@@ -13,7 +13,8 @@ use arrodes_core::export::{ExportPlan, Format as Kind, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{PortError, PortResult};
-use arrodes_core::project::{Edit, Project, CAMERA, MICROPHONE, SCREEN, SYSTEM};
+use arrodes_core::project::{Edit, Project, CAMERA, MICROPHONE};
+use arrodes_core::stretch::Stretcher;
 use windows::core::{Error, Interface, Result, GUID, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
@@ -38,6 +39,8 @@ const TICKS_PER_MILLI: i64 = 10_000;
 const AFTER: i64 = TICKS_PER_MILLI / 2;
 /// Bytes of one moment of sound: 16 bits for each channel.
 const MOMENT: usize = CHANNELS as usize * 2;
+/// So many moments are read at once for a clip with another speed: a tenth of a second.
+const PIECE: usize = RATE as usize / 10;
 /// Further ahead than this it is quicker to jump than to read all that lies between.
 const JUMP: i64 = 3 * TICKS_PER_SECOND.cast_signed();
 
@@ -277,11 +280,11 @@ struct Parts {
 }
 
 impl Parts {
-    fn open(folder: &Path) -> Result<Self> {
+    fn open(folder: &Path, project: &Project) -> Result<Self> {
         let camera = folder.join(CAMERA);
         Ok(Self {
             folder: folder.to_owned(),
-            screen: Pictures::open(&folder.join(SCREEN))?,
+            screen: Pictures::open(&project.screen(folder))?,
             // a recording without its face is still worth to be edited
             camera: camera.is_file().then(|| Pictures::open(&camera)).and_then(|camera| {
                 camera
@@ -319,7 +322,7 @@ static OPEN: Mutex<Option<Parts>> = Mutex::new(None);
 pub fn picture(folder: &Path, project: &Project, at: Duration, height: u32, writer: &dyn Writer) -> PortResult<Bitmap> {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     if open.as_ref().is_none_or(|parts| parts.folder != folder) {
-        *open = Some(Parts::open(folder).map_err(failed)?);
+        *open = Some(Parts::open(folder, project).map_err(failed)?);
     }
     let Some(parts) = open.as_mut() else { return Err(PortError::EmptyArea) };
     let millis = arrodes_core::project::millis(at).min(project.edit.length().saturating_sub(1));
@@ -354,17 +357,62 @@ pub struct Mix<'a> {
     clip: usize,
     /// Moments of the clip that are still to come; `None` before it was begun.
     left: Option<usize>,
+    /// For a clip with another speed, and how many recorded moments of it have not been read.
+    stretcher: Option<Stretcher>,
+    recorded: usize,
 }
 
 impl<'a> Mix<'a> {
     pub fn open(folder: &Path, project: &'a Project) -> Self {
         let edit = &project.edit;
-        let part = |name: &str, loud: u32| {
-            let sounds = Some(folder.join(name)).filter(|path| loud > 0 && path.is_file())?;
+        let part = |sounds: PathBuf, loud: u32| {
+            let sounds = Some(sounds).filter(|path| loud > 0 && path.is_file())?;
             Some((Sounds::open(&sounds).ok()?, i32::try_from(loud).ok()?))
         };
-        let parts = [part(MICROPHONE, edit.microphone), part(SYSTEM, edit.system)].into_iter().flatten().collect();
-        Self { project, parts, clip: 0, left: None }
+        let parts = [part(folder.join(MICROPHONE), edit.microphone), part(project.system(folder), edit.system)];
+        let parts = parts.into_iter().flatten().collect();
+        Self { project, parts, clip: 0, left: None, stretcher: None, recorded: 0 }
+    }
+
+    /// Goes to the beginning of a clip, or of what is left of it. How many moments are heard of it comes back.
+    fn begin(&mut self, clip: arrodes_core::project::Clip) -> Result<usize> {
+        for (sounds, _) in &mut self.parts {
+            sounds.go_to(clip.source.from)?;
+        }
+        let length = length_of(&clip);
+        #[allow(clippy::float_cmp, reason = "it was set to exactly this")]
+        let changed = clip.speed != 1.0;
+        self.stretcher = changed.then(|| Stretcher::new(RATE, clip.speed, length));
+        self.recorded = length_of(&arrodes_core::project::Clip { speed: 1.0, ..clip });
+        Ok(length)
+    }
+
+    /// The next moments as they were recorded, all parts together.
+    fn mixed(&mut self, count: usize) -> Result<Vec<i16>> {
+        let mut mixed = vec![0_i32; count * CHANNELS as usize];
+        for (sounds, loud) in &mut self.parts {
+            for (sum, sample) in mixed.iter_mut().zip(sounds.take(count)?) {
+                *sum += i32::from(sample) * *loud / 100;
+            }
+        }
+        let limits = (i32::from(i16::MIN), i32::from(i16::MAX));
+        Ok(mixed.into_iter().map(|sum| i16::try_from(sum.clamp(limits.0, limits.1)).unwrap_or_default()).collect())
+    }
+
+    /// The next moments at the speed of the clip, as high as they were recorded.
+    fn heard(&mut self, count: usize) -> Result<Vec<i16>> {
+        let Some(mut stretcher) = self.stretcher.take() else { return self.mixed(count) };
+        while stretcher.ready() < count && self.recorded > 0 {
+            let next = self.recorded.min(PIECE);
+            stretcher.push(&self.mixed(next)?);
+            self.recorded -= next;
+            if self.recorded == 0 {
+                stretcher.finish();
+            }
+        }
+        let samples = stretcher.take(count);
+        self.stretcher = Some(stretcher);
+        Ok(samples)
     }
 
     /// Begins at a time of the video, in milliseconds.
@@ -374,14 +422,11 @@ impl<'a> Mix<'a> {
             self.clip = edit.clips.len();
             return Ok(());
         };
-        for (sounds, _) in &mut self.parts {
-            sounds.go_to(source)?;
-        }
         let rest = arrodes_core::project::Clip {
             source: arrodes_core::project::Stretch { from: source, ..edit.clips[clip].source },
             ..edit.clips[clip]
         };
-        (self.clip, self.left) = (clip, Some(length_of(&rest)));
+        (self.clip, self.left) = (clip, Some(self.begin(rest)?));
         Ok(())
     }
 
@@ -395,37 +440,19 @@ impl<'a> Mix<'a> {
         let mut bytes = Vec::with_capacity(count * MOMENT);
         while bytes.len() < count * MOMENT {
             let wanted = count - bytes.len() / MOMENT;
-            let Some(clip) = self.project.edit.clips.get(self.clip) else {
+            let Some(clip) = self.project.edit.clips.get(self.clip).copied() else {
                 bytes.resize(count * MOMENT, 0);
                 break;
             };
-            #[allow(clippy::float_cmp, reason = "it was set to exactly this")]
-            let heard = clip.speed == 1.0;
-            let left = if let Some(left) = self.left {
-                left
-            } else {
-                if heard {
-                    for (sounds, _) in &mut self.parts {
-                        sounds.go_to(clip.source.from)?;
-                    }
-                }
-                length_of(clip)
+            let left = match self.left {
+                Some(left) => left,
+                None => self.begin(clip)?,
             };
             let now = wanted.min(left);
-            if heard && !self.parts.is_empty() {
-                let mut mixed = vec![0_i32; now * CHANNELS as usize];
-                for (sounds, loud) in &mut self.parts {
-                    for (sum, sample) in mixed.iter_mut().zip(sounds.take(now)?) {
-                        *sum += i32::from(sample) * *loud / 100;
-                    }
-                }
-                let limits = (i32::from(i16::MIN), i32::from(i16::MAX));
-                for sum in mixed {
-                    let sample = i16::try_from(sum.clamp(limits.0, limits.1)).unwrap_or_default();
-                    bytes.extend(sample.to_le_bytes());
-                }
-            } else {
+            if self.parts.is_empty() {
                 bytes.resize(bytes.len() + now * MOMENT, 0);
+            } else {
+                bytes.extend(self.heard(now)?.into_iter().flat_map(i16::to_le_bytes));
             }
             self.left = Some(left - now);
             if left == now {
@@ -456,7 +483,7 @@ pub fn export(
     told: &dyn Fn(f32) -> bool,
     writer: &dyn Writer,
 ) -> PortResult<()> {
-    let mut parts = Parts::open(folder).map_err(failed)?;
+    let mut parts = Parts::open(folder, project).map_err(failed)?;
     if plan.format == Kind::Gif {
         return export_gif(&mut parts, project, plan, to, told, writer);
     }

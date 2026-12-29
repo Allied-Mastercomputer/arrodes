@@ -1305,7 +1305,8 @@ impl Take for WindowsTake {
         let Self { capture, sight, writing, path, raw, .. } = *self;
         let about = {
             let plan = &lock(&capture.pipeline).plan;
-            (plan.area.width, plan.area.height, plan.fps)
+            // the highest there was: it can be changed while it records
+            (plan.area.width, plan.area.height, capture.rate.load(Ordering::Relaxed))
         };
         let Ended { length, mut problems, marks, empty, came, fault } = capture.stop();
         {

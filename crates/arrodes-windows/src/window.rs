@@ -1,23 +1,23 @@
 //! What the app asks for its own windows.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use arrodes_core::area::Area;
 use arrodes_core::port::OwnWindows;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
     PostMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    SystemParametersInfoW, GWL_EXSTYLE, GW_HWNDPREV, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE, SM_REMOTESESSION,
-    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_SYSCOMMAND,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE, SM_REMOTESESSION,
+    SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_LBUTTONUP, WM_SYSCOMMAND,
+    WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// A place left of and above the window: -1, -1 as the two halves of the number.
@@ -39,7 +39,19 @@ fn window_and_content(window: HWND) -> Option<(Area, Area)> {
 
 /// The place of the whole window when its content is to fill `area`.
 fn around(window: HWND, area: Area) -> Area {
+    if is_bare(window) {
+        return area;
+    }
     window_and_content(window).map_or(area, |(outer, content)| area.with_border(outer, content))
+}
+
+/// Whether `stand_bare` took the borders from the window. They may be there until it is placed the next time.
+fn is_bare(window: HWND) -> bool {
+    // SAFETY: the call only reads.
+    let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the styles are the lower 32 bits")]
+    let style = style as u32;
+    style & WS_POPUP.0 != 0 && style & WS_CAPTION.0 == 0
 }
 
 /// The windows that are kept on top. They never lift themselves over one another.
@@ -68,19 +80,86 @@ fn is_covered(window: isize) -> bool {
     false
 }
 
-/// The windows of this process.
-pub struct AppWindows;
+/// The windows that do not belong into what this app makes. Windows leaves a window out of every picture of any program or of
+/// none, so they are left out only as long as this app takes a picture or records.
+struct KeptOut {
+    windows: Vec<isize>,
+    records: bool,
+    /// How many pictures are being taken now.
+    pictures: u32,
+}
 
-impl OwnWindows for AppWindows {
-    /// On a Windows older than version 2004 this has no effect, and the window is seen in recordings.
-    fn hide_from_capture(&self, window: isize) {
-        // whoever looks from afar sees a recording of the screen, and could not see or press this window at all
+static KEPT_OUT: Mutex<KeptOut> = Mutex::new(KeptOut { windows: Vec::new(), records: false, pictures: 0 });
+
+impl KeptOut {
+    fn lock() -> MutexGuard<'static, Self> {
+        KEPT_OUT.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// On a Windows older than version 2004 this has no effect, and the windows are seen in recordings.
+    fn apply(&mut self) {
+        // SAFETY: the call only reads.
+        self.windows.retain(|window| unsafe { IsWindow(Some(HWND(*window as *mut _))) }.as_bool());
+        // whoever looks from afar sees a recording of the screen, and could not see or press these windows at all
         // SAFETY: a plain call.
         if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
             return;
         }
-        // SAFETY: a wrong handle only makes the call fail.
-        let _ = unsafe { SetWindowDisplayAffinity(HWND(window as *mut _), WDA_EXCLUDEFROMCAPTURE) };
+        let how = if self.records || self.pictures > 0 { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        for window in &self.windows {
+            // SAFETY: a wrong handle only makes the call fail.
+            let _ = unsafe { SetWindowDisplayAffinity(HWND(*window as *mut _), how) };
+        }
+    }
+}
+
+/// While it lives, the windows of the app are not in a picture that is taken.
+pub struct OutOfThePicture;
+
+impl OutOfThePicture {
+    pub fn now() -> Self {
+        let mut kept = KeptOut::lock();
+        kept.pictures += 1;
+        let already = kept.records || kept.pictures > 1;
+        if !already {
+            kept.apply();
+        }
+        drop(kept);
+        if !already {
+            // the screen shows the change with its next picture, and a window that was just closed is gone with it as well
+            for _ in 0..2 {
+                // SAFETY: a plain call that waits for the next picture of the screen.
+                let _ = unsafe { DwmFlush() };
+            }
+        }
+        Self
+    }
+}
+
+impl Drop for OutOfThePicture {
+    fn drop(&mut self) {
+        let mut kept = KeptOut::lock();
+        kept.pictures = kept.pictures.saturating_sub(1);
+        if !kept.records && kept.pictures == 0 {
+            kept.apply();
+        }
+    }
+}
+
+/// The windows of this process.
+pub struct AppWindows;
+
+impl OwnWindows for AppWindows {
+    fn hide_from_capture(&self, window: isize) {
+        let mut kept = KeptOut::lock();
+        kept.windows.push(window);
+        kept.apply();
+    }
+
+    fn set_recorded(&self, records: bool) {
+        let mut kept = KeptOut::lock();
+        kept.records = records;
+        kept.apply();
     }
 
     fn place(&self, window: isize, area: Area) {
@@ -89,10 +168,9 @@ impl OwnWindows for AppWindows {
         for _ in 0..2 {
             let whole = around(window, area);
             let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
+            let how = SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED;
             // SAFETY: a wrong handle only makes the call fail.
-            let _ = unsafe {
-                SetWindowPos(window, None, whole.left, whole.top, width, height, SWP_NOACTIVATE | SWP_NOZORDER)
-            };
+            let _ = unsafe { SetWindowPos(window, None, whole.left, whole.top, width, height, how) };
             if window_and_content(window).is_none_or(|(_, content)| content == area) {
                 break;
             }
@@ -103,8 +181,9 @@ impl OwnWindows for AppWindows {
         let window = HWND(window as *mut _);
         let whole = around(window, Area { left: 0, top: 0, width, height });
         let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
+        let how = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_FRAMECHANGED;
         // SAFETY: a wrong handle only makes the call fail.
-        let _ = unsafe { SetWindowPos(window, None, 0, 0, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE) };
+        let _ = unsafe { SetWindowPos(window, None, 0, 0, width, height, how) };
     }
 
     fn show_quietly(&self, window: isize, area: Area) {
@@ -113,7 +192,7 @@ impl OwnWindows for AppWindows {
         let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
         // SAFETY: a wrong handle only makes the call fail.
         let _ = unsafe {
-            let how = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            let how = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED;
             SetWindowPos(window, Some(HWND_TOPMOST), whole.left, whole.top, width, height, how)
         };
     }
@@ -160,6 +239,24 @@ impl OwnWindows for AppWindows {
             let still = (&raw const still).cast();
             DwmSetWindowAttribute(HWND(window as *mut _), DWMWA_TRANSITIONS_FORCEDISABLED, still, size)
         };
+    }
+
+    fn stand_bare(&self, window: isize) {
+        let window = HWND(window as *mut _);
+        #[allow(clippy::cast_possible_wrap, reason = "the style bits are the lower 32")]
+        let (frame, plain, tool) = (
+            (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME).0 as isize,
+            WS_POPUP.0 as isize,
+            WS_EX_TOOLWINDOW.0 as isize,
+        );
+        // SAFETY: the calls change style bits of a window of this process; a wrong handle makes them fail.
+        unsafe {
+            // a real window keeps its title bar
+            if GetWindowLongPtrW(window, GWL_EXSTYLE) & tool != 0 {
+                let now = GetWindowLongPtrW(window, GWL_STYLE);
+                SetWindowLongPtrW(window, GWL_STYLE, (now & !frame) | plain);
+            }
+        }
     }
 
     fn put_on_top(&self, window: isize) {

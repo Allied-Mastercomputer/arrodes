@@ -1,27 +1,21 @@
 //! The last moments: whether they are always kept, how long and of what, and the button that saves them.
 
-use allied_gpui::{
-    Button, ButtonSize, ChipGroup, Icon, Look, OptionList, OptionRow, Switch, TimelineBlock, TimelineRow, Tone,
-    WindowFrame,
-};
+use allied_gpui::{Button, Icon, Kbd, Look, OptionList, OptionRow, Segmented, Styling, Switch, Tone, WindowBar};
+use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
-    div, prelude::FluentBuilder, AnyElement, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    div, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window,
 };
 
-use super::support::{act, change, title_bar, Titled};
+use super::support::{act, change, hint, place};
 use crate::studio::{Purpose, Studio};
 
 /// The lengths that are offered, in seconds.
 const LENGTHS: [u64; 3] = [15, 30, 60];
 
-pub struct MomentsClosed;
-
 pub struct MomentsScreen {
     studio: Entity<Studio>,
 }
-
-impl EventEmitter<MomentsClosed> for MomentsScreen {}
 
 impl MomentsScreen {
     pub fn new(studio: Entity<Studio>, cx: &mut Context<'_, Self>) -> Self {
@@ -35,42 +29,25 @@ impl MomentsScreen {
             .flex()
             .flex_col()
             .gap(look.density.row_gap)
-            .child(allied_gpui::Styling::text(div(), &look.text.label_13_strong).child(title))
+            .child(div().text(&look.text.label_13_strong).child(title))
             .child(content)
             .into_any_element()
     }
 
     /// What there is to be saved now. It grows until as much is kept as was asked for.
-    fn strip(&self, cx: &Context<'_, Self>) -> TimelineRow {
+    fn kept(&self, cx: &Context<'_, Self>) -> String {
         let studio = self.studio.read(cx);
-        let (words, seconds, on) = (studio.words(), studio.settings().replay_seconds, studio.settings().replay);
-        let kept = studio.kept().unwrap_or(if on { seconds } else { 0 });
-        #[allow(clippy::cast_precision_loss, reason = "a minute at most")]
-        let begin = 1.0 - kept.min(seconds) as f32 / seconds.max(1) as f32;
-        let label = if !on {
-            words.keeping_is_off().to_owned()
-        } else if kept < seconds {
-            words.kept_so_far(kept)
-        } else {
-            words.keeping_moments(seconds)
-        };
-        let row = TimelineRow::new(Icon::History, words.last_so_long(seconds)).tall();
-        row.when(on, |row| row.child(TimelineBlock::new("kept", label, (begin.min(0.95), 1.0), |_, _| {})))
-    }
-}
-
-impl Titled for MomentsScreen {
-    fn title(&self, cx: &App) -> String {
-        self.studio.read(cx).words().last_moments().to_owned()
-    }
-
-    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
-        cx.emit(MomentsClosed);
+        let (words, seconds) = (studio.words(), studio.settings().replay_seconds);
+        if !studio.settings().replay {
+            return words.keeping_is_off().to_owned();
+        }
+        let kept = studio.kept().unwrap_or(seconds);
+        if kept < seconds { words.kept_so_far(kept) } else { words.keeping_moments(seconds) }
     }
 }
 
 impl Render for MomentsScreen {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let studio = self.studio.read(cx);
@@ -84,10 +61,10 @@ impl Render for MomentsScreen {
             }),
         );
         let keep = OptionRow::new(words.always_keep(), keep).icon(Icon::History).detail(words.always_keep_hint());
-        let lengths = ChipGroup::new(
+        let lengths = Segmented::new(
             "length",
             LENGTHS.map(|length| words.seconds(length)),
-            LENGTHS.iter().position(|length| *length == seconds).unwrap_or(1),
+            LENGTHS.iter().position(|length| *length == seconds),
             change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
                 let length = LENGTHS[*chosen];
                 screen.studio.update(cx, |studio, cx| studio.change_settings(|s| s.replay_seconds = length, cx));
@@ -96,7 +73,7 @@ impl Render for MomentsScreen {
         let monitors = studio.system().screen.monitors();
         let kept = studio.replay_place().map(|(_, area)| area);
         let names = (1..=monitors.len()).map(|n| words.monitor_number(n)).chain([words.region().to_owned()]);
-        let places = ChipGroup::new(
+        let places = Segmented::new(
             "place",
             names.collect::<Vec<_>>(),
             monitors.iter().position(|monitor| Some(monitor.area) == kept).unwrap_or(monitors.len()),
@@ -110,13 +87,13 @@ impl Render for MomentsScreen {
         );
         let save = Button::new("save", words.save_moments(seconds))
             .icon(Icon::Download)
-            .size(ButtonSize::ExtraLarge)
             .tone(Tone::Accent)
-            .wide()
             .disabled(!studio.keeps_replay())
             .on_click(act(cx, |screen: &mut Self, _, cx| screen.studio.update(cx, Studio::save_replay)));
-        WindowFrame::new()
-            .children(title_bar(self, window, cx))
+        let keys = hotkey_text(studio.settings().hotkeys.get(Deed::Replay));
+        let keys = keys.split(" + ").filter(|key| !key.is_empty()).map(|key| Kbd(key.to_owned().into()));
+        let keys = div().flex().gap(d.inset_tight).children(keys.collect::<Vec<_>>());
+        place()
             .child(
                 div()
                     .id("moments")
@@ -127,11 +104,11 @@ impl Render for MomentsScreen {
                     .overflow_y_scroll()
                     .gap(d.section_gap)
                     .p(d.card_padding)
+                    .child(div().text(&look.text.heading_20).child(words.last_moments()))
                     .child(OptionList::new([keep]))
-                    .child(self.strip(cx))
                     .child(Self::section(words.keep_so_long(), lengths, cx))
                     .child(Self::section(words.kept_from(), places, cx)),
             )
-            .child(div().flex().flex_none().p(d.card_padding).child(save))
+            .child(WindowBar::bottom().child(hint(self.kept(cx), cx)).end(keys).end(save))
     }
 }

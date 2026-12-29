@@ -201,6 +201,22 @@ impl Studio {
         self.window_of(browser)
     }
 
+    /// Whether nothing of the tab is recorded yet: the browser is still opening, or the person looks for the tab in it.
+    #[must_use]
+    pub fn waits_for_tab(&self) -> bool {
+        self.records_tab() && (self.recording.take.is_none() || self.chooses_tab())
+    }
+
+    /// The browser comes to the front: its page is where the tab is chosen.
+    pub fn show_browser(&self) {
+        let Some(browser) = &self.recording.browser else { return };
+        let page = |program: &Program| program.title.starts_with(TAB_PAGE);
+        let window = self.system.screen.programs().into_iter().find(page).or_else(|| self.window_of(browser));
+        if let Some(window) = window {
+            self.system.screen.bring_forward(window.window);
+        }
+    }
+
     pub fn show_tab(&self) {
         if let Some(window) = self.tab_window() {
             self.system.screen.bring_forward(window.window);
@@ -448,9 +464,15 @@ impl Studio {
         self.recording.take.as_ref()?.keys()
     }
 
-    /// The keys were dragged: `middle` in thousandths of the video.
-    pub fn move_keys(&mut self, middle: (u32, u32), cx: &mut Context<'_, Self>) {
-        self.change_settings(|settings| settings.keys_at = Some(middle), cx);
+    /// The keys were dragged or made larger by hand: `middle` in thousandths of the video.
+    pub fn place_keys(&mut self, middle: Option<(u32, u32)>, percent: Option<u32>, cx: &mut Context<'_, Self>) {
+        self.change_settings(|settings| (settings.keys_at, settings.keys_percent) = (middle, percent), cx);
+    }
+
+    /// The keys are made larger or smaller by so many steps, on the screen and in the video at once.
+    pub fn resize_keys(&mut self, steps: i32, cx: &mut Context<'_, Self>) {
+        let percent = self.settings.keys_style().resized(steps);
+        self.change_settings(|settings| settings.keys_percent = Some(percent), cx);
     }
 
     /// Changes how the face looks, also while it is recorded.

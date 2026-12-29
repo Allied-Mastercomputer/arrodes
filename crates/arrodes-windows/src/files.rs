@@ -2,8 +2,13 @@
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use arrodes_common::layers;
 use arrodes_core::bitmap::Bitmap;
+use arrodes_core::drawing::scene::Writer;
+use arrodes_core::drawing::work::Work;
+use arrodes_core::library::is_layered;
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{Files, PortError, PortResult};
 use windows::core::{w, HSTRING, PCWSTR};
@@ -115,12 +120,14 @@ unsafe fn show_dragged(files: &IDataObject, picture: &Bitmap) -> windows::core::
 }
 
 /// The files as the file explorer handles them.
-pub struct Explorer;
+pub struct Explorer {
+    pub writer: Arc<dyn Writer>,
+}
 
 impl Files for Explorer {
     fn save_picture(&self, picture: &Bitmap, path: &Path) -> PortResult<()> {
         // a JPEG knows no clear places
-        let jpeg = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("jpg"));
+        let jpeg = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("jpg") || ending.eq_ignore_ascii_case("jpeg"));
         let (pixels, kind) = if jpeg {
             let rgba = picture.rgba();
             (
@@ -137,7 +144,18 @@ impl Files for Explorer {
             .map_err(|e| PortError::failed("picture file", e))
     }
 
+    fn save_layers(&self, work: &Work, path: &Path) -> PortResult<()> {
+        layers::save(work, path, &*self.writer)
+    }
+
+    fn load_layers(&self, path: &Path) -> PortResult<Work> {
+        layers::load(path)
+    }
+
     fn load_picture(&self, path: &Path) -> PortResult<Bitmap> {
+        if is_layered(path) {
+            return layers::finished(path);
+        }
         let picture = image::open(path).map_err(|e| PortError::failed("picture file", e))?.into_rgba8();
         let (width, height) = picture.dimensions();
         let mut pixels = picture.into_raw();

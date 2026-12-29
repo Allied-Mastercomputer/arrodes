@@ -363,8 +363,7 @@ impl<'a> User<'a> {
     #[track_caller]
     pub fn opens(&mut self, name: &str) {
         self.presses(Slot::Home, "Library");
-        self.double_presses(Slot::Library, name);
-        self.presses(Slot::Library, "window-close");
+        self.double_presses(Slot::Home, name);
     }
 
     /// Takes a picture of a region with the hotkey, which is saved at once and shown on its card.

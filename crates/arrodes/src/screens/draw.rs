@@ -2,6 +2,8 @@
 //! was taken.
 
 mod bars;
+mod details;
+mod file;
 mod panel;
 mod stage;
 
@@ -28,7 +30,7 @@ use kurbo::Rect;
 
 use super::ink::Inks;
 use super::place::View;
-use super::support::{keep_out, to_image};
+use super::support::{is_typing, keep_out, to_image};
 use super::tools::{Drawn, Open};
 use crate::studio::Studio;
 
@@ -45,8 +47,6 @@ pub enum DrawEvent {
     Save(Work),
     /// Goes on in a window of its own.
     OpenWindow(Work),
-    /// Goes on in a window, with the panel for several pictures open.
-    Join(Work),
     /// Stays on the screen above all windows.
     Pin(Work),
     /// One more picture is taken for this sheet.
@@ -116,6 +116,11 @@ pub struct DrawScreen {
     kept: Vec<Mark>,
     /// Own fields for the size of the one chosen mark.
     sizes: panel::Sizes,
+    /// The picture whose place the next one takes that is taken.
+    replacing: Option<Id>,
+    /// The typefaces of this machine, once they were asked for.
+    families: Option<Vec<gpui_kit::SharedString>>,
+    file: file::FileOf,
     /// Something was changed since it was copied or saved, and whether the person was told.
     changed: bool,
     warned: bool,
@@ -149,8 +154,15 @@ impl Drawn for DrawScreen {
         }
     }
 
+    /// In a window everything about a mark stands at its right.
+    fn has_details(&self) -> bool {
+        self.has_file()
+    }
+
     fn touched(&mut self, cx: &mut Context<'_, Self>) {
         (self.changed, self.warned) = (true, false);
+        self.file.changes += 1;
+        self.keep_hand(cx);
         self.follow();
         cx.notify();
     }
@@ -178,7 +190,7 @@ fn held(keys: Modifiers) -> Held {
 impl DrawScreen {
     pub fn new(
         studio: Entity<Studio>,
-        work: Work,
+        mut work: Work,
         place: Place,
         join: bool,
         window: &mut Window,
@@ -190,6 +202,10 @@ impl DrawScreen {
         }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // colours, sizes and looks are chosen once and not again for every picture
+        if let Some(last) = studio.read(cx).last_hand() {
+            work.hand.draw_like(last);
+        }
         let ground = work.ground_picture();
         let mut screen = Self {
             studio,
@@ -216,6 +232,9 @@ impl DrawScreen {
             space: false,
             kept: Vec::new(),
             sizes: panel::Sizes::new(window, cx),
+            replacing: None,
+            families: None,
+            file: file::FileOf::default(),
             changed: false,
             warned: false,
             focus,
@@ -227,6 +246,12 @@ impl DrawScreen {
 
     pub fn work(&self) -> &Work {
         &self.work
+    }
+
+    /// The next picture is drawn on in the same way.
+    fn keep_hand(&self, cx: &mut Context<'_, Self>) {
+        let hand = self.work.hand.fresh();
+        self.studio.update(cx, |studio, _| studio.keep_hand(hand));
     }
 
     /// The paints follow the marks.
@@ -246,6 +271,20 @@ impl DrawScreen {
         self.ground = self.work.ground_picture();
         self.ground_image = to_image(&self.ground);
         self.touched(cx);
+    }
+
+    /// A picture that was just taken for this sheet.
+    pub fn receive(&mut self, picture: Bitmap, cx: &mut Context<'_, Self>) {
+        match self.replacing.take().filter(|id| self.work.hand.sheet.get(*id).is_some()) {
+            Some(id) => self.put_in_place(id, picture, cx),
+            None => self.add_picture(picture, cx),
+        }
+    }
+
+    /// Another picture stands where this one stood.
+    fn put_in_place(&mut self, id: Id, picture: Bitmap, cx: &mut Context<'_, Self>) {
+        self.work.replace_picture(id, picture);
+        self.reground(cx);
     }
 
     pub fn add_picture(&mut self, picture: Bitmap, cx: &mut Context<'_, Self>) {
@@ -364,7 +403,10 @@ impl DrawScreen {
     // ---- the mouse ----
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.open = None;
+        // the panel about a mark stays for the next one; what is open below the bar goes
+        self.open = self.open.filter(|open| *open == Open::More && self.has_file());
+        self.file.menu = false;
+        window.focus(&self.focus, cx);
         self.words = None;
         let at = self.at(event.position);
         if event.button == MouseButton::Middle || self.space {
@@ -383,8 +425,10 @@ impl DrawScreen {
             self.drag = Some(Drag::Frame { side: Some(side), from: at, before: self.work.frame() });
             return;
         }
-        if event.click_count == 2 && self.work.hand.tool() == Tool::Choose {
-            let there = self.work.hand.sheet.at(at, reach);
+        let there = self.work.hand.sheet.at(at, reach);
+        // with another tool in hand only the chosen words are opened
+        let chosen = there.is_some_and(|id| self.work.hand.sheet.chosen().contains(&id));
+        if event.click_count == 2 && (chosen || self.work.hand.tool() == Tool::Choose) {
             if there.is_some_and(|id| self.work.hand.open_words(id)) {
                 self.type_words(window, cx);
                 self.touched(cx);
@@ -411,7 +455,8 @@ impl DrawScreen {
                 if let Some(colour) = self.work.colour_at(at) {
                     self.restyle(|style| style.colour = colour, cx);
                 }
-                self.work.hand.take(Tool::Choose, &*writer);
+                let before = self.work.hand.waiting();
+                self.work.hand.take(before, &*writer);
             }
         }
         self.follow();
@@ -579,7 +624,7 @@ impl DrawScreen {
     fn agree_crop(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(frame) = self.crop.take() {
             self.work.reframe(frame);
-            self.take(Tool::Choose, cx);
+            self.take(self.work.hand.waiting(), cx);
             self.fit(cx);
             self.touched(cx);
         }
@@ -596,19 +641,13 @@ impl DrawScreen {
         }
     }
 
-    fn save(&mut self, cx: &mut Context<'_, Self>) {
-        self.changed = false;
-        if self.place == Place::Window {
-            self.studio.update(cx, |studio, cx| {
-                studio.save_work(&self.work, cx);
-            });
-        } else {
-            cx.emit(DrawEvent::Save(self.work.clone()));
-        }
-    }
-
-    /// Goes at once when nothing would be lost, else after the second time.
+    /// Goes at once when nothing would be lost. A window asks what is to become of the changes; over the desktop a second time is
+    /// enough.
     fn close(&mut self, cx: &mut Context<'_, Self>) {
+        if self.has_file() {
+            self.leave(file::Then::Close, cx);
+            return;
+        }
         if self.changed && !std::mem::replace(&mut self.warned, true) {
             cx.notify();
             return;
@@ -618,12 +657,19 @@ impl DrawScreen {
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let writer = self.writer.clone();
-        if self.words.is_some() {
+        if self.file.is_asking() {
+            self.give_question_up(window, cx);
+        } else if std::mem::take(&mut self.file.menu) {
+            cx.notify();
+        } else if self.words.is_some() {
             self.finish_words(window, cx);
+        } else if is_typing(window) {
+            // a number that is typed at the side
+            window.focus(&self.focus, cx);
         } else if self.open.take().is_some() {
             cx.notify();
         } else if self.crop.is_some() {
-            self.take(Tool::Choose, cx);
+            self.take(self.work.hand.waiting(), cx);
         } else if self.work.hand.escape(&*writer) {
             self.follow();
             cx.notify();
@@ -650,8 +696,15 @@ impl DrawScreen {
             cx.stop_propagation();
             return;
         }
+        if self.file.is_asking() {
+            if key == "enter" {
+                self.answer_by_key(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         // everything else belongs to the words while they are typed
-        if self.words.is_some() || self.sizes.is_typed_in(window, cx) {
+        if self.words.is_some() || is_typing(window) {
             return;
         }
         let step = if keys.shift { 10.0 } else { 1.0 };
@@ -659,7 +712,11 @@ impl DrawScreen {
             (true, "z") if keys.shift => self.redo(cx),
             (true, "z") => self.undo(cx),
             (true, "y") => self.redo(cx),
-            (true, "s") => self.save(cx),
+            (true, "s") if !self.has_file() => cx.emit(DrawEvent::Save(self.work.clone())),
+            (true, "s") if keys.shift => self.ask_name(None, window, cx),
+            (true, "s") => self.save(None, window, cx),
+            (true, "n") if self.has_file() => self.leave(file::Then::New, cx),
+            (true, "o") if self.has_file() => self.leave(file::Then::Choose, cx),
             (true, "c") => {
                 self.kept = self.work.hand.sheet.taken_along();
                 if self.kept.is_empty() {

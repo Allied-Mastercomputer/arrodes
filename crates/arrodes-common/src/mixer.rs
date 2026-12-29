@@ -288,9 +288,10 @@ pub(crate) fn make_keys(
     text: &str,
     room: (u32, u32),
     scale: f64,
-    KeysStyle { place, at, look, size, .. }: KeysStyle,
+    style: KeysStyle,
 ) -> Option<Laid> {
-    let scale = scale * size.factor();
+    let KeysStyle { place, at, look, .. } = style;
+    let scale = scale * style.factor();
     let long = |token: f32| f64::from(token) * scale;
     let (d, c) = (&COMFORTABLE, colours());
     let (height, side) = (long(TEXT_STYLES.heading_20.size), long(d.control_lg));

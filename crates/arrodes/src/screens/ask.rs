@@ -35,6 +35,8 @@ pub enum Ask {
     NoTab(Browser),
     /// Why it did not begin.
     NotStarted(String),
+    /// What was recorded for so many seconds is to go, and with `again` a new recording takes its place.
+    Loss { again: bool, seconds: u64 },
 }
 
 /// Whether it goes on; the safe answer is no.
@@ -113,12 +115,26 @@ impl Render for AskScreen {
                 words.cancel(),
                 words.ask_again(),
             ),
+            Ask::Loss { again: true, .. } => (
+                Icon::RotateCcw,
+                words.start_again_now().to_owned(),
+                words.start_again_detail().to_owned(),
+                words.keep_recording(),
+                words.start_again(),
+            ),
+            Ask::Loss { again: false, seconds } => (
+                Icon::Trash,
+                words.throw_it_away().to_owned(),
+                words.seconds_are_gone(*seconds),
+                words.keep_recording(),
+                words.throw_away_recording(),
+            ),
             Ask::NotStarted(why) => {
                 (Icon::Fault, words.could_not_start().to_owned(), why.clone(), words.copy_details(), words.try_again())
             }
         };
         let answer = |goes_on: bool| act(cx, move |_: &mut Self, _, cx| cx.emit(Answered(goes_on)));
-        let last = if self.ask == Ask::Exporting { Tone::Danger } else { Tone::Accent };
+        let last = if matches!(self.ask, Ask::Exporting | Ask::Loss { .. }) { Tone::Danger } else { Tone::Accent };
         let tone = if matches!(self.ask, Ask::NotStarted(_)) { NoteTone::Danger } else { NoteTone::Warning };
         let never = matches!(self.ask, Ask::NoMicrophone(_)).then(|| {
             let flip = change(cx, |screen: &mut Self, on: &bool, _, cx| {

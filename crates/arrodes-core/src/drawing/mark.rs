@@ -1,15 +1,16 @@
 //! Everything that can be put on a picture.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use am_tokens::window::{Rgba, INK};
 use kurbo::{Point, Rect, Size, Vec2};
+use serde::{Deserialize, Serialize};
 
 use crate::bitmap::Bitmap;
 use crate::reshape::Block;
 
 /// Red, green and blue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Colour(pub [u8; 3]);
 
 impl Colour {
@@ -28,43 +29,68 @@ impl Colour {
     }
 }
 
-/// How bold lines are, and how large words.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub enum Boldness {
-    Thin,
+/// The widths of lines that are offered, in pixels of the picture. Any other can be typed, between the two of `LINE_ROOM`.
+pub const LINES: [f64; 6] = [2.0, 4.0, 7.0, 11.0, 16.0, 24.0];
+pub const LINE_ROOM: (f64, f64) = (1.0, 100.0);
+/// The heights of words that are offered, and between which others can be typed.
+pub const WORDS: [f64; 12] = [10.0, 12.0, 14.0, 18.0, 22.0, 26.0, 32.0, 38.0, 48.0, 64.0, 96.0, 144.0];
+pub const WORDS_ROOM: (f64, f64) = (6.0, 400.0);
+/// How large the blocks are that hide something. Smaller ones could be read.
+pub const GRAIN_ROOM: (f64, f64) = (8.0, 60.0);
+
+/// How the lines of a text stand among each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Align {
     #[default]
-    Medium,
-    Thick,
-    Heavy,
+    Left,
+    Middle,
+    Right,
 }
 
-impl Boldness {
-    pub const ALL: [Self; 4] = [Self::Thin, Self::Medium, Self::Thick, Self::Heavy];
+/// With what words are written. `None` is the typeface of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Typeface {
+    pub family: Option<&'static str>,
+    pub bold: bool,
+    pub italic: bool,
+}
 
-    /// The width of a line, in pixels of the picture.
-    #[must_use]
-    pub const fn line(self) -> f64 {
-        match self {
-            Self::Thin => 2.0,
-            Self::Medium => 4.0,
-            Self::Thick => 7.0,
-            Self::Heavy => 11.0,
-        }
-    }
+/// The same as it comes from a file, whose text does not live as long as the app.
+#[derive(Deserialize)]
+struct StoredTypeface {
+    #[serde(default)]
+    family: Option<String>,
+    bold: bool,
+    italic: bool,
+}
 
-    /// The height of words, in pixels of the picture.
-    #[must_use]
-    pub const fn words(self) -> f64 {
-        match self {
-            Self::Thin => 14.0,
-            Self::Medium => 18.0,
-            Self::Thick => 26.0,
-            Self::Heavy => 38.0,
-        }
+impl<'de> Deserialize<'de> for Typeface {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let StoredTypeface { family, bold, italic } = StoredTypeface::deserialize(from)?;
+        Ok(Self { family: family.map(|name| family_named(&name)), bold, italic })
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+impl Default for Typeface {
+    fn default() -> Self {
+        Self { family: None, bold: true, italic: false }
+    }
+}
+
+/// The name of a typeface for as long as the app runs. There are only as many as somebody chooses, so each is kept once.
+#[must_use]
+pub fn family_named(name: &str) -> &'static str {
+    static KNOWN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(there) = known.iter().find(|there| **there == name) {
+        return there;
+    }
+    let kept: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    known.push(kept);
+    kept
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ShapeLook {
     Box,
     #[default]
@@ -73,7 +99,7 @@ pub enum ShapeLook {
     Ellipse,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ArrowLook {
     #[default]
     Plain,
@@ -82,7 +108,7 @@ pub enum ArrowLook {
     TwoHeads,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TextLook {
     #[default]
     Plain,
@@ -92,7 +118,7 @@ pub enum TextLook {
 }
 
 /// What a round sign shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sign {
     Number(u32),
     Letter(u32),
@@ -120,7 +146,7 @@ impl Sign {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum HideLook {
     #[default]
     Blur,
@@ -128,7 +154,7 @@ pub enum HideLook {
     Black,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StressLook {
     #[default]
     DimRest,
@@ -136,7 +162,7 @@ pub enum StressLook {
     Magnifier,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PictureLook {
     #[default]
     Plain,
@@ -145,7 +171,7 @@ pub enum PictureLook {
 }
 
 /// What a mark is, with its place.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     Shape {
         look: ShapeLook,
@@ -186,6 +212,8 @@ pub enum Kind {
     },
     Picture {
         look: PictureLook,
+        /// Kept in a file of its own beside the others.
+        #[serde(skip, default = "no_picture")]
         picture: Arc<Bitmap>,
         block: Block,
         flipped: bool,
@@ -193,25 +221,56 @@ pub enum Kind {
     },
 }
 
+fn no_picture() -> Arc<Bitmap> {
+    Arc::new(Bitmap::filled(1, 1, [0; 4]))
+}
+
 /// How a mark looks, whatever it is.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Style {
     pub colour: Colour,
-    pub boldness: Boldness,
+    /// The width of its lines, in pixels of the picture.
+    pub line: f64,
+    /// The height of its words, in pixels of the picture.
+    pub words: f64,
     /// From 0, not seen, to 1.
     pub opacity: f64,
     pub shadow: bool,
     pub dashed: bool,
+    /// What a shape is filled with; `None` lets what is below be seen.
+    pub inside: Option<Colour>,
+    /// How round the corners of a rounded shape are.
+    pub corners: f64,
+    pub typeface: Typeface,
+    pub align: Align,
+    /// How large the blocks are that hide something, also below the soft look.
+    pub grain: f64,
+    /// How dark everything around a stressed place becomes, from 0 to 1.
+    pub dark: f64,
 }
 
 impl Default for Style {
     fn default() -> Self {
         let colour = Colour::of(INK.pen_red);
-        Self { colour, boldness: Boldness::default(), opacity: 1.0, shadow: false, dashed: false }
+        Self {
+            colour,
+            line: LINES[1],
+            words: WORDS[3],
+            opacity: 1.0,
+            shadow: false,
+            dashed: false,
+            inside: None,
+            corners: 10.0,
+            typeface: Typeface::default(),
+            align: Align::default(),
+            grain: 12.0,
+            dark: INK.dim_strength.into(),
+        }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mark {
     pub kind: Kind,
     pub style: Style,

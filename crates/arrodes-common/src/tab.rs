@@ -197,7 +197,8 @@ impl Take for TabTake {
         if paused {
             self.held.get_or_insert_with(Instant::now);
         } else if let Some(held) = self.held.take() {
-            self.skipped += held.elapsed();
+            // nothing was recorded before a tab was chosen, so no time is left out of it either
+            self.skipped += self.since.get().map_or(Duration::ZERO, |since| held.max(since).elapsed());
         }
     }
 
@@ -433,6 +434,12 @@ impl Desk {
                 self.shared.change(|state| (state.stage, state.size) = (Stage::Recording, size));
                 text("", 200)
             }
+            (Method::Post, Some("said")) => {
+                let mut about = String::new();
+                let _ = request.as_reader().take(ABOUT).read_to_string(&mut about);
+                note(format_args!("tab: the page says: {about}"));
+                text("", 200)
+            }
             (Method::Post, Some("size")) => {
                 let mut about = String::new();
                 let _ = request.as_reader().take(ABOUT).read_to_string(&mut about);
@@ -633,6 +640,18 @@ mod tests {
             assert_eq!(ended.join().unwrap(), None);
         });
         assert_eq!(std::fs::read_to_string(path).unwrap(), "one two");
+    }
+
+    #[test]
+    fn a_page_without_a_tab_hears_that_it_is_over() {
+        let (tab, _) = opened("over");
+        assert!(ask(&tab, "POST", &at("said"), "no tab was shared").starts_with("HTTP/1.1 200"));
+        assert_eq!(tab.stage(), Stage::Choosing);
+        std::thread::scope(|both| {
+            let heard = both.spawn(|| ask(&tab, "GET", &at("news?0"), ""));
+            assert_eq!(tab.finish(Duration::from_secs(10)), None);
+            assert!(heard.join().unwrap().ends_with("stop"));
+        });
     }
 
     #[test]

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use arrodes_common::easel::{paint, Pen};
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::mark::{
-    block_at, block_between, ArrowLook, Boldness, Colour, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign,
-    StressLook, Style, TextLook,
+    block_at, block_between, ArrowLook, Colour, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style,
+    TextLook, LINES,
 };
 use arrodes_core::drawing::scene::{paints, sign_size, text_size, veil};
 use arrodes_core::reshape::Block;
@@ -17,42 +17,42 @@ fn main() {
     let (Some(font), Some(to)) = (names.next(), names.next()) else { return };
     let pen = Pen::new("Geist", std::fs::read(font));
     let colours = [[0xf0, 0x56, 0x56], [0xff, 0xd2, 0x3f], [0x3e, 0xcf, 0x6e], [0x47, 0x85, 0xff]].map(Colour);
-    let style = |i: usize, boldness| Style { colour: colours[i % 4], boldness, ..Style::default() };
+    let style = |i: usize, line| Style { colour: colours[i % 4], line, ..Style::default() };
     let mut marks = Vec::new();
     let at = |x: f64, y: f64| Point::new(x, y);
     let looks = [ShapeLook::Box, ShapeLook::Rounded, ShapeLook::Filled, ShapeLook::Ellipse];
     for (i, look) in looks.into_iter().enumerate() {
         let left = 30.0 + 190.0 * f64::from(u32::try_from(i).unwrap_or_default());
         let block = block_between(at(left, 30.0), at(left + 160.0, 110.0));
-        let mut mark = Mark::new(Kind::Shape { look, block }, style(i, Boldness::ALL[i]));
+        let mut mark = Mark::new(Kind::Shape { look, block }, style(i, LINES[i]));
         mark.style.dashed = i == 0;
         mark.style.shadow = i == 1;
         marks.push(mark);
         let turned = Block { angle: 0.3, middle: at(left + 80.0, 190.0), ..block };
-        marks.push(Mark::new(Kind::Shape { look, block: turned }, style(i + 1, Boldness::Thin)));
+        marks.push(Mark::new(Kind::Shape { look, block: turned }, style(i + 1, LINES[0])));
     }
     let arrows = [ArrowLook::Plain, ArrowLook::Bold, ArrowLook::Curved, ArrowLook::TwoHeads];
     for (i, look) in arrows.into_iter().enumerate() {
         let left = 30.0 + 190.0 * f64::from(u32::try_from(i).unwrap_or_default());
         let bend = (look == ArrowLook::Curved).then(|| at(left + 40.0, 270.0));
         let kind = Kind::Arrow { look, from: at(left, 340.0), to: at(left + 150.0, 290.0), bend };
-        marks.push(Mark::new(kind, style(i, Boldness::Medium)));
+        marks.push(Mark::new(kind, style(i, LINES[1])));
     }
     let texts = [TextLook::Plain, TextLook::Outlined, TextLook::Ground, TextLook::Rounded];
     for (i, look) in texts.into_iter().enumerate() {
         let left = 30.0 + 190.0 * f64::from(u32::try_from(i).unwrap_or_default());
-        let (text, boldness) = ("Nút bấm lệch\nkhỏi thẻ, sửa".to_owned(), Boldness::Medium);
-        let block = block_at(at(left, 370.0), text_size(&pen, &text, boldness));
-        marks.push(Mark::new(Kind::Text { look, text, block }, style(i, boldness)));
+        let (text, style) = ("Nút bấm lệch\nkhỏi thẻ, sửa".to_owned(), style(i, LINES[1]));
+        let block = block_at(at(left, 370.0), text_size(&pen, &text, &style));
+        marks.push(Mark::new(Kind::Text { look, text, block }, style));
     }
     let wave = |top: f64| (0..60).map(f64::from).map(|x| at(30.0 + x * 5.0, top + (x / 5.0).sin() * 18.0)).collect();
-    marks.push(Mark::new(Kind::Pen { highlighter: false, points: wave(490.0) }, style(3, Boldness::Medium)));
-    marks.push(Mark::new(Kind::Pen { highlighter: true, points: wave(530.0) }, style(1, Boldness::Medium)));
+    marks.push(Mark::new(Kind::Pen { highlighter: false, points: wave(490.0) }, style(3, LINES[1])));
+    marks.push(Mark::new(Kind::Pen { highlighter: true, points: wave(530.0) }, style(1, LINES[1])));
     let signs = [Sign::Number(12), Sign::Letter(3), Sign::Bubble("!".into()), Sign::Emoji("👀".into())];
     for (i, sign) in signs.into_iter().enumerate() {
         let left = 380.0 + 70.0 * f64::from(u32::try_from(i).unwrap_or_default());
-        let block = block_at(at(left, 480.0), sign_size(Boldness::Thick));
-        marks.push(Mark::new(Kind::Sign { sign, block }, style(i, Boldness::Thick)));
+        let block = block_at(at(left, 480.0), sign_size(26.0));
+        marks.push(Mark::new(Kind::Sign { sign, block }, Style { words: 26.0, ..style(i, LINES[2]) }));
     }
     for (i, look) in [HideLook::Blur, HideLook::Blocks, HideLook::Black].into_iter().enumerate() {
         let left = 380.0 + 130.0 * f64::from(u32::try_from(i).unwrap_or_default());
@@ -71,7 +71,7 @@ fn main() {
     let mut picture = Bitmap::filled(940, 610, [0xf4, 0xf1, 0xee, 0xff]);
     // something below what is hidden and enlarged
     let below = |text: &str, x: f64, y: f64| {
-        let block = block_at(at(x, y), text_size(&pen, text, Boldness::Medium));
+        let block = block_at(at(x, y), text_size(&pen, text, &Style::default()));
         let style = Style { colour: Colour([0x22; 3]), ..Style::default() };
         Mark::new(Kind::Text { look: TextLook::Plain, text: text.to_owned(), block }, style)
     };

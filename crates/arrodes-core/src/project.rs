@@ -84,7 +84,7 @@ impl Stretch {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub source: Stretch,
-    /// 1 is as recorded, 2 twice as fast. Another speed than 1 has no sound.
+    /// 1 is as recorded, 2 twice as fast. The sound goes along and keeps its pitch.
     pub speed: f64,
 }
 
@@ -96,6 +96,58 @@ pub struct Zoom {
     pub scale: f64,
     /// The middle, as parts of the width and height. `None` follows the pointer.
     pub middle: Option<(f64, f64)>,
+    /// So long it takes to come near, and to go back, in milliseconds.
+    #[serde(default = "usual_way")]
+    pub way: u64,
+}
+
+fn usual_way() -> u64 {
+    Zoom::WAY
+}
+
+impl Zoom {
+    pub const WAY: u64 = 600;
+    /// From a cut that is hardly seen to a slow drift.
+    pub const WAYS: (u64, u64) = (0, 2000);
+
+    /// One that follows the pointer.
+    #[must_use]
+    pub fn new(when: Stretch, scale: f64) -> Self {
+        Self { when, scale, middle: None, way: Self::WAY }
+    }
+}
+
+/// Words that are seen in the video for a while.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Caption {
+    pub when: Stretch,
+    pub text: String,
+    /// Its middle, as parts of the width and height of the video.
+    pub middle: (f64, f64),
+    /// The height of its letters, as a part of the height of the video.
+    pub size: f64,
+    pub colour: [u8; 3],
+}
+
+impl Caption {
+    /// Small, medium and large.
+    pub const SIZES: [f64; 3] = [0.03, 0.045, 0.075];
+}
+
+/// What is seen around the recording when it does not fill the video.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Backing {
+    pub colour: [u8; 3],
+    /// How much of each side is left free, from 0 to 0.3.
+    pub padding: f64,
+    /// How round the corners of the recording are, as a part of half its height.
+    pub corners: f64,
+}
+
+impl Backing {
+    pub const MOST: f64 = 0.3;
+    /// So large the face is while the picture is near, when it makes room for it.
+    pub const SMALLER_FACE: f64 = 0.7;
 }
 
 /// A place that is made unreadable for a while, as parts of the width and height.
@@ -147,13 +199,20 @@ pub struct Edit {
     pub zooms: Vec<Zoom>,
     pub veils: Vec<Veil>,
     pub faces: Vec<FacePart>,
+    pub texts: Vec<Caption>,
+    /// `None`: the picture fills the video, as it was recorded.
+    pub backing: Option<Backing>,
     pub face_look: FaceLook,
+    /// The face makes room while something is seen nearer.
+    pub face_shrinks: bool,
     pub keys: bool,
     pub keys_look: KeysLook,
     pub keys_place: KeysPlace,
     /// Where they were dragged to: their middle, in thousandths of the video.
     pub keys_at: Option<(u32, u32)>,
     pub keys_size: KeysSize,
+    #[serde(default)]
+    pub keys_percent: Option<u32>,
     /// Seconds.
     pub keys_seconds: u64,
     /// A ring around the pointer, all the time.
@@ -172,12 +231,16 @@ impl Default for Edit {
             zooms: Vec::new(),
             veils: Vec::new(),
             faces: Vec::new(),
+            texts: Vec::new(),
+            backing: None,
             face_look: FaceLook::default(),
+            face_shrinks: false,
             keys: true,
             keys_look: KeysLook::default(),
             keys_place: KeysPlace::default(),
             keys_at: None,
             keys_size: KeysSize::default(),
+            keys_percent: None,
             keys_seconds: 2,
             halo: false,
             clicks: true,
@@ -198,6 +261,10 @@ pub struct Project {
     /// A video was made of it, so its parts may go.
     #[serde(default)]
     pub exported: bool,
+    /// A finished video from anywhere that is edited. It stays where it is and is never changed. `None` for a recording whose
+    /// parts lie in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PathBuf>,
     #[serde(default)]
     pub edit: Edit,
 }
@@ -207,7 +274,27 @@ impl Project {
     #[must_use]
     pub fn new(width: u32, height: u32, fps: u32, length: u64) -> Self {
         let clips = vec![Clip { source: Stretch { from: 0, to: length }, speed: 1.0 }];
-        Self { width, height, fps, length, exported: false, edit: Edit { clips, ..Edit::default() } }
+        Self { width, height, fps, length, exported: false, source: None, edit: Edit { clips, ..Edit::default() } }
+    }
+
+    /// For a finished video. Keys and clicks are in its picture already, or nobody knows of them.
+    #[must_use]
+    pub fn of_video(source: PathBuf, (width, height): (u32, u32), fps: u32, length: u64) -> Self {
+        let mut project = Self::new(width, height, fps, length);
+        (project.edit.keys, project.edit.clicks) = (false, false);
+        Self { source: Some(source), ..project }
+    }
+
+    /// The file with the pictures of the screen.
+    #[must_use]
+    pub fn screen(&self, folder: &Path) -> PathBuf {
+        self.source.clone().unwrap_or_else(|| folder.join(SCREEN))
+    }
+
+    /// The file with what the machine played; for a finished video all of its sound.
+    #[must_use]
+    pub fn system(&self, folder: &Path) -> PathBuf {
+        self.source.clone().unwrap_or_else(|| folder.join(SYSTEM))
     }
 
     /// `None` for a text that is none, as after the machine went out while it was written.
@@ -245,6 +332,7 @@ impl Edit {
             at: self.keys_at,
             look: self.keys_look,
             size: self.keys_size,
+            percent: self.keys_percent,
             seconds: self.keys_seconds,
             typed: true,
         }
@@ -349,23 +437,34 @@ impl Edit {
         }
     }
 
-    /// How near it is at a moment of the recording, and to where. It comes and goes smoothly.
-    #[must_use]
-    pub fn zoom_at(&self, source: u64, pointer: (f64, f64)) -> (f64, (f64, f64)) {
-        /// So long it takes to come near and to go back.
-        const WAY: u64 = 600;
-        let Some(zoom) = self.zooms.iter().find(|zoom| zoom.when.holds(source)) else { return (1.0, (0.5, 0.5)) };
-        let way = WAY.min(zoom.when.length() / 2).max(1);
-        let near = (source - zoom.when.from).min(zoom.when.to - source).min(way);
+    /// The zoom at a moment of the recording, and how much of its way is done, from 0 to 1. It comes and goes smoothly.
+    fn zoom_part(&self, source: u64) -> Option<(&Zoom, f64)> {
+        let zoom = self.zooms.iter().find(|zoom| zoom.when.holds(source))?;
+        let way = zoom.way.min(zoom.when.length() / 2).max(1);
+        // its first picture is a step on the way already, so one without a way is near at once
+        let near = (source - zoom.when.from + 1).min(zoom.when.to - source).min(way);
         #[allow(clippy::cast_precision_loss, reason = "milliseconds")]
         let part = near as f64 / way as f64;
-        let eased = part * part * (3.0 - 2.0 * part);
+        Some((zoom, part * part * (3.0 - 2.0 * part)))
+    }
+
+    /// How near it is at a moment of the recording, and to where.
+    #[must_use]
+    pub fn zoom_at(&self, source: u64, pointer: (f64, f64)) -> (f64, (f64, f64)) {
+        let Some((zoom, eased)) = self.zoom_part(source) else { return (1.0, (0.5, 0.5)) };
         let scale = 1.0 + (zoom.scale.max(1.0) - 1.0) * eased;
         // the picture never shows anything beyond its own edge
         let half = 0.5 / scale;
         let inside = |at: f64| at.clamp(half, 1.0 - half);
         let (x, y) = zoom.middle.unwrap_or(pointer);
         (scale, (inside(x), inside(y)))
+    }
+
+    /// How wide the face is beside its own width at a moment of the recording.
+    #[must_use]
+    pub fn face_share(&self, source: u64) -> f64 {
+        let near = self.zoom_part(source).filter(|_| self.face_shrinks).map_or(0.0, |(_, eased)| eased);
+        1.0 - (1.0 - Backing::SMALLER_FACE) * near
     }
 
     /// The face at a moment of the recording.
@@ -395,6 +494,33 @@ mod tests {
         let clip =
             |(from, to, speed): &(u64, u64, f64)| Clip { source: Stretch { from: *from, to: *to }, speed: *speed };
         Edit { clips: clips.iter().map(clip).collect(), ..Edit::default() }
+    }
+
+    #[test]
+    fn a_zoom_takes_its_own_time_and_the_face_makes_room_for_it() {
+        let mut edit = edit(&[(0, 9000, 1.0)]);
+        let mut zoom = Zoom::new(Stretch { from: 1000, to: 5000 }, 2.0);
+        zoom.way = 0;
+        edit.zooms.push(zoom);
+        assert!((edit.zoom_at(1000, (0.5, 0.5)).0 - 2.0).abs() < 1e-9, "without a way it is near at once");
+        edit.zooms[0].way = 2000;
+        assert!(edit.zoom_at(1500, (0.5, 0.5)).0 < 1.5);
+        assert!((edit.face_share(3000) - 1.0).abs() < 1e-9);
+        edit.face_shrinks = true;
+        assert!((edit.face_share(3000) - Backing::SMALLER_FACE).abs() < 1e-9 && (edit.face_share(8000) - 1.0).abs() < 1e-9);
+        let older = r#"{"when":{"from":0,"to":9},"scale":2.0,"middle":null}"#;
+        assert_eq!(serde_json::from_str::<Zoom>(older).unwrap().way, Zoom::WAY);
+    }
+
+    #[test]
+    fn a_finished_video_stays_where_it_is_and_an_older_project_is_still_read() {
+        let folder = Path::new("videos/lesson");
+        let recorded = Project::new(640, 360, 30, 1000);
+        assert_eq!(recorded.screen(folder), folder.join(SCREEN));
+        assert!(!recorded.to_text().contains("source\": \"") && Project::from_text(&recorded.to_text()) == Some(recorded));
+        let video = Project::of_video("elsewhere/lesson.mp4".into(), (640, 360), 30, 1000);
+        assert_eq!((video.screen(folder), video.system(folder)), ("elsewhere/lesson.mp4".into(), "elsewhere/lesson.mp4".into()));
+        assert!(!video.edit.keys && Project::from_text(&video.to_text()) == Some(video));
     }
 
     #[test]
@@ -448,7 +574,7 @@ mod tests {
     #[test]
     fn a_zoom_comes_smoothly_and_stays_inside_of_the_picture() {
         let mut edit = Edit::default();
-        edit.zooms.push(Zoom { when: Stretch { from: 1000, to: 5000 }, scale: 2.0, middle: None });
+        edit.zooms.push(Zoom::new(Stretch { from: 1000, to: 5000 }, 2.0));
         assert_eq!(edit.zoom_at(500, (0.0, 0.0)).0, 1.0);
         let (scale, middle) = edit.zoom_at(3000, (0.0, 1.0));
         assert_eq!((scale, middle), (2.0, (0.25, 0.75)));

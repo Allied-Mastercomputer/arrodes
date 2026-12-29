@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, ButtonSize, Chip, ChipGroup, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note,
+    Button, Chip, ChipGroup, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note,
     NoteTone, ScreenNote, Segmented, SelectionFrame, Styling, Tone, WindowBar, WindowFrame, WindowStage,
 };
 use arrodes_core::area::Area;
@@ -565,7 +565,7 @@ impl ChooseScreen {
         } else {
             Button::new("start", words.start_recording()).icon(Icon::Record).tone(Tone::Danger)
         };
-        bar.end(button.size(ButtonSize::Large).disabled(self.choice().is_none()).on_click(begin))
+        bar.end(button.disabled(self.choice().is_none()).on_click(begin))
     }
 }
 

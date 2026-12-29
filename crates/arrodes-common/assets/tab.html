@@ -73,10 +73,49 @@ const post = (place, body) => fetch(place, { method: "POST", body });
 const KIND = ["video/mp4;codecs=avc1.640033,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4;codecs=avc1.640033,opus", "video/mp4"]
   .find((kind) => window.MediaRecorder?.isTypeSupported(kind));
 
-if (!KIND || !navigator.mediaDevices?.getDisplayMedia) {
+// what happens here is written into the log of the app, or nobody could tell why nothing was recorded
+const tell = (text) => post("said", text).catch(() => {});
+const able = KIND && navigator.mediaDevices?.getDisplayMedia;
+if (!able) {
   choose.hidden = steps.hidden = true;
   say("This browser cannot record a tab. Use a newer Chrome or Edge.");
+  tell("this browser cannot record a tab");
 }
+
+// The browser asks for the microphone on this page, and shows the chosen tab from the moment it is shared: it has to ask before.
+// A microphone that another program just let go of is busy for a moment, and is asked for once more.
+const hear = async () => {
+  const ask = () => navigator.mediaDevices.getUserMedia({ audio: true });
+  try {
+    return await ask();
+  } catch (error) {
+    if (error.name !== "NotReadableError" && error.name !== "AbortError") throw error;
+    await new Promise((done) => setTimeout(done, 300));
+    return ask();
+  }
+};
+const early = able && {microphone} ? hear() : null;
+early?.catch(() => {});
+
+// Until a tab is shared the page waits to hear that it is over. One that is left open would record for nobody.
+let shared = false, over = false;
+const wait = async () => {
+  for (let known = 0; !shared;) {
+    const answer = await fetch("news?" + known).then((it) => it.ok ? it.text() : null).catch(() => null);
+    if (shared) return;
+    if (!answer || answer.endsWith("stop")) {
+      over = true;
+      choose.hidden = steps.hidden = true;
+      title.textContent = "This recording is over";
+      say("No tab was chosen here. Close this page and begin again in Arrodes.");
+      early?.then((voice) => voice.getTracks().forEach((track) => track.stop())).catch(() => {});
+      window.close();
+      return;
+    }
+    known = Number(answer.split(" ")[0]);
+  }
+};
+wait();
 
 // Lays a drawing over the pictures of the tab. Nothing here waits for a timer: those are slowed down while the page is not seen.
 const painter = (first, sized) => {
@@ -142,22 +181,50 @@ const painter = (first, sized) => {
   return { made, show, change, draw: (picture) => next(() => { drawing?.close(); drawing = picture }).then(again) };
 };
 
-const pick = () => navigator.mediaDevices.getDisplayMedia({
-  video: { displaySurface: "browser", frameRate: { ideal: {fps} } },
-  audio: { suppressLocalAudioPlayback: false },
-  selfBrowserSurface: "exclude",
-  surfaceSwitching: "include",
-  monitorTypeSurfaces: "exclude",
-});
+const pick = async () => {
+  const ask = (audio) => navigator.mediaDevices.getDisplayMedia({
+    video: { displaySurface: "browser", frameRate: { ideal: {fps} } },
+    audio,
+    selfBrowserSurface: "exclude",
+    surfaceSwitching: "include",
+    monitorTypeSurfaces: "exclude",
+  });
+  try {
+    return await ask({ suppressLocalAudioPlayback: false });
+  } catch (error) {
+    // the person said no; anything else may be only about the sound
+    if (error.name === "NotAllowedError" || error.name === "AbortError") throw error;
+    tell("the sound of the tab is refused: " + error.name);
+    return ask(false);
+  }
+};
 
 choose.onclick = async () => {
   let tab;
   try {
     tab = await pick();
-  } catch {
+  } catch (error) {
+    tell("no tab was shared: " + error.name);
     say("No tab was chosen. Press the button to try again.");
     return;
   }
+  if (over) {
+    tab.getTracks().forEach((track) => track.stop());
+    return;
+  }
+  shared = true;
+  tell("a tab is shared");
+  try {
+    await record(tab);
+  } catch (error) {
+    tell("it could not be recorded: " + error);
+    tab.getTracks().forEach((track) => track.stop());
+    title.textContent = "This tab could not be recorded";
+    say(String(error));
+  }
+};
+
+const record = async (tab) => {
   choose.hidden = steps.hidden = note.hidden = true;
   tools.hidden = time.hidden = seenNow.hidden = false;
   title.textContent = "Recording this tab";
@@ -173,23 +240,31 @@ choose.onclick = async () => {
   }
   // the sound of the tab and the voice go into one track, each with a tap of its own
   const sounds = new AudioContext(), heard = sounds.createMediaStreamDestination();
+  // the browser may hold the sound back until it is asked; the pictures do not wait for it
+  if (sounds.state !== "running") sounds.resume().catch((error) => tell("the sound does not start: " + error.name));
   const tap = (stream) => {
     const gain = sounds.createGain();
     sounds.createMediaStreamSource(stream).connect(gain).connect(heard);
     return gain;
   };
   let system = tab.getAudioTracks().length ? tap(new MediaStream(tab.getAudioTracks())) : null;
-  let voice = null, mouth = null, asked = false;
+  let voice = null, mouth = null, asked = false, spoken = {microphone};
   const speak = async () => {
     asked = true;
     try {
-      voice = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voice = await (early ?? hear());
+      if (recorder.state === "inactive") {
+        voice.getTracks().forEach((track) => track.stop());
+        return;
+      }
       mouth = tap(voice);
-    } catch {
+      mouth.gain.value = spoken ? 1 : 0;
+      tell("the microphone is heard");
+    } catch (error) {
+      tell("no microphone: " + error.name);
       say("Recording this tab without a microphone: the browser does not allow it. Keep this page open.");
     }
   };
-  if ({microphone}) await speak();
   const stream = new MediaStream([paint?.made ?? track, ...heard.stream.getAudioTracks()]);
   const { width = 0, height = 0 } = track.getSettings();
   const recorder = new MediaRecorder(stream, { mimeType: KIND, videoBitsPerSecond: 9_000_000 });
@@ -247,6 +322,8 @@ choose.onclick = async () => {
     before.getTracks().forEach((track) => track.stop());
   };
   recorder.start(1000);
+  // the pictures wait for no answer about the microphone: the voice joins them when it is allowed
+  if ({microphone}) speak();
 
   // an answer comes as soon as there is news; a timer would be slowed down while the page is not seen
   let loud = true;
@@ -281,8 +358,9 @@ choose.onclick = async () => {
     known = Number(number);
     loud = flags.includes("s");
     if (system) system.gain.value = loud ? 1 : 0;
-    if (flags.includes("m") && !asked && wish !== "stop") speak();
-    if (mouth) mouth.gain.value = flags.includes("m") ? 1 : 0;
+    spoken = flags.includes("m");
+    if (spoken && !asked && wish !== "stop") speak();
+    if (mouth) mouth.gain.value = spoken ? 1 : 0;
     seen = flags.includes("f");
     if (paint && seen && !looking) look();
     if (paint && Number(drawn) !== shown) {

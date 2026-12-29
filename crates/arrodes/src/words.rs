@@ -1,8 +1,8 @@
 //! Every text of the interface, in Vietnamese and English side by side, so none is forgotten in one of them.
 
 use arrodes_core::camera::Control;
-use arrodes_core::port::TrayWords;
-use arrodes_core::settings::{Deed, Language};
+use arrodes_core::port::{Call, TrayLine, TrayMenus};
+use arrodes_core::settings::{hotkey_text, Deed, Language, Settings};
 
 /// The texts in one language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +32,6 @@ words! {
     always_keep: "Luôn giữ lại những gì vừa xảy ra", "Always keep the last moments";
     keep_so_long: "Giữ bao lâu", "Keep";
     kept_from: "Lấy từ", "From";
-    video_size: "Dung lượng", "Size and quality";
     keys_filled: "Tô phím cuối", "Filled";
     keys_caps: "Từng phím", "Keycaps";
     keys_plate: "Chỉ chữ", "Plate";
@@ -40,8 +39,6 @@ words! {
     picture_quality: "Chất lượng", "Quality";
     redo: "Làm lại", "Redo";
     record_or_stop: "Quay, hoặc dừng", "Record, or stop";
-    pause_or_go_on: "Tạm dừng, hoặc quay tiếp", "Pause, or go on";
-    capture: "Chụp", "Capture";
     record_video: "Quay video", "Record video";
     take_picture: "Chụp ảnh", "Take picture";
     start_recording: "Bắt đầu quay", "Start recording";
@@ -93,7 +90,6 @@ words! {
     recording_rescued_detail: "Arrodes bị tắt khi đang quay. Chỉ mất vài giây cuối", "Arrodes closed while recording. All but the last seconds are here";
     rescued: "Đã cứu", "Rescued";
     cut_off_by_a_crash: "bị ngắt giữa chừng", "cut off by a crash";
-    merge: "Ghép ảnh", "Join pictures";
     add_picture: "Thêm ảnh", "Add a picture";
     number_pictures: "Đánh số ảnh", "Number the pictures";
     paused: "Đang tạm dừng", "Paused";
@@ -104,11 +100,7 @@ words! {
     always_keep_hint: "Khi có lỗi, lưu lại sau vẫn kịp", "When something goes wrong, save it afterwards";
     open_it: "Mở", "Open";
     open_to_edit: "còn sửa được", "open to edit";
-    file_size_about: "Dung lượng, khoảng", "File size, about";
     system_short: "Máy", "System";
-    keys_and_clicks_long: "Phím và chuột", "Keys and clicks";
-    hide_something: "Che thông tin riêng", "Hide something private";
-    fit_limit: "Giữ nhẹ để dễ gửi", "Keep it small enough to send";
     too_long: "Dài quá để còn đọc được chữ. Hãy cắt bớt", "Too long to stay readable. Trim it first";
     show_folder: "Mở thư mục", "Open the folder";
     record_another: "Quay video khác", "Record another";
@@ -169,11 +161,50 @@ words! {
     files: "Lưu file", "Files";
     general: "Chung", "General";
     press_new_keys: "Gõ phím mới", "Press the keys now";
+    keys_unfit: "Giữ thêm Ctrl, Alt hoặc Win, hoặc dùng F1 đến F24. Phím Fn thường do bàn phím tự xử lý nên app không thấy", "Hold Ctrl, Alt or Win as well, or use F1 to F24. Most keyboards handle Fn themselves, so the app never sees it";
+    back_to_the_whole: "Về cả video", "Back to the whole video";
+    sound_keeps_pitch: "Tiếng vẫn đúng giọng", "The sound keeps its pitch";
+    part_of_the_video: "Đoạn video", "Part of the video";
+    use_for_the_whole: "Dùng cho cả video", "Use for the whole video";
+    no_camera_here: "Bỏ camera ở đoạn này", "No camera here";
+    show_it_again: "Hiện lại", "Show it again";
+    camera_in_this_block: "Camera ở đoạn này", "Camera in this block";
+    drag_over_what_is_private: "Kéo khung trên ảnh che lên chỗ không ai nên thấy", "Drag the frame in the picture over what nobody should see";
+    stands_still: "Khung đứng yên, không đi theo thứ chuyển động bên dưới", "It stands still and does not follow what moves under it";
+    drag_the_text: "Kéo chữ trên ảnh tới chỗ cần", "Drag the text in the picture to its place";
+    remove_this_text: "Bỏ chữ này", "Remove this text";
+    the_mouse: "Con chuột", "The mouse";
+    one_place: "Một chỗ", "One place";
+    follows: "Đi theo", "Follows";
+    smoothness: "Độ mượt", "Smoothness";
+    background: "Nền", "Background";
+    fills_the_video: "Hình phủ kín video, như lúc quay", "The picture fills the video, as it was recorded";
+    padding: "Khoảng cách viền", "Padding";
+    rounded_corners: "Bo góc", "Rounded corners";
+    smaller_while_near: "Nhỏ lại khi phóng to", "Smaller while zoomed in";
+    a_block_can_differ: "Cho cả video. Từng khối trên dòng thời gian có thể khác", "For the whole video. A block on the timeline can differ";
+    no_sound: "Không có tiếng", "No sound";
+    no_sound_hint: "Video này không có tiếng", "This video was recorded without it";
+    mouse_and_keys: "Chuột và phím", "Mouse and keys";
+    split_here: "Tách", "Split";
+    mark_it: "Đánh dấu", "Mark";
+    to_the_start: "Về đầu", "To the start";
+    to_the_end: "Về cuối", "To the end";
+    earlier: "Đoạn trước", "Earlier";
+    later: "Đoạn sau", "Later";
+    longer_stretch: "Xem đoạn dài hơn", "Longer stretch of time";
+    shorter_stretch: "Xem đoạn ngắn hơn", "Shorter stretch of time";
+    closer_at_clicks: "Phóng to ở những chỗ chuột đã bấm", "Come closer wherever the mouse clicked";
+    moment_shown: "Thời điểm đang xem", "Moment shown";
+    file: "File", "File";
+    open_a_video: "Mở video", "Open";
+    save_a_copy: "Lưu bản sao", "Save a copy";
+    reading_the_video: "Đang đọc video", "Reading the video";
+    never_changed: "Đã lưu. Video gốc không bao giờ bị đổi", "Saved. The video itself is never changed";
     language: "Ngôn ngữ", "Language";
     appearance: "Độ sáng", "Shade";
     dark: "Tối", "Dark";
     light: "Sáng", "Light";
-    open_arrodes: "Mở Arrodes", "Open Arrodes";
     quit: "Thoát", "Quit";
     video_ready: "Video đã xuất xong", "The video is ready";
     steps_saved: "Đã lưu các bước", "Steps saved";
@@ -188,7 +219,88 @@ words! {
     clicks_short: "Click", "Clicks";
     stop_countdown: "Dừng đếm", "Stop the count";
     show_more: "Hiện thêm", "Show more";
-    long_gif: "GIF dài sẽ mất nhiều thời gian và rất nặng. Nên cắt ngắn trước", "A long GIF takes long to make and gets very large. Trim it first";
+    long_gif: "GIF dài thế này sẽ rất nặng. Hãy cắt còn nửa phút", "A GIF this long gets very large. Trim it to half a minute";
+    chosen_for_you: "Tự chọn kích thước và số hình", "Size and frames are chosen for you";
+    making_the_file: "Đang tạo file", "Making the file";
+    not_made: "Chưa tạo được", "Not made";
+    all_is_safe: "Bản quay và những gì bạn đã sửa vẫn còn nguyên", "The recording and your changes are safe";
+    back_to_editing: "Quay lại chỉnh sửa", "Back to editing";
+    the_file: "File", "The file";
+    new_file: "Mới", "New";
+    save_as: "Lưu thành", "Save as";
+    clear_everything: "Xóa hết", "Clear everything";
+    comes_back: "Ctrl Z để lấy lại", "Ctrl Z brings it back";
+    they_are_lost: "Đóng cửa sổ hoặc mở file khác thì những thay đổi này mất", "They are lost when this window closes or another file opens";
+    do_not_save: "Không lưu", "Do not save";
+    drawings_become_part: "Hình vẽ sẽ dính vào ảnh, và không lấy lại được ảnh gốc", "The drawings become part of the picture, and the original cannot be brought back";
+    write_it_over: "Ghi đè", "Write over";
+    with_layers: "Còn từng lớp", "With layers";
+    with_layers_hint: "Mọi hình vẽ vẫn dời được. Chỉ app này đọc được", "Every mark can still be moved. Only this app reads it";
+    png_hint: "Một ảnh phẳng, nét. Hình vẽ không dời được nữa", "One flat picture, sharp. Marks cannot be moved again";
+    jpeg_hint: "Một ảnh phẳng, nhẹ hơn. Hình vẽ không dời được nữa", "One flat picture, smaller. Marks cannot be moved again";
+    hidden_is_still_there: "Những gì bạn che vẫn còn trong file này và có thể mở ra. Muốn gửi đi thì chọn PNG hoặc JPEG", "What you hid is still in this file, and can be uncovered. To send it, take PNG or JPEG";
+    file_name: "Tên", "Name";
+    an_empty_sheet: "Trang trống", "An empty sheet";
+    open_a_file: "Mở file", "Open a file";
+    lines: "Đường", "Lines";
+    alt_catches: "Giữ Alt để bắt vào đường", "Hold Alt to catch on lines";
+    alt_frees: "Giữ Alt để dời tự do", "Hold Alt to move freely";
+    catches_on_marks: "Bắt vào hình khác. Alt: tạm bỏ", "Catches on other marks. Alt: not now";
+    moves_freely: "Dời tự do. Alt: bắt vào hình", "Moves freely. Alt: catch on marks";
+    open_in_the_editor: "Mở trong trình sửa ảnh", "Open in the picture editor";
+    everything_about: "Mọi thứ về hình này", "Everything about this mark";
+    size_of_the_text: "Cỡ chữ", "Size of the text";
+    thickness: "Độ dày", "Thickness";
+    close: "Đóng", "Close";
+    sign: "Dấu", "Sign";
+    number: "Số", "Number";
+    counting: "Đánh số", "Counting";
+    this_one_is: "Số này là", "This one is";
+    size_of_the_blocks: "Cỡ ô vuông", "Size of the blocks";
+    strength_of_the_blur: "Độ mờ", "Strength of the blur";
+    how_dark: "Phần còn lại tối tới đâu", "How dark the rest gets";
+    typeface: "Phông chữ", "Font";
+    usual_typeface: "Phông của app", "Usual font";
+    italic: "Nghiêng", "Italic";
+    at_the_left: "Trái", "Left";
+    at_the_right: "Phải", "Right";
+    fill_it: "Màu bên trong", "Fill";
+    opacity: "Độ đậm", "Opacity";
+    place_and_size: "Vị trí và kích thước", "Place and size";
+    from_the_left: "Cách bên trái", "From the left";
+    from_the_top: "Cách bên trên", "From the top";
+    the_arrangement_sets_them: "Cách sắp xếp quyết định hai thứ này", "The arrangement sets them";
+    arrange_freely: "Xếp tự do", "Arrange freely";
+    replace_this_picture: "Thay ảnh này", "Replace this picture";
+    it_keeps_its_place: "Ảnh mới giữ nguyên chỗ, lớp và những gì vẽ trên đó", "It keeps its place, its layer and the notes on it";
+    from_a_file: "Từ file", "From a file";
+    from_the_clipboard: "Từ ảnh đã chép", "From the clipboard";
+    with_a_new_shot: "Chụp ảnh mới", "With a new shot";
+    show_the_browser: "Mở trình duyệt lên", "Show the browser";
+    nothing_recorded_yet: "Đồng hồ đứng yên, chưa quay gì cả", "The clock stands, and nothing is recorded yet";
+    it_shows_in_a_moment: "Nội dung sẽ hiện ngay", "What it holds shows in a moment";
+    catch_on_marks: "Bắt vào hình khác", "Catch on other marks";
+    on_the_timeline: "Trên dòng thời gian", "On the timeline";
+    move_a_block: "Dời một khối", "Move a block";
+    drag_it: "Kéo nó", "Drag it";
+    longer_or_shorter: "Làm dài hoặc ngắn lại", "Make it longer or shorter";
+    drag_an_end: "Kéo một đầu", "Drag an end";
+    hold_at_what_is_near: "Bắt vào thứ ở gần", "Hold at what is near";
+    what_is_near: "Dấu, vạch đỏ, khối khác, đầu và cuối video", "Marks, the red line, other blocks, start and end of the video";
+    move_freely_past: "Dời tự do, bỏ qua thứ ở gần", "Move freely, past what is near";
+    held_while_dragging: "Giữ trong lúc kéo", "Held while dragging";
+    see_close_marks: "Xem các dấu nằm sát nhau", "See marks that stand close together";
+    press_their_number: "Bấm vào con số", "Press their number";
+    one_frame: "Một hình", "One frame";
+    ten_frames: "Mười hình", "Ten frames";
+    drag_them: "Kéo ô này tới chỗ bạn muốn", "Drag this to where you want them";
+    back_to_where_they_were: "Về chỗ cũ", "Back to where they were";
+    hide_the_keys: "Ẩn phím", "Hide the keys";
+    another_folder: "Thư mục khác", "Another folder";
+    show_in_the_folder: "Hiện trong thư mục", "Show in the folder";
+    export_the_gif: "Xuất GIF", "Export the GIF";
+    copy_the_gif: "Chép GIF", "Copy the GIF";
+    done_it: "Xong", "Done";
     pointer_short: "Con trỏ", "Pointer";
     drag_or_paste: "Kéo ảnh thả vào chat", "Drag it into a chat";
     join: "Ghép", "Join";
@@ -199,12 +311,7 @@ words! {
     keeping_is_off: "Đang tắt", "Turned off";
     play: "Phát", "Play";
     does_not_fit: "Quá dài", "Too long";
-    gif_detail: "Không có tiếng. Dung lượng hiện sau khi xuất", "No sound. The size shows after the export";
-    video_mp4: "Video MP4", "MP4 video";
-    picture_height: "Độ phân giải", "Resolution";
-    writing: "Đang xuất…", "Exporting…";
     saving_video: "Đang lưu video…", "Saving the video…";
-    copy_and_save: "Chép và lưu", "Copy and save";
     unreadable_video: "Không đọc được video này. File có thể đã hỏng hoặc bị xóa", "This video cannot be read. The file may be damaged or gone";
     reading_video: "Đang đọc video…", "Reading the video…";
     today: "Hôm nay", "Today";
@@ -287,13 +394,8 @@ words! {
     keep_on_top: "Ghim trên màn hình", "Keep on top";
     save: "Lưu", "Save";
     free: "Tự do", "Free";
-    join_and_arrange: "Ghép và sắp xếp", "Join and arrange";
-    join_with_others: "Ghép với ảnh khác", "Join with other pictures";
-    open_in_a_window: "Mở trong cửa sổ", "Open in a window";
     close_keep_nothing: "Đóng, không giữ gì", "Close, keep nothing";
-    put_pictures_here: "Đặt ảnh vào đây", "Put pictures here";
     put_pictures_hint: "Dán Ctrl V, kéo thả file, hoặc chụp ngay", "Ctrl V, drop files, or take one now";
-    join_pictures: "Ghép ảnh", "Join pictures";
     picture: "Ảnh", "Picture";
     hidden_place: "Chỗ đã che", "Hidden place";
     pointed_out: "Chỗ nổi bật", "Pointed out";
@@ -425,8 +527,6 @@ words! {
     show_in_folder: "Hiện trong thư mục", "Show in folder";
     nothing_here_yet: "Chưa có gì", "Nothing here yet";
     nothing_here_hint: "Ảnh và video sẽ hiện ở đây", "Pictures and videos show up here";
-    this_part: "Đoạn này", "This part";
-    whole_video: "Cả video", "Whole video";
     how_hidden: "Che bằng", "How";
     blurred: "Làm mờ", "Blur";
     same_as_last_time: "Như lần trước", "Same as last time";
@@ -490,8 +590,40 @@ words! {
     set_up_camera: "Cài đặt camera", "Set the camera up";
     quick_video: "Có video ngay", "Quick";
     edit_first: "Chỉnh sửa trước", "Edit first";
-    quick_video_hint: "Dừng là xong", "Done at Stop";
-    edit_first_hint: "Cắt và phóng to", "Trim and zoom";
+    quick_video_hint: "Dừng là có video xong, chỉ còn cắt hai đầu", "A finished video at Stop, only to be trimmed";
+    edit_first_hint: "Giữ riêng màn hình, camera và tiếng để cắt, phóng to rồi mới xuất", "Screen, camera and sound stay apart, to be cut and zoomed before the export";
+    what_you_get: "Bạn nhận được", "What you get";
+    not_with_a_tab: "Không dùng được với tab: trình duyệt chỉ đưa ra một video xong", "Not with a tab: the browser gives one finished video";
+    show_in_the_video: "Hiện trong video", "Show in the video";
+    frame_rate: "Số hình", "Frame rate";
+    per_second: "Mỗi giây", "Per second";
+    as_they_are_typed: "Ngay lúc gõ", "As they are typed";
+    a_ring_at_each: "Một vòng ở mỗi lần bấm", "A ring at each one";
+    with_a_ring: "Có vòng vàng", "With a yellow ring";
+    as_it_is: "Như bình thường", "As it is";
+    before_it_starts: "Trước khi quay", "Before it starts";
+    choose_the_screen_next: "Tiếp theo là chọn màn hình", "Choose the screen next";
+    choose_the_app_next: "Tiếp theo là chọn ứng dụng", "Choose the app next";
+    choose_the_tab_next: "Tiếp theo là chọn tab", "Choose the tab next";
+    drag_a_box_next: "Tiếp theo là kéo một khung", "Drag a box next";
+    other_keys: "Đổi phím", "Other keys";
+    draw_right_there: "Vẽ lên ảnh ngay chỗ vừa chụp", "Draw on it right where you took it";
+    edit_a_picture: "Sửa ảnh", "Edit a picture";
+    edit_a_video: "Sửa video", "Edit a video";
+    capture: "Chụp và quay", "Capture";
+    keep_it: "Lưu giữ", "Keep";
+    lately: "Gần đây", "Lately";
+    drop_a_picture: "Thả ảnh vào đây", "Drop a picture here";
+    or_paste_one: "Hoặc bấm Ctrl V để dán", "Or press Ctrl V to paste one";
+    open_a_picture: "Mở ảnh", "Open a picture";
+    new_sheet: "Trang mới", "New sheet";
+    drop_a_video: "Thả video vào đây", "Drop a video here";
+    yours_or_any_other: "Bản quay của bạn, hoặc bất kỳ video nào", "A recording of yours, or any other video";
+    open_the_video: "Mở video", "Open a video";
+    record_one: "Quay một video", "Record one";
+    every_click_a_step: "Mỗi lần bấm là một bước", "Every click becomes a step";
+    a_picture_and_a_line: "Mỗi bước một ảnh và một dòng, để dán vào báo cáo", "A picture and a line for each, to paste into a report";
+    start_with_the_first: "Bắt đầu với bước đầu tiên", "Start with the first step";
     start_with_hint: "Đổi được ngay cạnh nút quay", "Can be changed beside the record button";
     automatic: "Tự động", "Automatic";
     resolution: "Độ phân giải", "Resolution";
@@ -511,24 +643,16 @@ words! {
     place: "Vị trí", "Place";
     kept_for_camera: "Lưu riêng cho camera này. Đổi gì thấy ngay", "Kept for this camera. Every change is seen at once";
     speed: "Tốc độ", "Speed";
-    fast_is_silent: "Đoạn đổi tốc độ không có tiếng", "A part with another speed has no sound";
-    cut_at_line: "Cắt tại vạch đỏ", "Cut at the red line";
     remove_this_part: "Bỏ đoạn này", "Remove this part";
     no_camera_recorded: "Bản quay này không có camera", "No camera was recorded";
-    no_face_here: "Không có khuôn mặt ở đoạn này. Di vạch đỏ tới đoạn có", "There is no face here. Move the red line to a part with one";
-    show_in_this_part: "Hiện ở đoạn này", "Show in this part";
     elsewhere_from_here: "Từ đây đổi chỗ khác", "Another place from here on";
     how_close: "Phóng to mức nào", "How close";
-    follow_the_mouse: "Theo con chuột", "Follow the mouse";
     press_to_look_there: "Bấm vào ảnh để phóng to đúng chỗ đó", "Press the picture to look right there";
     remove_this_zoom: "Bỏ lần phóng to này", "Remove this zoom";
-    zoom_hint: "Chọn một khối phóng to trên dòng thời gian, hoặc thêm mới", "Choose a zoom on the timeline, or add one";
-    zoom_here: "Phóng to tại đây", "Zoom here";
     zoom_at_clicks: "Phóng to ở mọi cú bấm", "Zoom at every click";
     zoom: "Phóng to", "Zoom";
     sound: "Âm thanh", "Sound";
     hide: "Che", "Hide";
-    hide_by_dragging: "Kéo một khung lên ảnh để che mật khẩu, tên hoặc số. Chỗ đó bị che trong suốt khối của nó trên dòng thời gian", "Drag over a password, a name or a number in the picture. That place stays hidden for as long as its block on the timeline";
     hidden: "Chỗ che", "Hidden";
     marks: "Đánh dấu", "Marks";
     keys_and_clicks: "Phím, chuột", "Keys, clicks";
@@ -538,18 +662,11 @@ words! {
     whole_picture: "Cả khung hình", "Whole picture";
     unreadable_hint: "File trong thư mục này bị thiếu hoặc hỏng", "A file in its folder is missing or broken";
     export: "Xuất video", "Export";
-    saved_as_you_go: "Tự lưu khi bạn sửa. Bản quay gốc không bao giờ bị đổi", "Saved as you go. The recording itself is never changed";
-    gif_no_sound: "GIF, không tiếng", "GIF, no sound";
     as_recorded: "Như bản quay", "As recorded";
     smaller_file: "File nhỏ hơn", "Smaller file";
     good: "Tốt", "Good";
-    best: "Đẹp nhất", "Best";
-    format: "Định dạng", "Format";
     export_the_video: "Xuất video", "Export the video";
-    you_can_close_editor: "Có thể đóng cửa sổ này", "You can close the editor";
-    exported: "Đã xuất xong", "Exported";
     watch: "Xem", "Watch";
-    export_stopped: "Xuất video bị dừng", "The export stopped";
     clicks_hint: "Vòng tròn ở chỗ bấm chuột", "A ring where the mouse is pressed";
     keys_off_for_passwords: "Tắt khi gõ mật khẩu", "Turn them off while typing a password";
     camera_details: "Chi tiết camera", "More about the camera";
@@ -612,11 +729,6 @@ macro_rules! say {
 /// Texts with a number or a name in them.
 impl Words {
     #[must_use]
-    pub fn marked_moments(self, moments: &str) -> String {
-        say!(self, "Đã đánh dấu: {moments}", "Marked moments: {moments}")
-    }
-
-    #[must_use]
     pub fn picture_number(self, n: usize) -> String {
         say!(self, "Ảnh {n}", "Picture {n}")
     }
@@ -675,6 +787,90 @@ impl Words {
     }
 
     #[must_use]
+    pub fn save_the_changes(self, name: &str) -> String {
+        say!(self, "Lưu thay đổi của {name}?", "Save the changes to {name}?")
+    }
+
+    pub fn write_over(self, name: &str) -> String {
+        say!(self, "Ghi đè lên {name}?", "Write over {name}?")
+    }
+
+    pub fn in_the_folder(self, folder: &str) -> String {
+        say!(self, "Trong thư mục {folder}", "In the {folder} folder")
+    }
+
+    pub fn typeface_is_missing(self, name: &str, usual: &str) -> String {
+        say!(self, "Máy này không có {name}. Đang hiện bằng {usual}", "{name} is not on this computer. {usual} is shown in its place")
+    }
+
+    pub fn keep_under(self, limit: u64) -> String {
+        say!(self, "Giữ dưới {limit} MB", "Keep it under {limit} MB")
+    }
+
+    pub fn too_long_for(self, limit: u64, minutes: u64) -> String {
+        say!(
+            self,
+            "Quá dài cho {limit} MB. Khoảng {minutes} phút thì vừa: hãy cắt bớt",
+            "Too long for {limit} MB. About {minutes} minutes would fit: trim it"
+        )
+    }
+
+    pub fn recorded_at(self, what: &str) -> String {
+        say!(self, "đã quay ở {what}", "recorded at {what}")
+    }
+
+    pub fn gif_of(self, length: &str) -> String {
+        say!(self, "GIF, {length}", "GIF, {length}")
+    }
+
+    pub fn gif_facts(self, fps: u32) -> String {
+        say!(self, "{fps} hình/giây, không có tiếng", "{fps} frames a second, no sound")
+    }
+
+    pub fn picture_facts(self, width: u32, height: u32, fps: u32) -> String {
+        say!(self, "{width} × {height}, {fps} hình/giây", "{width} × {height}, {fps} frames a second")
+    }
+
+    /// How far the making of a file is, with the time that is left once it can be told.
+    pub fn made_so_far(self, part: f32, left: Option<u64>) -> String {
+        let part = format!("{:.0}", part * 100.0);
+        match left {
+            Some(left) => say!(
+                self,
+                "{part} %, còn khoảng {left} giây. Có thể đóng cửa sổ này",
+                "{part} %, about {left} s left. You can close the window"
+            ),
+            None => say!(self, "{part} %. Có thể đóng cửa sổ này", "{part} %. You can close the window"),
+        }
+    }
+
+    /// The size of a file as it is.
+    pub fn megabytes(self, bytes: u64) -> String {
+        let tenths = bytes.div_ceil(100_000);
+        let (whole, tenth) = (tenths / 10, tenths % 10);
+        say!(self, "{whole},{tenth} MB", "{whole}.{tenth} MB")
+    }
+
+    pub fn file_in(self, size: &str, folder: &str) -> String {
+        say!(self, "{size}, trong thư mục {folder}", "{size}, in the folder {folder}")
+    }
+
+    pub fn from_to(self, from: &str, to: &str) -> String {
+        say!(self, "{from} đến {to}", "{from} to {to}")
+    }
+
+    pub fn export_title(self, name: &str) -> String {
+        say!(self, "Xuất: {name}", "Export: {name}")
+    }
+
+    pub fn marks_here(self, count: usize) -> String {
+        say!(self, "{count} dấu ở đây", "{count} marks here")
+    }
+
+    pub fn copy_saved(self, name: &str) -> String {
+        say!(self, "Đã lưu bản sao: {name}", "Saved as {name}")
+    }
+
     pub fn of_length(self, length: &str) -> String {
         say!(self, "trên {length}", "of {length}")
     }
@@ -688,15 +884,6 @@ impl Words {
     pub fn exporting(self, part: f32) -> String {
         let part = format!("{:.0}", part * 100.0);
         say!(self, "Đang xuất, {part}%", "Exporting, {part}%")
-    }
-
-    #[must_use]
-    pub fn time_left(self, seconds: u64) -> String {
-        say!(
-            self,
-            "Còn khoảng {seconds} giây. Có thể đóng cửa sổ này",
-            "About {seconds} s left. You can close the editor"
-        )
     }
 
     /// What will be gone, when a recording is thrown away.
@@ -749,11 +936,6 @@ impl Words {
     #[must_use]
     pub fn used_and_free(self, used: &str, free: &str) -> String {
         say!(self, "{used}, còn trống {free}", "{used}, {free} free")
-    }
-
-    #[must_use]
-    pub fn exported_detail(self, size: &str) -> String {
-        say!(self, "{size}, trong thư mục video", "{size}, in the folder for videos")
     }
 
     /// The colours for drawing, in the order in which they are offered.
@@ -918,11 +1100,6 @@ impl Words {
         say!(self, "Lưu {n} giây vừa rồi", "Save the last {n} seconds")
     }
 
-    #[must_use]
-    pub fn last_so_long(self, n: u64) -> String {
-        say!(self, "{n} giây cuối", "Last {n} s")
-    }
-
     /// The nine places of a picture, from the upper left to the lower right.
     #[must_use]
     pub const fn nine_places(self) -> [&'static str; 9] {
@@ -944,13 +1121,6 @@ impl Words {
         }
     }
 
-    /// What a video will be: its height, its pictures a second and its size.
-    #[must_use]
-    pub fn video_facts(self, height: u32, fps: u32, bytes: u64) -> String {
-        let size = bytes.div_ceil(1_000_000);
-        say!(self, "{height}p, {fps} fps, {size} MB", "{height}p, {fps} fps, {size} MB")
-    }
-
     /// The size of a file, to a tenth of a megabyte.
     #[must_use]
     pub fn about_size(self, bytes: u64) -> String {
@@ -960,23 +1130,8 @@ impl Words {
     }
 
     #[must_use]
-    pub fn gif_rate(self, fps: u32) -> String {
-        say!(self, "GIF: {fps} hình/giây", "GIF: {fps} frames a second")
-    }
-
-    #[must_use]
     pub fn quality(self, height: u32, fps: u32) -> String {
         say!(self, "{height}p · {fps} hình/giây", "{height}p · {fps} frames a second")
-    }
-
-    #[must_use]
-    pub fn too_large(self, n: u64) -> String {
-        say!(self, "Lớn hơn {n} MB, có nơi sẽ không nhận", "Larger than {n} MB; some places will not take it")
-    }
-
-    #[must_use]
-    pub fn fit_hint(self, n: u64) -> String {
-        say!(self, "Tự chọn độ nét để dưới {n} MB", "Picks the quality that stays under {n} MB")
     }
 
     #[must_use]
@@ -1039,17 +1194,42 @@ impl Words {
     }
 
     #[must_use]
-    pub const fn tray(self) -> TrayWords {
-        TrayWords {
-            open: self.open_arrodes(),
-            picture: self.take_picture(),
-            video: self.record_or_stop(),
-            moments: self.save_last_moments(),
-            pause: self.pause_or_go_on(),
-            library: self.library(),
-            settings: self.settings(),
-            quit: self.quit(),
-        }
+    pub fn tray(self, settings: &Settings, paused: bool) -> TrayMenus {
+        let entry = |text: &str, call: Call| TrayLine::Entry { text: text.to_owned(), keys: String::new(), call };
+        let deed = |text: &str, deed: Deed| TrayLine::Entry {
+            text: text.to_owned(),
+            keys: hotkey_text(settings.hotkeys.get(deed)),
+            call: Call::Deed(deed),
+        };
+        let waiting = vec![
+            deed(self.record(), Deed::Video),
+            deed(self.take_picture(), Deed::Picture),
+            deed(&self.save_moments(settings.replay_seconds), Deed::Replay),
+            deed(self.record_steps(), Deed::Steps),
+            TrayLine::Between,
+            entry(self.edit_a_picture(), Call::EditPicture),
+            entry(self.edit_a_video(), Call::EditVideo),
+            entry(self.library(), Call::Library),
+            entry(self.show_folder(), Call::Folder),
+            entry(self.settings(), Call::Settings),
+            TrayLine::Between,
+            entry(self.quit(), Call::Quit),
+        ];
+        let recording = vec![
+            TrayLine::Title(self.recording_for("0:00")),
+            deed(self.stop(), Deed::Video),
+            deed(if paused { self.go_on() } else { self.pause() }, Deed::Pause),
+            deed(self.mark_this_moment(), Deed::Mark),
+            entry(self.start_again(), Call::StartAgain),
+            entry(self.throw_away_recording(), Call::ThrowAway),
+        ];
+        TrayMenus { waiting, recording }
+    }
+
+    /// The first line of the menu of the tray while something is recorded.
+    #[must_use]
+    pub fn recording_for(self, time: &str) -> String {
+        say!(self, "Đang quay, {time}", "Recording, {time}")
     }
 }
 

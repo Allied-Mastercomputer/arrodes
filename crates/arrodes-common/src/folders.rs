@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use arrodes_core::library::{by_age, file_name, is_unfinished, kind_of_file, Entry, Kind, STEPS_FILE, UNFINISHED};
+use arrodes_core::library::{by_age, clean_name, file_name, is_unfinished, kind_of_file, Entry, Kind, STEPS_FILE, UNFINISHED};
 use arrodes_core::port::{PortError, PortResult};
 use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
@@ -91,10 +91,9 @@ impl LibraryRepository for Folders {
     }
 
     fn rename(&self, path: &Path, name: &str) -> PortResult<PathBuf> {
-        let name: String = name.trim().chars().filter(|c| !c.is_control() && !"\\/:*?\"<>|".contains(*c)).collect();
-        if name.is_empty() || name.starts_with('.') {
+        let Some(name) = clean_name(name) else {
             return Err(failed(std::io::ErrorKind::InvalidFilename.into()));
-        }
+        };
         // a dot in the name of a folder is no ending
         let ending = path.extension().filter(|_| path.is_file()).map(|ending| format!(".{}", ending.to_string_lossy()));
         let to = path.with_file_name(name + &ending.unwrap_or_default());
@@ -106,6 +105,24 @@ impl LibraryRepository for Folders {
         }
         std::fs::rename(path, &to).map_err(failed)?;
         Ok(to)
+    }
+
+    fn copy_folder(&self, from: &Path, to: &Path) -> PortResult<()> {
+        std::fs::create_dir(to).map_err(failed)?;
+        let copied = std::fs::read_dir(from).and_then(|files| {
+            for file in files {
+                let file = file?;
+                if file.file_type()?.is_file() {
+                    std::fs::copy(file.path(), to.join(file.file_name()))?;
+                }
+            }
+            Ok(())
+        });
+        copied.map_err(|error| {
+            // half a recording would stand in the library as a whole one
+            let _ = std::fs::remove_dir_all(to);
+            failed(error)
+        })
     }
 
     fn size(&self, path: &Path) -> u64 {

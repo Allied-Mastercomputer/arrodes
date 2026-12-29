@@ -161,14 +161,12 @@ impl Render for WelcomeScreen {
                     .child(
                         Button::new("not-now", words.not_now())
                             .tone(Tone::Ghost)
-                            .size(ButtonSize::Large)
                             .on_click(done()),
                     )
                     .end(
                         Button::new("all-good", words.all_good())
                             .icon(Icon::Check)
                             .tone(Tone::Accent)
-                            .size(ButtonSize::Large)
                             .on_click(done()),
                     ),
             )

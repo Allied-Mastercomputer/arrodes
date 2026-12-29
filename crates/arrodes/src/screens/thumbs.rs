@@ -83,6 +83,8 @@ impl Thumbs {
 
 fn read(system: &System, entry: &Entry) -> Thumb {
     let extension = entry.path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
+    let project =
+        || system.library.read_text(&Project::file(&entry.path)).ok().and_then(|text| Project::from_text(&text));
     let (picture, tag): (PortResult<Bitmap>, String) = match entry.kind {
         Kind::Picture => (system.files.load_picture(&entry.path), extension),
         Kind::Video if extension == "GIF" => (system.files.load_picture(&entry.path), extension),
@@ -91,7 +93,7 @@ fn read(system: &System, entry: &Entry) -> Thumb {
             (first, system.films.open(&entry.path).map_or(extension, |film| super::done::clock(film.length)))
         }
         Kind::Project => {
-            let screen = entry.path.join(SCREEN);
+            let screen = project().map_or_else(|| entry.path.join(SCREEN), |project| project.screen(&entry.path));
             let first = system.films.pictures(&screen, &[Duration::ZERO], HEIGHT).map(|mut all| all.swap_remove(0));
             (first, system.films.open(&screen).map_or(String::new(), |film| super::done::clock(film.length)))
         }
@@ -103,8 +105,6 @@ fn read(system: &System, entry: &Entry) -> Thumb {
     };
     let picture = picture.ok().map(|picture| picture.fitted(WIDTH, HEIGHT));
     let bytes = if entry.kind == Kind::Video { system.library.size(&entry.path) } else { 0 };
-    let project =
-        || system.library.read_text(&Project::file(&entry.path)).ok().and_then(|text| Project::from_text(&text));
     let unexported = entry.kind == Kind::Project && !project().is_some_and(|project| project.exported);
     let small = picture.as_ref().map(|picture| Arc::new(picture.fitted(DRAGGED.0, DRAGGED.1)));
     Thumb { image: picture.as_ref().map(to_image), tag: tag.into(), bytes, unexported, small }

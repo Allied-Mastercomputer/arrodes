@@ -2,7 +2,7 @@
 //!
 //! The rules follow those of a drawing program whose code may be used; its licence is in `THIRD-PARTY-NOTICES.md`.
 
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{PI, TAU};
 
 use kurbo::{Point, Size, Vec2};
 
@@ -12,7 +12,7 @@ const STEP: f64 = PI / 12.0;
 const SHORTEST: f64 = 1.0;
 
 /// The room of a mark: a rectangle around its middle, turned clockwise by `angle`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Block {
     pub middle: Point,
     pub size: Size,
@@ -117,11 +117,12 @@ impl Block {
         Pulled { block, mirrored: (now.x < 0.0, now.y < 0.0) }
     }
 
-    /// The block turned so that its upper side looks at `to`; in steps of 15 degrees when `steps` is set.
+    /// The block turned as far as the pointer went around its middle, from `from` to `to`; in steps of 15 degrees when `steps` is
+    /// set. The handle need not stand over the middle for that.
     #[must_use]
-    pub fn turned_to(&self, to: Point, steps: bool) -> Self {
-        let way = to - self.middle;
-        let mut angle = way.y.atan2(way.x) + FRAC_PI_2;
+    pub fn turned_by(&self, from: Point, to: Point, steps: bool) -> Self {
+        let looks = |at: Point| (at - self.middle).y.atan2((at - self.middle).x);
+        let mut angle = self.angle + looks(to) - looks(from);
         if steps {
             angle = (angle / STEP).round() * STEP;
         }
@@ -131,6 +132,8 @@ impl Block {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::FRAC_PI_2;
+
     use super::*;
 
     const ANGLES: [f64; 5] = [0.0, 0.4, FRAC_PI_2, 2.5, 5.9];
@@ -194,10 +197,10 @@ mod tests {
     #[test]
     fn it_turns_after_the_pointer_and_in_steps() {
         let before = block(0.0);
-        let right = before.middle + Vec2::new(80.0, 0.0);
-        assert!((before.turned_to(right, false).angle - FRAC_PI_2).abs() < 1e-9);
-        let nearly = before.middle + Vec2::new(80.0, 6.0);
-        assert!((before.turned_to(nearly, true).angle - FRAC_PI_2).abs() < 1e-9);
-        assert!(before.turned_to(before.middle + Vec2::new(0.0, -9.0), false).angle.abs() < 1e-9);
+        let at = |x: f64, y: f64| before.middle + Vec2::new(x, y);
+        let handle = at(70.0, -40.0);
+        assert!(before.turned_by(handle, handle, false).angle.abs() < 1e-9, "taking hold of it turns nothing");
+        assert!((before.turned_by(handle, at(40.0, 70.0), false).angle - FRAC_PI_2).abs() < 1e-9);
+        assert!((before.turned_by(handle, at(41.0, 66.0), true).angle - FRAC_PI_2).abs() < 1e-9);
     }
 }

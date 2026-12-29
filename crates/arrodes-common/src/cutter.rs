@@ -4,14 +4,18 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::camera::FaceLook;
-use arrodes_core::drawing::scene::Writer;
-use arrodes_core::project::{Cut, Edit, Event, Happening, VeilLook, EVENTS};
-use kurbo::Point;
+use arrodes_core::drawing::mark::{Align, Colour, Kind, Mark, Style, TextLook};
+use arrodes_core::drawing::scene::{paints, text_size, Paint, Writer};
+use arrodes_core::project::{Backing, Caption, Cut, Edit, Event, Happening, VeilLook, EVENTS};
+use arrodes_core::reshape::Block;
+use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Vec2};
 
+use crate::easel::{masked, paint};
 use crate::mixer::{draw_halo, lay, make_face, make_keys, ring, Laid, CLICK_STAYS};
 
 /// The blocks that hide something, in pixels of the recording.
@@ -204,36 +208,42 @@ pub fn compose(
     let screen = veiled.as_ref().unwrap_or(screen);
     let kept = kept(whole, edit.cut);
     let (width, height) = (f64::from(kept.width), f64::from(kept.height));
+    let frame = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
     let inside = |(x, y): (f64, f64)| ((x - f64::from(kept.left)) / width, (y - f64::from(kept.top)) / height);
     let pointer = events.pointer_at(at).map_or((0.5, 0.5), inside);
     let (scale, middle) = edit.zoom_at(at, pointer);
-    // what is seen of the kept part
-    let (seen_width, seen_height) = (width / scale, height / scale);
-    let (left, top) = (middle.0 * width - seen_width / 2.0, middle.1 * height - seen_height / 2.0);
+    // the recording grows on its ground when it comes nearer, until it fills the video
+    let card = card(frame, edit.backing, scale, middle);
+    let (across, down) = (card.width() / width, card.height() / height);
+    let shown = card.intersect(frame);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in a picture")]
     let seen = Area {
-        left: kept.left + left.round() as i32,
-        top: kept.top + top.round() as i32,
-        width: (seen_width.round() as u32).max(1),
-        height: (seen_height.round() as u32).max(1),
+        left: kept.left + ((shown.x0 - card.x0) / across).round() as i32,
+        top: kept.top + ((shown.y0 - card.y0) / down).round() as i32,
+        width: ((shown.width() / across).round() as u32).max(1),
+        height: ((shown.height() / down).round() as u32).max(1),
     };
     let part = if seen.width == whole.0 && seen.height == whole.1 { None } else { screen.crop(seen) };
-    let mut picture = part.as_ref().unwrap_or(screen).stretched(size.0, size.1);
-    let larger = f64::from(size.0) / f64::from(seen.width);
+    let part = part.as_ref().unwrap_or(screen);
+    let mut picture = match edit.backing.filter(|_| !fills(card, frame)) {
+        Some(backing) => on_ground(part, backing, size, card),
+        None => part.stretched(size.0, size.1),
+    };
+    let place = |(x, y): (i32, i32)| {
+        Point::new(card.x0 + f64::from(x - kept.left) * across, card.y0 + f64::from(y - kept.top) * down)
+    };
     // marks keep their size when the picture comes nearer
     let marks = f64::from(size.1) / 1080.0;
     let marks = marks.max(0.4);
-    if let Some((x, y)) = events.place_at(at).filter(|_| edit.halo) {
-        let place = Point::new(f64::from(x - seen.left) * larger, f64::from(y - seen.top) * larger);
-        draw_halo(&mut picture, place, marks);
+    if let Some(pointer) = events.place_at(at).filter(|_| edit.halo) {
+        draw_halo(&mut picture, place(pointer), marks);
     }
-    if let Some((x, y)) = events.click_at(at).filter(|_| edit.clicks) {
-        let place = Point::new(f64::from(x - seen.left) * larger, f64::from(y - seen.top) * larger);
-        ring(&mut picture, place, marks);
+    if let Some(click) = events.click_at(at).filter(|_| edit.clicks) {
+        ring(&mut picture, place(click), marks);
     }
     if let Some((Seen { picture: camera, number, made }, face)) = camera.zip(edit.face_at(at)) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in a picture")]
-        let wide = (face.width * f64::from(size.0)).round().max(8.0) as u32;
+        let wide = (face.width * edit.face_share(at) * f64::from(size.0)).round().max(8.0) as u32;
         let high = edit.face_look.shape.height(wide);
         #[allow(clippy::cast_possible_truncation, reason = "a place in a picture")]
         let place = Area {
@@ -255,7 +265,92 @@ pub fn compose(
             lay(&mut picture, &laid.picture, laid.left, laid.top);
         }
     }
+    for text in edit.texts.iter().filter(|text| text.when.holds(at) && !text.text.trim().is_empty()) {
+        paint(&mut picture, &paints(&caption(text, frame, writer), writer));
+    }
     picture
+}
+
+/// Where the recording stands in the video; larger than the video when it is seen nearer.
+fn card(frame: Rect, backing: Option<Backing>, scale: f64, middle: (f64, f64)) -> Rect {
+    let share = 1.0 - 2.0 * backing.map_or(0.0, |backing| backing.padding.clamp(0.0, Backing::MOST));
+    let size = frame.size() * share;
+    let corner = (frame.size() - size).to_vec2() / 2.0;
+    // what is looked at comes to the middle of the place the recording has
+    let shift = Vec2::new((middle.0 * scale - 0.5) * size.width, (middle.1 * scale - 0.5) * size.height);
+    Rect::from_origin_size((corner - shift).to_point(), size * scale)
+}
+
+/// Whether nothing beside the recording is seen, nor its edge.
+fn fills(card: Rect, frame: Rect) -> bool {
+    card.x0 < 0.0 && card.y0 < 0.0 && card.x1 > frame.x1 && card.y1 > frame.y1
+}
+
+/// The colour around the recording: it gets lighter to the lower right.
+fn ground(colour: [u8; 3], size: (u32, u32)) -> Bitmap {
+    /// So much white is in the lightest corner.
+    const LIGHTER: f64 = 0.45;
+    let [r, g, b] = colour.map(f64::from);
+    let far = f64::from(size.0 + size.1).max(1.0);
+    let mut bgra = Vec::with_capacity(size.0 as usize * size.1 as usize * 4);
+    // the colour is the same along each slant line
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "it lies between 0 and 255")]
+    let steps: Vec<[u8; 4]> = (0..size.0 + size.1)
+        .map(|step| {
+            let white = f64::from(step) / far * LIGHTER;
+            let mixed = |part: f64| (part + (255.0 - part) * white).round() as u8;
+            [mixed(b), mixed(g), mixed(r), 255]
+        })
+        .collect();
+    for y in 0..size.1 as usize {
+        bgra.extend(steps[y..y + size.0 as usize].as_flattened());
+    }
+    Bitmap::new(size.0, size.1, bgra).unwrap_or_else(|| Bitmap::filled(size.0, size.1, [0, 0, 0, 255]))
+}
+
+/// The ground that was made last: it is the same for every picture of a video.
+static GROUND: Mutex<Option<([u8; 3], Bitmap)>> = Mutex::new(None);
+
+/// The seen part of the recording on its ground, with round corners and a soft shadow.
+fn on_ground(part: &Bitmap, backing: Backing, size: (u32, u32), card: Rect) -> Bitmap {
+    /// How wide each layer of the shadow is on a video of 1080 lines, and how dark.
+    const SHADOW: [(f64, f64); 3] = [(60.0, 0.05), (40.0, 0.06), (20.0, 0.08)];
+    let mut picture = {
+        let mut known = GROUND.lock().unwrap_or_else(PoisonError::into_inner);
+        let there = known.take().filter(|(colour, made)| {
+            *colour == backing.colour && (made.width(), made.height()) == size
+        });
+        known.insert(there.unwrap_or_else(|| (backing.colour, ground(backing.colour, size)))).1.clone()
+    };
+    let round = backing.corners.clamp(0.0, 1.0) * card.height() / 2.0;
+    let shape = RoundedRect::from_rect(card, round).to_path(0.1);
+    let unit = f64::from(size.1) / 1080.0;
+    let shadow = SHADOW.map(|(wider, opacity)| {
+        let path = Affine::translate((0.0, 12.0 * unit)) * shape.clone();
+        Paint::Line { path, width: wider * unit, dashes: None, colour: Colour([0; 3]), opacity }
+    });
+    paint(&mut picture, &shadow);
+    let shown = card.intersect(Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1))).round();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in a picture")]
+    let part = part.stretched((shown.width() as u32).max(1), (shown.height() as u32).max(1));
+    let place = Affine::translate(shown.origin().to_vec2())
+        * Affine::scale_non_uniform(f64::from(part.width()), f64::from(part.height()));
+    masked(&mut picture, &part, place, &shape);
+    picture
+}
+
+/// The words of a caption as a mark on the picture.
+fn caption(caption: &Caption, frame: Rect, writer: &dyn Writer) -> Mark {
+    let words = (caption.size * frame.height()).max(6.0);
+    let style = Style { colour: Colour(caption.colour), words, align: Align::Middle, ..Style::default() };
+    let middle = Point::new(caption.middle.0 * frame.width(), caption.middle.1 * frame.height());
+    let size = text_size(writer, &caption.text, &style);
+    let kind = Kind::Text {
+        look: TextLook::Rounded,
+        text: caption.text.clone(),
+        block: Block { middle, size, angle: 0.0 },
+    };
+    Mark::new(kind, style)
 }
 
 #[cfg(test)]
@@ -298,13 +393,41 @@ mod tests {
     #[test]
     fn a_zoom_that_follows_shows_where_the_pointer_is() {
         let events = Events::new((0..200).map(|i| at(i * 20, Happening::Pointer { x: 390, y: 100 })));
-        let zoom = Zoom { when: ALWAYS, scale: 2.0, middle: None };
+        let zoom = Zoom::new(ALWAYS, 2.0);
         let edit = Edit { zooms: vec![zoom], ..Edit::default() };
         let picture = compose(&screen(), None, &events, &edit, 3000, (400, 200), &Mute);
         assert!(pixel(&picture, 5, 100) > 250, "only the right half is seen");
         // a recording without places stays in the middle
         let still = compose(&screen(), None, &Events::default(), &edit, 3000, (400, 200), &Mute);
         assert!(pixel(&still, 5, 100) < 5 && pixel(&still, 395, 100) > 250);
+    }
+
+    #[test]
+    fn a_recording_on_a_ground_leaves_room_and_fills_the_video_when_it_is_near() {
+        let backing = Backing { colour: [0, 0, 200], padding: 0.1, corners: 0.2 };
+        let mut edit = Edit { backing: Some(backing), ..Edit::default() };
+        let far = compose(&screen(), None, &Events::default(), &edit, 5, (400, 200), &Mute);
+        assert_eq!((far.width(), far.height()), (400, 200), "the video keeps its size");
+        assert!(pixel(&far, 5, 100) > 190, "the ground at the side");
+        assert!(pixel(&far, 100, 100) < 5 && pixel(&far, 300, 100) > 250, "the recording in the middle");
+        assert!(pixel(&far, 41, 21) > 20, "its corner is round");
+        edit.zooms = vec![Zoom::new(ALWAYS, 2.0)];
+        let near = compose(&screen(), None, &Events::default(), &edit, 3000, (400, 200), &Mute);
+        assert!(pixel(&near, 5, 100) < 5, "nothing of the ground is left");
+    }
+
+    #[test]
+    fn a_text_is_seen_for_its_time_only() {
+        let text = |text: &str| Caption {
+            when: Stretch { from: 0, to: 1000 },
+            text: text.into(),
+            middle: (0.25, 0.5),
+            size: 0.2,
+            colour: [255, 255, 255],
+        };
+        let edit = Edit { texts: vec![text("here"), text("  ")], ..Edit::default() };
+        let picture = |at| compose(&screen(), None, &Events::default(), &edit, at, (400, 200), &Mute);
+        assert!(pixel(&picture(500), 100, 100) > 250 && pixel(&picture(1500), 100, 100) < 5);
     }
 
     #[test]

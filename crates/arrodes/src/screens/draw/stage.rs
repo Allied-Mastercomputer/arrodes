@@ -1,7 +1,7 @@
 //! The drawing itself: the picture, the marks over it, their handles, and the two ways it stands on the screen.
 
 use allied_gpui::{
-    Around, Button, ButtonSize, FloatingCard, Guide, Icon, Look, MarkHandles, NoteTone, Ruler, ScreenNote,
+    Around, Button, ButtonSize, FloatingCard, Guide, Icon, Look, MarkHandles, NoteTone, NumberField, Ruler, ScreenNote,
     SelectionFrame, SheetClear, SheetGrid, Tone, Toolbar, WindowFrame, WindowStage,
 };
 use arrodes_core::drawing::align;
@@ -17,13 +17,17 @@ use gpui_kit::{
 use kurbo::{Rect, Vec2};
 
 use super::bars::RATIOS;
-use super::{Drag, DrawEvent, DrawScreen, Place};
+use super::{Drag, DrawScreen, Place};
 use crate::screens::ink;
-use crate::screens::support::{act, everywhere, title_bar, Titled};
+use crate::screens::support::{act, change, everywhere, hint, title_bar, Titled};
+use crate::screens::tools::Open;
 use crate::words::Words;
 
 /// A part of a picture is never cut smaller than this.
 const LEAST: f64 = 8.0;
+
+/// How long a side of an empty sheet can be made, in pixels.
+const SHEET_ROOM: (f32, f32) = (50.0, 8000.0);
 
 /// The handles of a block in the order in which the design system counts them.
 pub const SIDES: [Side; 8] = [
@@ -113,7 +117,7 @@ impl DrawScreen {
                     .w(whole.size.width)
                     .h(whole.size.height),
             )
-            .children(self.work.hand.grid.map(|step| SheetGrid::new(view.length(narrow(step)))));
+            .children(self.work.hand.catching.grid().map(|step| SheetGrid::new(view.length(narrow(step)))));
         self.follow_now();
         let inks = self.inks.draw(view, frame);
         let press =
@@ -215,7 +219,7 @@ impl DrawScreen {
                         MarkHandles::sides("mark", room, grabbed(names))
                     };
                     let handles = if mark.can_turn() { handles.turning() } else { handles };
-                    Some(handles.turned(narrow(block.angle.to_degrees())))
+                    Some(handles.turned(narrow(block.angle.to_degrees())).moving(hand.is_busy()))
                 }
                 (_, None) => {
                     all.push(SelectionFrame::new(ink::bounds(view, mark.bounds())).into_any_element());
@@ -299,6 +303,40 @@ impl DrawScreen {
         Some(div().absolute().top_0().left_0().size_full().child(SelectionFrame::new(bounds)).child(foot))
     }
 
+    /// What an empty sheet offers: files, a new shot, and how large and of what colour it is.
+    fn empty_card(&self, words: Words, cx: &Context<'_, Self>) -> FloatingCard {
+        let look = Look::of(cx);
+        let small = |id: &'static str, label: &'static str, icon| {
+            Button::new(id, label).icon(icon).tone(Tone::Secondary).size(ButtonSize::Small)
+        };
+        let add = act(cx, |_: &mut Self, _, cx| Self::choose_files(cx));
+        let take = act(cx, |screen: &mut Self, _, cx| screen.take_one(None, cx));
+        let whole = self.work.whole().size();
+        let side = |id: &'static str, unit: &'static str, name: &'static str, now: f64, wide: bool| {
+            let set = change(cx, move |screen: &mut Self, to: &f32, _, cx| {
+                let (mut size, to) = (screen.work.whole().size(), f64::from(*to));
+                *(if wide { &mut size.width } else { &mut size.height }) = to;
+                screen.change_sheet(|work| work.set_room(size), cx);
+                screen.fit(cx);
+            });
+            let field = NumberField::new(id, name, narrow(now), SHEET_ROOM, set).unit(unit).plain();
+            div().flex_1().min_w_0().child(field)
+        };
+        let sizes = div()
+            .flex()
+            .items_center()
+            .gap(look.density.row_gap)
+            .child(hint(words.size_of_it(), cx))
+            .child(side("sheet-width", "W", words.width(), whole.width, true))
+            .child(side("sheet-height", "H", words.height(), whole.height, false));
+        let content =
+            div().flex().flex_col().w_full().gap(look.density.section_gap).child(sizes).child(self.grounds(words, cx));
+        FloatingCard::new(words.an_empty_sheet(), words.put_pictures_hint())
+            .action(content)
+            .action(small("add-first", words.open_a_file(), Icon::Folder).on_click(add))
+            .action(small("take-first", words.take_picture(), Icon::Camera).on_click(take))
+    }
+
     /// In a window: tools at the left, what is in hand above, the panel at the right.
     fn windowed(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let look = Look::of(cx).clone();
@@ -311,15 +349,7 @@ impl DrawScreen {
         let (level, upright) = rulers.map_or((None, None), |(level, upright)| (Some(level), Some(upright)));
         let empty = self.work.is_sheet() && self.work.hand.sheet.items().is_empty();
         let empty = empty.then(|| {
-            let small = |id: &'static str, label: &'static str, icon| {
-                Button::new(id, label).icon(icon).tone(Tone::Secondary).size(ButtonSize::Small)
-            };
-            let add = act(cx, |_: &mut Self, _, cx| Self::choose_files(cx));
-            let take = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::TakeOne));
-            let state = FloatingCard::new(words.put_pictures_here(), words.put_pictures_hint())
-                .action(small("add-first", words.add_picture(), Icon::Plus).on_click(add))
-                .action(small("take-first", words.take_one(), Icon::Camera).on_click(take));
-            let state = div().occlude().child(state);
+            let state = div().occlude().w(look.part.window_dialog_width).child(self.empty_card(words, cx));
             div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(state)
         });
         let warned = self.warned.then(|| ScreenNote::new(words.drop_changes()).mark(Icon::Alert, NoteTone::Warning));
@@ -356,12 +386,16 @@ impl DrawScreen {
             .child(upper)
             .child(div().flex().flex_1().min_h_0().items_start().gap(d.row_gap).child(tools).child(seen));
         let title = title_bar(self, window, cx);
-        let panel = self.panel.then(|| self.side_panel(words, window, cx));
-        WindowFrame::new()
+        let panel = match self.details(words, cx).filter(|_| self.open == Some(Open::More)) {
+            Some(details) => Some(details),
+            None => self.panel.then(|| self.side_panel(words, window, cx)),
+        };
+        let question = self.question(words, cx);
+        let frame = WindowFrame::new()
             .children(title)
             .child(div().flex().flex_1().min_h_0().child(WindowStage::new(stage)).children(panel))
-            .child(self.foot(words, cx))
-            .into_any_element()
+            .child(self.foot(words, cx));
+        div().relative().size_full().child(frame).children(question).into_any_element()
     }
 
     /// Over the desktop: everything stands around the part that was taken, wherever there is room for it.
@@ -385,11 +419,9 @@ impl DrawScreen {
 
 impl Titled for DrawScreen {
     fn title(&self, cx: &App) -> String {
-        if self.work.is_sheet() {
-            self.studio.read(cx).words().join_pictures().to_owned()
-        } else {
-            format!("{} {}", self.studio.read(cx).words().picture(), self.since)
-        }
+        // the dot tells of changes that are in no file yet
+        let name = self.name(self.studio.read(cx).words());
+        if self.changed { format!("• {name}") } else { name }
     }
 
     fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {

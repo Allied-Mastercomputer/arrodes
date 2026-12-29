@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, ButtonSize, Chip, ChipGroup, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide,
+    Button, Chip, ChipGroup, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide,
     PlacePicker, ScreenNote, Segmented, SliderRow, Styling, Switch, Tone, WindowBar, WindowFrame, WindowPanel,
     WindowStage,
 };
@@ -496,7 +496,6 @@ impl Render for CameraScreen {
         let done = Button::new("done", words.done())
             .icon(Icon::Check)
             .tone(Tone::Accent)
-            .size(ButtonSize::Large)
             .on_click(close);
         WindowFrame::new()
             .children(title_bar(self, window, cx))

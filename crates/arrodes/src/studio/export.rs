@@ -1,6 +1,6 @@
 //! Makes the video of an edited recording while the person goes on with something else.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,6 +31,8 @@ pub enum Export {
 #[derive(Default)]
 pub(super) struct Exporting {
     pub state: Option<Export>,
+    /// The recording or the video it is made of.
+    of: PathBuf,
     stop: Arc<AtomicBool>,
 }
 
@@ -38,19 +40,35 @@ pub(super) struct Exporting {
 const WHOLE: f32 = 1000.0;
 
 impl Studio {
+    /// How far the video of this recording is; nothing when none is made of it.
     #[must_use]
-    pub fn exporting(&self) -> Option<&Export> {
-        self.export.state.as_ref()
+    pub fn exporting(&self, of: &Path) -> Option<&Export> {
+        self.export.state.as_ref().filter(|_| self.export.of == of)
     }
 
-    pub fn export_edited(&mut self, folder: PathBuf, project: Project, plan: ExportPlan, cx: &mut Context<'_, Self>) {
-        if matches!(self.export.state, Some(Export::Running { .. })) {
+    /// Whether any video is being made. There is one at a time: two would each take twice as long.
+    #[must_use]
+    pub fn is_exporting(&self) -> bool {
+        matches!(self.export.state, Some(Export::Running { .. }))
+    }
+
+    /// Makes the video of a recording, in the folder for videos or in one that was chosen for it.
+    pub fn export_edited(
+        &mut self,
+        folder: PathBuf,
+        project: Project,
+        plan: ExportPlan,
+        into: Option<&Path>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.is_exporting() {
             return;
         }
         let (told, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
-        self.export = Exporting { state: Some(Export::Running { part: 0.0, left: None }), stop: stop.clone() };
+        let state = Some(Export::Running { part: 0.0, left: None });
+        self.export = Exporting { state, of: folder.clone(), stop: stop.clone() };
         cx.emit(StudioEvent::ExportChanged);
-        let (system, to) = (self.system.clone(), self.new_path(plan.format.extension()));
+        let (system, to) = (self.system.clone(), self.new_path_in(into, plan.format.extension()));
         let (tell, stopped, begun) = (told.clone(), stop, Instant::now());
         let job = move || {
             let hear = |part: f32| {
@@ -107,7 +125,7 @@ impl Studio {
 
     /// The person has seen how it ended.
     pub fn forget_export(&mut self, cx: &mut Context<'_, Self>) {
-        if !matches!(self.export.state, Some(Export::Running { .. })) {
+        if !self.is_exporting() {
             self.export.state = None;
             cx.emit(StudioEvent::ExportChanged);
         }

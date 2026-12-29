@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows::core::{Error, Result, GUID, HSTRING, PWSTR};
 use windows::Win32::Media::MediaFoundation::{
@@ -11,7 +12,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFSTARTUP_FULL, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_REGISTER_TYPE_INFO, MF_MPEG4SINK_MIN_FRAGMENT_DURATION, MF_MT_MAJOR_TYPE,
     MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ALL_STREAMS,
-    MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 
@@ -147,6 +148,40 @@ pub fn copy(parts: &[&Path], to: &Path) -> Result<i64> {
     // SAFETY: a plain call.
     unsafe { writer.Finalize() }?;
     Ok(end)
+}
+
+/// When each picture of a video is seen, in their order. They are not decoded, so it is about as quick as reading the file; after
+/// `patience` it is given up.
+pub fn times(path: &Path, patience: Duration) -> Result<Option<Vec<Duration>>> {
+    ready()?;
+    let (begun, first) = (Instant::now(), MF_SOURCE_READER_FIRST_VIDEO_STREAM.0.cast_unsigned());
+    // SAFETY: the path lives for the call.
+    let reader = unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path), None) }?;
+    // SAFETY: plain calls. Only the pictures are read.
+    unsafe {
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0.cast_unsigned(), false)?;
+        reader.SetStreamSelection(first, true)?;
+    }
+    let mut times = Vec::new();
+    loop {
+        if begun.elapsed() > patience {
+            return Ok(None);
+        }
+        let (mut flags, mut at, mut sample) = (0, 0, None);
+        // SAFETY: the pointers live for the call.
+        unsafe {
+            reader.ReadSample(first, 0, None, Some(&raw mut flags), Some(&raw mut at), Some(&raw mut sample))?;
+        }
+        if sample.is_some() {
+            times.push(Duration::from_nanos(at.unsigned_abs() * 100));
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0.cast_unsigned() != 0 {
+            break;
+        }
+    }
+    // some encoders write them in another order than they are seen in
+    times.sort_unstable();
+    Ok(Some(times))
 }
 
 /// The format of each stream of a video, and `None` for one that is neither picture nor sound.

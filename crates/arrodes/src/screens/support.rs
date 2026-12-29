@@ -8,12 +8,12 @@ use allied_gpui::{Look, Styling, TitleBar};
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::gesture::Grip;
-use arrodes_core::port::{Monitor, OwnWindows, System};
+use arrodes_core::port::{Monitor, OwnWindows, System, POLL};
 use gpui_kit::component::window_paddings;
 use gpui_kit::{
     canvas, div, img, size, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, DisplayId, Div,
     Entity, IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
-    Point, Render, RenderImage, SharedString, Size, Styled, StyledImage, Window, WindowBackgroundAppearance,
+    Point, Render, RenderImage, SharedString, Size, Styled, StyledImage, Task, Window, WindowBackgroundAppearance,
     WindowBounds, WindowDecorations, WindowKind, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -97,6 +97,37 @@ pub fn tend<V: Titled>(view: &Entity<V>, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Keeps a small window above the frame of what is recorded. That one covers the monitor and comes to the front with every press on
+/// it, and then a press meant for the small window would go to the frame.
+pub fn stay_in_front<V: 'static>(window: &Window, system: &System, cx: &Context<'_, V>) -> Task<()> {
+    let (number, own_windows) = (number(window), system.own_windows.clone());
+    cx.spawn(async move |view, cx| {
+        let Some(number) = number else { return };
+        loop {
+            cx.background_executor().timer(POLL).await;
+            if view.upgrade().is_none() {
+                break;
+            }
+            own_windows.put_on_top(number);
+        }
+    })
+}
+
+/// Whether something is typed into a field of the window, so that a letter is a letter and no command.
+pub fn is_typing(window: &Window) -> bool {
+    window.context_stack().iter().any(|context| context.contains("Input"))
+}
+
+/// All of the room beside the places of the main window, for a screen that stands there.
+pub fn place() -> Div {
+    div().flex().flex_col().flex_1().size_full().min_w_0().min_h_0()
+}
+
+/// A moment as exact as a hand can choose it: minutes, seconds and hundredths.
+pub fn exact(millis: u64) -> String {
+    format!("{}:{:02}.{:02}", millis / 60_000, millis / 1000 % 60, millis / 10 % 100)
+}
+
 /// Whether nobody but the app draws a frame around this window, as on some desktops.
 pub fn has_no_bar(window: &Window) -> bool {
     matches!(window.window_decorations(), Decorations::Client { .. })
@@ -109,7 +140,7 @@ pub fn title_bar<V: Titled>(view: &V, window: &Window, cx: &Context<'_, V>) -> O
     }
     let look = Look::of(cx);
     let bar = TitleBar::new(view.title(cx), act(cx, |view: &mut V, window, cx| view.closing(window, cx)))
-        .icon(crate::brand::mark(look.density.icon_lg, look.color.text_secondary))
+        .icon(crate::brand::logo(look.density.icon_lg))
         .minimize(|window, _| window.minimize_window());
     Some(if window.is_resizable() { bar.maximize(|window, _| window.zoom_window()) } else { bar })
 }
@@ -183,12 +214,13 @@ pub fn number(window: &Window) -> Option<isize> {
     }
 }
 
-/// Keeps a window of the app out of the pictures and recordings of the person. It goes at once when it is closed, so what is
+/// Keeps a window of the app out of the pictures and recordings this app makes. It goes at once when it is closed, so what is
 /// behind it does not jump.
 pub fn keep_out(window: &Window, system: &System) {
     if let Some(number) = number(window) {
         system.own_windows.hide_from_capture(number);
         system.own_windows.stand_still(number);
+        system.own_windows.stand_bare(number);
     }
 }
 
@@ -311,6 +343,15 @@ impl Floating {
             .child(everywhere(move |event: &MouseMoveEvent, window, cx| pull.pull(event, window, cx)))
             // as large as it wants to be: the window follows the content, and never presses it together
             .child(content.relative().flex_none().child(self.fit(place)))
+    }
+
+    /// The same for a window that follows the pointer by its own hand: only its size and its place are looked after here.
+    pub fn hold_in_place(
+        self: &Rc<Self>,
+        content: Div,
+        place: impl Fn(Area, &mut App) -> Area + 'static,
+    ) -> impl IntoElement {
+        div().flex().child(content.relative().flex_none().child(self.fit(place)))
     }
 
     /// A press that goes on is a drag; a press that stays is meant for a button.

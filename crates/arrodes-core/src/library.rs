@@ -29,17 +29,38 @@ pub struct Entry {
 /// Begins the name of a video that is still being written. One that is left after a crash holds what was recorded until then.
 pub const UNFINISHED: &str = ".unfinished ";
 
+/// A name as the files of every system can have it; `None` when nothing is left of it.
+#[must_use]
+pub fn clean_name(name: &str) -> Option<String> {
+    let name: String = name.trim().chars().filter(|c| !c.is_control() && !"\\/:*?\"<>|".contains(*c)).collect();
+    let name = name.trim().trim_end_matches('.').to_owned();
+    (!name.is_empty() && !name.starts_with('.')).then_some(name)
+}
+
 /// Whether a file with this name is a video that is still being written, or was when the app was ended by force.
 #[must_use]
 pub fn is_unfinished(name: &str) -> bool {
     name.starts_with(UNFINISHED)
 }
 
+/// The endings of the files that can be opened to be changed. What the system cannot read is told when it is opened.
+pub const VIDEOS: [&str; 8] = ["mp4", "mov", "avi", "mkv", "webm", "wmv", "m4v", "flv"];
+pub const PICTURES: [&str; 9] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", LAYERS];
+
+/// The ending of a drawing that can be changed again.
+pub const LAYERS: &str = "arrodes";
+
+/// Whether a file is a drawing with its layers.
+#[must_use]
+pub fn is_layered(path: &Path) -> bool {
+    path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case(LAYERS))
+}
+
 /// What a file is by the ending of its name; `None` for one the app has nothing to do with.
 #[must_use]
 pub fn kind_of_file(path: &Path) -> Option<Kind> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" => Some(Kind::Picture),
+        "png" | "jpg" | "jpeg" | LAYERS => Some(Kind::Picture),
         "mp4" | "gif" => Some(Kind::Video),
         _ => None,
     }
@@ -114,6 +135,7 @@ mod tests {
     #[test]
     fn a_file_is_known_by_its_ending() {
         assert_eq!(kind_of_file(Path::new("Lỗi.PNG")), Some(Kind::Picture));
+        assert_eq!(kind_of_file(Path::new("Lỗi.arrodes")), Some(Kind::Picture));
         assert_eq!(kind_of_file(Path::new("notes.txt")), None);
         assert!(is_unfinished(".unfinished 2026-12-26 14.05.09.mp4"));
     }

@@ -14,7 +14,7 @@ use arrodes_core::cue::Cue;
 use arrodes_core::health::Health;
 use arrodes_core::port::{
     Browser, Browsers, Clipboard, Files, Films, Microphone, OwnWindows, Program, Recorder, Screen, Seen, Speaker,
-    TabRecording, TrayWords, Watcher,
+    TabRecording, TrayMenus, TrayState, Watcher,
 };
 use arrodes_core::settings::Hotkeys;
 use gpui_kit::{AppContext, Entity, TestAppContext};
@@ -327,7 +327,7 @@ impl Shell for PretendShell {
         Vec::new()
     }
 
-    fn set_words(&mut self, _: TrayWords) -> PortResult<()> {
+    fn set_menus(&mut self, _: TrayMenus) -> PortResult<()> {
         Ok(())
     }
 
@@ -337,7 +337,7 @@ impl Shell for PretendShell {
 
     fn hear_escape(&mut self, _: bool) {}
 
-    fn set_recording(&mut self, _: bool) {}
+    fn set_state(&mut self, _: TrayState) {}
 
     fn next_call(&mut self) -> Option<Call> {
         self.0.borrow_mut().pop_front()

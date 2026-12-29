@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use super::place::physical;
-use super::support::{act, keep_out, to_clear_image, Floating};
+use super::support::{act, keep_out, stay_in_front, to_clear_image, Floating};
 use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
 
@@ -43,6 +43,7 @@ pub struct FaceScreen {
     /// Where the window was put; a place it has by itself was given to it by the person.
     settle: Rc<Cell<Option<Task<()>>>>,
     _turn: Task<()>,
+    _front: Task<()>,
 }
 
 impl FaceScreen {
@@ -83,6 +84,7 @@ impl FaceScreen {
                 break;
             }
         });
+        let front = stay_in_front(window, &system, cx);
         Self {
             floating: Floating::new(&system, monitor),
             studio,
@@ -94,6 +96,7 @@ impl FaceScreen {
             over: false,
             settle: Rc::default(),
             _turn: turn,
+            _front: front,
         }
     }
 

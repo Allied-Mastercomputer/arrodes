@@ -24,7 +24,7 @@ use arrodes_core::library::Entry;
 use arrodes_core::port::{
     Browser, Browsers, Call, Clipboard, Extras, Files, Film, Films, Microphone, Monitor, OwnWindows, PortError,
     PortResult, Program, RecordPlan, Recorder, Replay, Report, Screen, Seen, Shell, Shot, Speaker, System,
-    TabRecording, Take, TrayWords, Watcher,
+    TabRecording, Take, TrayMenus, TrayState, Watcher,
 };
 use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
@@ -65,6 +65,10 @@ pub struct Machine {
     pub taken: AtomicBool,
     /// The person has switched animations off.
     pub calm: AtomicBool,
+    /// Whether videos are small and slow: 720 lines, and 24 pictures a second.
+    pub small: AtomicBool,
+    /// Whether the windows of the app are kept out of a recording now.
+    pub kept_out: AtomicBool,
     /// How long videos are; the usual length when zero.
     pub seconds: AtomicU64,
     /// What a recording has to say about itself in the end.
@@ -468,7 +472,12 @@ impl Films for Parts {
             0 => 144,
             seconds => seconds,
         };
-        Ok(Film { length: Duration::from_secs(seconds), width: 1280, height: 720 })
+        let (width, height) = if is(&self.0.small) { (1280, 720) } else { (1920, 1080) };
+        Ok(Film { length: Duration::from_secs(seconds), width, height })
+    }
+
+    fn rate(&self, _: &Path) -> Option<u32> {
+        is(&self.0.small).then_some(24)
     }
 
     fn edited_picture(&self, _: &Path, _: &Project, _: Duration, height: u32) -> PortResult<Bitmap> {
@@ -578,6 +587,10 @@ impl Speaker for Parts {
 impl OwnWindows for Parts {
     fn hide_from_capture(&self, _: isize) {}
 
+    fn set_recorded(&self, records: bool) {
+        self.0.kept_out.store(records, Ordering::Relaxed);
+    }
+
     fn let_clicks_through(&self, _: isize, _: bool) {}
 
     fn place(&self, window: isize, area: Area) {
@@ -629,7 +642,7 @@ impl Shell for Tray {
         self.refused.borrow().clone()
     }
 
-    fn set_words(&mut self, _: TrayWords) -> PortResult<()> {
+    fn set_menus(&mut self, _: TrayMenus) -> PortResult<()> {
         Ok(())
     }
 
@@ -641,7 +654,7 @@ impl Shell for Tray {
         self.escape.set(hear);
     }
 
-    fn set_recording(&mut self, _: bool) {}
+    fn set_state(&mut self, _: TrayState) {}
 
     fn next_call(&mut self) -> Option<Call> {
         self.calls.borrow_mut().pop_front()

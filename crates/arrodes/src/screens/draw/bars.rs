@@ -1,10 +1,10 @@
 //! The tools and bars around the drawing.
 
 use allied_gpui::{
-    Button, ButtonSize, Chip, ChipGroup, Icon, Look, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator,
+    Button, Chip, ChipGroup, Icon, Look, Segmented, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator,
     WindowBar,
 };
-use arrodes_core::drawing::hand::{PenTool, Tool};
+use arrodes_core::drawing::hand::{Catching, PenTool, Tool};
 use arrodes_core::drawing::work::Work;
 use gpui_kit::{div, AnyElement, Context, IntoElement, ParentElement, Styled};
 
@@ -43,8 +43,8 @@ fn lettered(button: ToolButton, tool: Tool) -> ToolButton {
     button.keys(letter)
 }
 
-fn large(id: &'static str, label: &'static str, icon: Icon, tone: Tone) -> Button {
-    Button::new(id, label).icon(icon).tone(tone).size(ButtonSize::Large)
+fn button(id: &'static str, label: &'static str, icon: Icon, tone: Tone) -> Button {
+    Button::new(id, label).icon(icon).tone(tone)
 }
 
 impl DrawScreen {
@@ -109,12 +109,12 @@ impl DrawScreen {
             .child(ToolbarNote::new(words.size(width, height)))
             .child(ToolbarSeparator)
             .child({
-                let button = Button::new("crop-cancel", words.cancel()).tone(Tone::Ghost).size(ButtonSize::Large);
+                let button = Button::new("crop-cancel", words.cancel()).tone(Tone::Ghost);
                 button.on_click(give_up)
             })
             .child({
                 let button = Button::new("crop-agree", words.crop()).icon(Icon::Crop).tone(Tone::Accent);
-                button.size(ButtonSize::Large).on_click(agree)
+                button.on_click(agree)
             })
     }
 
@@ -138,7 +138,7 @@ impl DrawScreen {
             .into_any_element()
     }
 
-    /// The upper row of the window: back and forward, what is in hand, and the panel.
+    /// The upper row of the window: the file, back and forward, what is in hand, and the panel.
     pub(super) fn upper_bars(&mut self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let hand = self.hand_bar(words, cx);
@@ -146,16 +146,18 @@ impl DrawScreen {
             screen.panel = !screen.panel;
             cx.notify();
         });
-        let panel = ToolButton::new("panel", Icon::PanelRight, words.join_and_arrange(), open).pressed(self.panel);
+        let panel = ToolButton::new("panel", Icon::PanelRight, words.arrange(), open).pressed(self.panel);
+        // everything about one mark takes the place of the panel, so there is nothing to open then
+        let panel = (self.open != Some(Open::More)).then(|| Toolbar::new().child(panel));
         div()
             .flex()
             .w_full()
             .items_start()
             .justify_between()
             .gap(look.density.row_gap)
-            .child(Toolbar::new().children(tools::history(self, words, cx)))
+            .child(self.file_bar(words, cx))
             .child(hand)
-            .child(Toolbar::new().child(panel))
+            .children(panel)
     }
 
     /// The lower edge of the window: how the drawing is looked at, and what is done with it.
@@ -163,15 +165,34 @@ impl DrawScreen {
         let by = |step: f32| act(cx, move |screen: &mut Self, _, cx| screen.zoom_by(step, cx));
         let real = act(cx, |screen: &mut Self, _, cx| screen.show_at(1.0, cx));
         let fit = change(cx, |screen: &mut Self, _: &bool, _, cx| screen.fit(cx));
-        let grid = change(cx, |screen: &mut Self, on: &bool, _, cx| {
-            screen.work.hand.grid = on.then_some(super::GRID);
+        let catches = change(cx, |screen: &mut Self, to: &usize, _, cx| {
+            screen.work.hand.catching = [Catching::Off, Catching::Lines, Catching::Grid(super::GRID)][*to];
+            screen.keep_hand(cx);
             cx.notify();
         });
+        let now = match self.work.hand.catching {
+            Catching::Off => 0,
+            Catching::Lines => 1,
+            Catching::Grid(_) => 2,
+        };
+        let look = Look::of(cx);
+        // the magnet says what the three words are about
+        let catches = div()
+            .flex()
+            .items_center()
+            .gap(look.density.inline_gap)
+            .child(Icon::Magnet.draw(look.density.icon, look.color.text_secondary))
+            .child(Segmented::new("hold-at", [words.off(), words.lines(), words.grid()], now, catches));
+        // while something is moved the key is worth more than the size
+        let note = match (self.work.hand.is_busy(), self.work.hand.catching) {
+            (true, Catching::Off) => words.alt_catches().to_owned(),
+            (true, _) => words.alt_frees().to_owned(),
+            (false, _) => words.size(self.work.kept().width, self.work.kept().height),
+        };
         let rulers = change(cx, |screen: &mut Self, on: &bool, _, cx| {
             screen.rulers = *on;
             cx.notify();
         });
-        let kept = self.work.kept();
         let looking: [AnyElement; 7] = [
             Button::new("smaller", words.smaller())
                 .icon_only(Icon::ZoomOut)
@@ -188,36 +209,45 @@ impl DrawScreen {
                 .on_click(by(0.25))
                 .into_any_element(),
             Chip::new("fit", words.fit(), self.zoom.is_none(), fit).into_any_element(),
-            Chip::new("grid", words.grid(), self.work.hand.grid.is_some(), grid)
-                .icon(Icon::LayoutGrid)
-                .into_any_element(),
+            catches.into_any_element(),
             Chip::new("rulers", words.rulers(), self.rulers, rulers).icon(Icon::Ruler).into_any_element(),
-            hint(words.size(kept.width, kept.height), cx).into_any_element(),
+            hint(note, cx).into_any_element(),
         ];
         let pin = act(cx, |screen: &mut Self, _, cx| cx.emit(DrawEvent::Pin(screen.work.clone())));
-        let save = act(cx, |screen: &mut Self, _, cx| screen.save(cx));
+        let save = act(cx, |screen: &mut Self, window, cx| screen.save(None, window, cx));
         let copy = act(cx, |screen: &mut Self, _, cx| screen.copy(cx));
         WindowBar::bottom()
             .children(looking)
-            .end(large("pin", words.keep_on_top(), Icon::Pin, Tone::Secondary).on_click(pin))
-            .end(large("save", words.save(), Icon::Download, Tone::Secondary).on_click(save))
-            .end(large("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy))
+            .end(button("pin", words.keep_on_top(), Icon::Pin, Tone::Secondary).on_click(pin))
+            .end(button("save", words.save(), Icon::Download, Tone::Secondary).on_click(save))
+            .end(button("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy))
     }
 
     /// What is done with a picture that was just taken, below it.
     pub(super) fn ends(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
         let copy = act(cx, |screen: &mut Self, _, cx| screen.copy(cx));
-        let save = act(cx, |screen: &mut Self, _, cx| screen.save(cx));
+        let save = act(cx, |screen: &mut Self, _, cx| {
+            screen.changed = false;
+            cx.emit(DrawEvent::Save(screen.work.clone()));
+        });
         let close = act(cx, |screen: &mut Self, _, cx| screen.close(cx));
+        let catches = act(cx, |screen: &mut Self, _, cx| {
+            let off = screen.work.hand.catching == Catching::Off;
+            screen.work.hand.catching = if off { Catching::Lines } else { Catching::Off };
+            screen.keep_hand(cx);
+            cx.notify();
+        });
+        let on = self.work.hand.catching != Catching::Off;
+        let name = if on { words.catches_on_marks() } else { words.moves_freely() };
+        let catches = ToolButton::new("magnet", Icon::Magnet, name, catches).pressed(on);
         let go =
             |event: fn(Work) -> DrawEvent| act(cx, move |screen: &mut Self, _, cx| cx.emit(event(screen.work.clone())));
         debug_assert!(self.place != Place::Window, "a window has its own lower edge");
-        let copy = large("copy", words.copy(), Icon::Copy, Tone::Accent).keys(["Enter"]).on_click(copy);
-        let save = large("save", words.save(), Icon::Download, Tone::Secondary).keys(["Ctrl", "S"]).on_click(save);
+        let copy = button("copy", words.copy(), Icon::Copy, Tone::Accent).keys(["Enter"]).on_click(copy);
+        let save = button("save", words.save(), Icon::Download, Tone::Secondary).keys(["Ctrl", "S"]).on_click(save);
         let more = [
-            ("join", Icon::Merge, words.join_with_others(), DrawEvent::Join as fn(Work) -> DrawEvent),
+            ("window", Icon::Pen, words.open_in_the_editor(), DrawEvent::OpenWindow as fn(Work) -> DrawEvent),
             ("pin", Icon::Pin, words.keep_on_top(), DrawEvent::Pin),
-            ("window", Icon::Ellipsis, words.open_in_a_window(), DrawEvent::OpenWindow),
         ];
         let more = more.map(|(id, icon, name, event)| ToolButton::new(id, icon, name, go(event)));
         let close = ToolButton::new("close", Icon::Close, words.close_keep_nothing(), close).keys(["Esc"]);
@@ -225,6 +255,7 @@ impl DrawScreen {
             .child(copy)
             .child(save)
             .child(ToolbarSeparator)
+            .child(catches)
             .children(more)
             .child(ToolbarSeparator)
             .child(close)

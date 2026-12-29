@@ -1,7 +1,7 @@
 //! The panel at the right of the drawing: the sheet with its pictures, and the marks as layers.
 
 use allied_gpui::{
-    Button, ButtonSize, ChipGroup, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow,
+    Button, ChipGroup, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow,
     PanelSide, Segmented, Styling, Switch, Tone, WindowPanel,
 };
 use arrodes_core::drawing::align::Edge;
@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 use kurbo::Size;
 
-use super::{DrawEvent, DrawScreen};
+use super::DrawScreen;
 use crate::screens::support::{act, change, hint};
 use crate::screens::tools::Drawn;
 use crate::words::Words;
@@ -103,7 +103,7 @@ fn way_name(way: Way, words: Words) -> &'static str {
     }
 }
 
-fn section(title: &'static str, content: impl IntoElement, cx: &Context<'_, DrawScreen>) -> impl IntoElement {
+pub(super) fn section(title: &'static str, content: impl IntoElement, cx: &Context<'_, DrawScreen>) -> impl IntoElement {
     let look = Look::of(cx);
     div()
         .flex()
@@ -128,7 +128,7 @@ impl DrawScreen {
         cx.notify();
     }
 
-    fn change_block(&mut self, change: impl Fn(Block) -> Block, cx: &mut Context<'_, Self>) {
+    pub(super) fn change_block(&mut self, change: impl Fn(Block) -> Block, cx: &mut Context<'_, Self>) {
         self.change_sheet(
             |work| {
                 work.hand.sheet.change_chosen(|mark| match mark.block() {
@@ -140,7 +140,7 @@ impl DrawScreen {
         );
     }
 
-    fn change_picture(&mut self, change: impl Fn(&mut Kind), cx: &mut Context<'_, Self>) {
+    pub(super) fn change_picture(&mut self, change: impl Fn(&mut Kind), cx: &mut Context<'_, Self>) {
         self.change_sheet(
             |work| {
                 work.hand.sheet.change_chosen(|mark| {
@@ -240,7 +240,7 @@ impl DrawScreen {
         if self.work.is_sheet() {
             page = page.child(self.sheet_options(words, cx));
         }
-        let more = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::TakeOne));
+        let more = act(cx, |screen: &mut Self, _, cx| screen.take_one(None, cx));
         let add = act(cx, |_: &mut Self, _, cx| Self::choose_files(cx));
         // the two stand below what is scrolled, so they are always seen
         div().flex().flex_col().flex_1().min_h_0().gap(d.section_gap).child(page).child(
@@ -255,7 +255,6 @@ impl DrawScreen {
                         Button::new("take-one", words.take_one_more())
                             .icon(Icon::Camera)
                             .tone(Tone::Secondary)
-                            .size(ButtonSize::Large)
                             .wide()
                             .on_click(more),
                     ),
@@ -265,7 +264,6 @@ impl DrawScreen {
                         Button::new("add", words.add_picture())
                             .icon(Icon::Plus)
                             .tone(Tone::Secondary)
-                            .size(ButtonSize::Large)
                             .wide()
                             .on_click(add),
                     ),
@@ -352,15 +350,25 @@ impl DrawScreen {
             .child(hint(about, cx))
     }
 
-    fn reorder(&mut self, change: impl FnOnce(&mut Order), cx: &mut Context<'_, Self>) {
+    pub(super) fn reorder(&mut self, change: impl FnOnce(&mut Order), cx: &mut Context<'_, Self>) {
         let mut order = self.work.order();
         change(&mut order);
         self.change_sheet(|work| work.set_order(order), cx);
         self.fit(cx);
     }
 
-    fn sheet_options(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
+    /// What the sheet is of.
+    pub(super) fn grounds(&self, words: Words, cx: &Context<'_, Self>) -> Segmented {
         const GROUNDS: [Ground; 3] = [Ground::White, Ground::Dark, Ground::None];
+        let ground = change(cx, |screen: &mut Self, to: &usize, _, cx| {
+            let ground = GROUNDS[*to];
+            screen.change_sheet(|work| work.set_ground(ground), cx);
+        });
+        let chosen = GROUNDS.iter().position(|ground| Some(*ground) == self.work.ground());
+        Segmented::new("ground", [words.white(), words.dark(), words.none()], chosen, ground).fill()
+    }
+
+    fn sheet_options(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let order = self.work.order();
         let mut page = div().flex().flex_col().gap(look.density.section_gap);
@@ -384,12 +392,6 @@ impl DrawScreen {
                 page = page.child(section(words.align(), edges, cx));
             }
         }
-        let ground = change(cx, |screen: &mut Self, to: &usize, _, cx| {
-            let ground = GROUNDS[*to];
-            screen.change_sheet(|work| work.set_ground(ground), cx);
-        });
-        let chosen = GROUNDS.iter().position(|ground| Some(*ground) == self.work.ground()).unwrap_or_default();
-        let grounds = ChipGroup::new("ground", [words.white(), words.dark(), words.none()], chosen, ground);
         let numbers = Switch::new(
             "numbers",
             self.work.is_numbered(),
@@ -398,7 +400,7 @@ impl DrawScreen {
                 screen.change_sheet(|work| work.set_numbered(on), cx);
             }),
         );
-        page.child(section(words.ground(), grounds, cx))
+        page.child(section(words.ground(), self.grounds(words, cx), cx))
             .child(OptionList::new([OptionRow::new(words.number_pictures(), numbers)]))
     }
 }

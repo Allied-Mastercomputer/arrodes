@@ -5,26 +5,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, ButtonSize, ChipGroup, Icon, Look, Note, NoteTone, OptionList, OptionRow, PanelSide, Segmented, Styling,
-    Switch, Toast, Tone, ToolButton, Toolbar, TrimStrip, WindowBar, WindowFrame, WindowPanel, WindowStage,
+    Button, Icon, Look, PanelSide, Styling, Toast, Tone, TrimMove, TrimStrip, WindowBar, WindowFrame, WindowPanel,
+    WindowStage,
 };
-use arrodes_core::export::{Choice, Format, GIF_FPS, RATES};
+use arrodes_core::export::{Choice, Cut, ExportPlan, Format, RATES};
+use arrodes_core::project::{millis, Project, Stretch};
+use arrodes_core::timeline::{catch, Caught};
 use gpui_kit::{
-    div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, IntoElement, ObjectFit, ParentElement,
-    Render, RenderImage, Styled, StyledImage, Window,
+    canvas, div, img, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, IntoElement,
+    ObjectFit, ParentElement, Pixels, Render, RenderImage, Styled, StyledImage, Window,
 };
 
-use super::support::{act, change, hint, title_bar, to_image, Titled};
-use crate::studio::Studio;
+use super::file_side::{file_side, making, Makes};
+use super::play::Player;
+use super::support::{act, change, exact, hint, title_bar, to_image, Titled};
+use crate::studio::{Export, Studio, StudioEvent};
 
-/// Pictures on the strip, and how high they are read: enough for a monitor at 200%.
-const STRIP: u32 = 8;
-const HEIGHT: u32 = 720;
-/// Steps of the strip in a second: a tenth is about as fine as a hand can drag.
-const STEPS: u32 = 10;
-/// From here on a GIF is hard to make and harder to send.
-const LONG_GIF: Duration = Duration::from_secs(20);
-const HEIGHTS: [u32; 2] = [1080, 720];
+/// Pictures on the strip, and how high they are read.
+const STRIP: u32 = 9;
+const HEIGHT: u32 = 180;
 
 /// A length as people write it: `2:24`.
 pub fn clock(length: Duration) -> String {
@@ -32,34 +31,47 @@ pub fn clock(length: Duration) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn to_step(time: Duration) -> u32 {
-    u32::try_from(time.as_millis() * u128::from(STEPS) / 1000).unwrap_or(u32::MAX)
+/// The strip counts pictures of the video, so that an arrow key goes from one to the next.
+fn to_step(time: Duration, fps: u32) -> u32 {
+    u32::try_from((time.as_millis() * u128::from(fps) + 500) / 1000).unwrap_or(u32::MAX)
 }
 
-fn to_time(step: u32) -> Duration {
-    Duration::from_secs(u64::from(step)) / STEPS
+fn to_time(step: u32, fps: u32) -> Duration {
+    Duration::from_secs(u64::from(step)) / fps.max(1)
 }
 
 pub enum DoneEvent {
     RecordAnother,
+    /// The video is to be cut and changed.
+    Edit(PathBuf),
+    /// The file that was made of it is to be watched.
+    Watch(PathBuf),
 }
 
 #[allow(clippy::struct_excessive_bools, reason = "each is a state of its own in the window")]
 pub struct DoneScreen {
     studio: Entity<Studio>,
     path: PathBuf,
+    player: Entity<Player>,
     choice: Option<Choice>,
+    size: (u32, u32),
+    /// Pictures a second, for the steps of the strip.
+    fps: u32,
     strip: Vec<Arc<RenderImage>>,
+    /// Where the strip is in the window, and where the end stands that is moved.
+    lane: Bounds<Pixels>,
+    guide: Option<Caught>,
+    /// Another folder than the usual one, for the file that is made.
+    into: Option<PathBuf>,
     /// Whether what is on the clipboard is what the window shows.
     copied: bool,
     /// Whether the video can be sent as it is, without being written again.
     as_it_is: bool,
     /// Whether something was changed that is not written yet.
     touched: bool,
+    /// The file that is being made is copied when it is there.
     writing: bool,
     unreadable: bool,
-    /// How large and how fine it is, is shown.
-    sizes: bool,
 }
 
 impl EventEmitter<DoneEvent> for DoneScreen {}
@@ -69,20 +81,43 @@ impl DoneScreen {
         let screen = cx.weak_entity();
         let reading = path.clone();
         let size = studio.read(cx).system().library.size(&path);
+        cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
+            if matches!(event, StudioEvent::ExportChanged | StudioEvent::SettingsChanged) {
+                screen.follow_export(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        let player = cx.new(|cx| Player::new(studio.clone(), path.clone(), cx));
         studio.update(cx, |studio, cx| {
             let gif = studio.settings().gif;
             let (limit, fit, fps) = (studio.settings().limit(), studio.settings().fit_limit, studio.settings().fps);
-            studio.read_film(reading, STRIP, HEIGHT, cx, move |_, read, cx| {
+            studio.read_film(reading.clone(), STRIP, HEIGHT, cx, move |studio, read, cx| {
+                let known = screen.clone();
+                // it can take a moment for a long video, and nothing waits for it
+                studio.read_rate(reading, cx, move |rate, cx| {
+                    let _ = known.update(cx, |screen, cx| {
+                        if let Some(choice) = screen.choice.as_mut() {
+                            choice.cap_rate(rate);
+                            screen.fps = rate;
+                            cx.notify();
+                        }
+                    });
+                });
                 let _ = screen.update(cx, |screen, cx| {
                     if let Some((film, pictures)) = read {
                         // the video as it is would be refused, so it has to be made smaller first
                         screen.as_it_is = !fit || size <= limit;
-                        let mut choice = Choice::new(film.length, (film.width, film.height), limit, fit, fps);
+                        screen.size = (film.width, film.height);
+                        let mut choice = Choice::new(film.length, screen.size, limit, fit, fps);
+                        choice.weighs(size);
                         if gif {
                             choice.format = Format::Gif;
+                            screen.as_it_is = false;
                         }
                         screen.choice = Some(choice);
                         screen.strip = pictures.iter().map(to_image).collect();
+                        screen.player.update(cx, |player, cx| player.open((film.width, film.height), fps, film.length, cx));
                     } else {
                         screen.unreadable = true;
                     }
@@ -93,76 +128,93 @@ impl DoneScreen {
         Self {
             studio,
             path,
+            player,
             choice: None,
+            size: (1, 1),
+            fps: RATES[1],
             strip: Vec::new(),
+            lane: Bounds::default(),
+            guide: None,
+            into: None,
             copied: false,
             as_it_is: true,
             touched: false,
             writing: false,
             unreadable: false,
-            sizes: false,
         }
     }
 
-    fn choose(&mut self, f: impl FnOnce(&mut Choice), cx: &mut Context<'_, Self>) {
-        if let Some(choice) = self.choice.as_mut() {
-            f(choice);
-            (self.copied, self.as_it_is, self.touched) = (false, false, true);
-            cx.notify();
-        }
-    }
-
-    /// Writes the video the way it is set, and copies it. One that was not changed is only copied.
-    fn write(&mut self, cx: &mut Context<'_, Self>) {
-        if self.as_it_is {
-            let (screen, paths) = (cx.weak_entity(), vec![self.path.clone()]);
-            self.studio.update(cx, |studio, cx| {
-                studio.copy_files(paths, cx, move |copied, cx| {
-                    let _ = screen.update(cx, |screen, cx| {
-                        // it may have been changed meanwhile
-                        screen.copied = copied && screen.as_it_is;
-                        cx.notify();
-                    });
-                });
-            });
-            return;
-        }
-        let Some(plan) = self.choice.as_ref().and_then(Choice::plan).filter(|_| !self.writing) else { return };
-        self.writing = true;
-        let (screen, path) = (cx.weak_entity(), self.path.clone());
+    fn set_choice(&mut self, set: &dyn Fn(&mut Choice), cx: &mut Context<'_, Self>) {
+        let Some(choice) = self.choice.as_mut() else { return };
+        let fit = choice.fit;
+        set(choice);
+        let (now, cut) = (choice.fit, choice.cut());
+        (self.copied, self.as_it_is, self.touched) = (false, false, true);
+        self.player.update(cx, |player, cx| player.keep(cut.from, cut.to, cx));
         self.studio.update(cx, |studio, cx| {
-            studio.export(path, plan, cx, move |_, written, cx| {
-                let _ = screen.update(cx, |screen, cx| {
-                    (screen.writing, screen.copied) = (false, written.is_some());
-                    screen.touched &= written.is_none();
-                    cx.notify();
-                });
-            });
+            // how the last one ended says nothing about what is chosen now
+            studio.forget_export(cx);
+            if now != fit {
+                studio.change_settings(|settings| settings.fit_limit = now, cx);
+            }
         });
         cx.notify();
     }
 
-    /// The first picture, with the button that plays the video right on it.
-    fn picture(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let words = self.studio.read(cx).words();
-        let play = act(cx, |screen: &mut Self, _, cx| {
-            let path = screen.path.clone();
-            screen.studio.update(cx, |studio, cx| studio.show(&path, cx));
-        });
-        let play = Toolbar::new().child(ToolButton::new("play", Icon::Play, words.play(), play));
-        div()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .children(self.strip.first().map(|picture| img(picture.clone()).size_full().object_fit(ObjectFit::Contain)))
-            .child(div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(play))
+    /// The file is there, so it is what goes to the clipboard.
+    fn follow_export(&mut self, cx: &mut Context<'_, Self>) {
+        let export = self.studio.read(cx).exporting(&self.path).cloned();
+        match export {
+            Some(Export::Done { path, .. }) if self.writing => {
+                (self.writing, self.touched) = (false, false);
+                self.copy(path, cx);
+            }
+            Some(Export::Running { .. }) => {}
+            _ => self.writing = false,
+        }
     }
 
-    fn trim(&self, choice: &Choice, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn copy(&self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        let (screen, touched) = (cx.weak_entity(), self.touched);
+        self.studio.update(cx, |studio, cx| {
+            studio.copy_files(vec![path], cx, move |copied, cx| {
+                let _ = screen.update(cx, |screen, cx| {
+                    // it may have been changed meanwhile
+                    screen.copied = copied && screen.touched == touched;
+                    cx.notify();
+                });
+            });
+        });
+    }
+
+    /// An end of the strip was moved, and holds at a mark that is near or at the end of the video.
+    fn trim(&mut self, to: TrimMove, cx: &mut Context<'_, Self>) {
+        let Some(choice) = self.choice else { return };
+        let (cut, fps) = (choice.cut(), self.fps);
+        let start = to.value.0 != to_step(cut.from, fps);
+        let moved = to_time(if start { to.value.0 } else { to.value.1 }, fps).min(choice.length);
+        let length = millis(choice.length);
+        let mut near: Vec<u64> = self.studio.read(cx).marked_in(&self.path).iter().map(|at| millis(*at)).collect();
+        near.extend([0, length]);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "milliseconds of a video"
+        )]
+        let reach = (f32::from(Look::of(cx).density.inset) / f32::from(self.lane.size.width).max(1.0) * length as f32)
+            as u64;
+        let held = catch(millis(moved), &near, if to.free { 0 } else { reach });
+        let at = Duration::from_millis(held.at);
+        self.set_choice(&|choice| if start { choice.cut_from(at) } else { choice.cut_to(at) }, cx);
+        self.guide = Some(held);
+    }
+
+    fn strip(&self, choice: &Choice, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let words = self.studio.read(cx).words();
-        let (cut, length) = (choice.cut(), choice.length);
+        let (cut, length, fps) = (choice.cut(), choice.length, self.fps);
         let (pictures, height) = (self.strip.clone(), look.part.timeline_clip);
         let media = move |corner| {
             let last = pictures.len().saturating_sub(1);
@@ -173,26 +225,23 @@ impl DoneScreen {
             });
             div().flex().flex_none().w_full().h(height).overflow_hidden().children(pictures).into_any_element()
         };
-        let strip = TrimStrip::new(
-            "trim",
-            media,
-            to_step(length).max(1),
-            (to_step(cut.from), to_step(cut.to)),
-            change(cx, |screen: &mut Self, (from, to): &(u32, u32), _, cx| {
-                let (from, to) = (to_time(*from), to_time(*to));
-                screen.choose(
-                    |choice| {
-                        // the end first: a start behind the old end would be held back by it
-                        choice.cut_to(to);
-                        choice.cut_from(from);
-                    },
-                    cx,
-                );
-            }),
-        )
-        .marks(self.studio.read(cx).marked_in(&self.path).iter().map(|at| to_step(*at)));
-        let marked: Vec<String> = self.studio.read(cx).marked_in(&self.path).iter().map(|at| clock(*at)).collect();
-        let marked = (!marked.is_empty()).then(|| hint(words.marked_moments(&marked.join(", ")), cx));
+        let let_go = act(cx, |screen: &mut Self, _, cx| {
+            screen.guide = None;
+            cx.notify();
+        });
+        let kept = (to_step(cut.from, fps), to_step(cut.to, fps));
+        let trim = change(cx, |screen: &mut Self, to: &TrimMove, _, cx| screen.trim(*to, cx));
+        let mut strip = TrimStrip::new("trim", media, to_step(length, fps).max(1), kept, trim)
+            .marks(self.studio.read(cx).marked_in(&self.path).iter().map(|at| to_step(*at, fps)))
+            .on_end(let_go);
+        if let Some(guide) = self.guide {
+            strip = strip.guide(to_step(Duration::from_millis(guide.at), fps), exact(guide.at), guide.caught);
+        }
+        let screen = cx.weak_entity();
+        let measure = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            let _ = screen.update(cx, |screen: &mut Self, _| screen.lane = bounds);
+        };
+        let kept = words.from_to(&exact(millis(cut.from)), &exact(millis(cut.to)));
         div()
             .flex()
             .flex_col()
@@ -203,82 +252,102 @@ impl DoneScreen {
                 div()
                     .flex()
                     .items_center()
-                    .gap(d.row_gap)
+                    .justify_between()
                     .child(div().text(&look.text.label_13_strong).child(words.trim_hint()))
-                    .children(marked)
-                    .child(div().flex_1())
-                    .child(hint(clock(cut.length()), cx)),
+                    .child(hint(kept, cx)),
             )
             // as high as its pictures: a column would press it together
-            .child(div().flex_none().w_full().child(strip))
-    }
-
-    fn quality(&self, choice: &Choice, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let look = Look::of(cx);
-        let d = &look.density;
-        let words = self.studio.read(cx).words();
-        let (video, limit) = (choice.format == Format::Mp4, choice.limit / 1_000_000);
-        let quality = choice.quality();
-        let size = match (video, choice.size()) {
-            (false, _) => "GIF".to_owned(),
-            (true, Some(bytes)) => words.about_size(bytes),
-            (true, None) => words.does_not_fit().to_owned(),
-        };
-        let detail = match quality {
-            Some(quality) if video => words.quality(quality.max_height, quality.fps),
-            _ if video => words.too_long().to_owned(),
-            _ => words.gif_detail().to_owned(),
-        };
-        // what the limit chose may be none of the options; then none is marked, and the line above tells it
-        let position = |all: &[u32], one: Option<u32>| all.iter().position(|v| Some(*v) == one);
-        let fit = Switch::new(
-            "fit",
-            choice.fit,
-            change(cx, |screen: &mut Self, on: &bool, _, cx| {
-                screen.choose(|choice| choice.fit = *on, cx);
-                screen.studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.fit_limit = *on, cx));
-            }),
-        );
-        let heights = Segmented::new(
-            "height",
-            HEIGHTS.map(|height| format!("{height}p")),
-            position(&HEIGHTS, quality.map(|q| q.max_height)),
-            change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
-                screen.choose(|choice| choice.set_height(HEIGHTS[*chosen]), cx);
-            }),
-        );
-        let rates = Segmented::new(
-            "rate",
-            RATES.map(|rate| rate.to_string()),
-            position(&RATES, quality.map(|q| q.fps)),
-            change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
-                screen.choose(|choice| choice.set_fps(RATES[*chosen]), cx);
-            }),
-        );
-        let named = |name: &'static str, control: Segmented| {
-            div().flex().flex_col().gap(d.row_gap).child(hint(name, cx)).child(control.fill().disabled(choice.fit))
-        };
-        WindowPanel::new(PanelSide::End)
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(d.inline_gap)
-                    .child(div().text(&look.text.heading_24).child(size))
-                    .child(hint(detail, cx))
-                    .children((!video).then(|| hint(words.gif_rate(GIF_FPS), cx))),
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .child(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full())
+                    .child(strip),
             )
-            .when(!video && choice.cut().length() > LONG_GIF, |side| {
-                side.child(Note::new(words.long_gif()).tone(NoteTone::Warning))
-            })
-            .when(video, |side| {
-                side.when(choice.is_over_limit(), |side| {
-                    side.child(Note::new(words.too_large(limit)).tone(NoteTone::Warning))
-                })
-                .child(OptionList::new([OptionRow::new(words.fit_limit(), fit).detail(words.fit_hint(limit))]))
-                .child(named(words.picture_height(), heights))
-                .child(named(words.frames_per_second(), rates))
-            })
+    }
+
+    fn side(&self, choice: &Choice, cx: &Context<'_, Self>) -> WindowPanel {
+        let (look, studio) = (Look::of(cx), self.studio.read(cx));
+        let words = studio.words();
+        let rows = studio.exporting(&self.path).map_or_else(
+            || file_side(choice, Self::set_choice, words, cx),
+            |export| making(export, words, cx),
+        );
+        WindowPanel::new(PanelSide::End)
+            .child(div().text(&look.text.heading_16).child(words.the_file()))
+            .child(div().flex().flex_col().gap(look.density.section_gap).children(rows))
+    }
+
+    fn foot(&self, cx: &Context<'_, Self>) -> WindowBar {
+        let studio = self.studio.read(cx);
+        let words = studio.words();
+        let making = matches!(studio.exporting(&self.path), Some(Export::Running { .. }));
+        // another video is made just now, and two at once would each take twice as long
+        let waits = !self.as_it_is && studio.is_exporting();
+        let ready = self.choice.as_ref().is_some_and(|choice| choice.plan().is_some()) && !waits;
+        let gif = self.choice.as_ref().is_some_and(|choice| choice.format == Format::Gif);
+        let copy = if self.copied {
+            words.copied()
+        } else if gif {
+            words.copy_the_gif()
+        } else {
+            words.copy_the_video()
+        };
+        let another = act(cx, |_: &mut Self, _, cx| cx.emit(DoneEvent::RecordAnother));
+        let edit = act(cx, |screen: &mut Self, _, cx| {
+            screen.player.update(cx, Player::pause);
+            cx.emit(DoneEvent::Edit(screen.path.clone()));
+        });
+        let folder = act(cx, |screen: &mut Self, _, cx| {
+            screen.studio.update(cx, |studio, cx| {
+                let folder = studio.video_folder().to_owned();
+                studio.show(&folder, cx);
+            });
+        });
+        let copied = act(cx, |screen: &mut Self, _, cx| screen.make(cx));
+        let button = |id: &'static str, icon, name: &'static str| {
+            Button::new(id, name).icon(icon).tone(Tone::Secondary).disabled(making)
+        };
+        WindowBar::bottom()
+            .child(button("another", Icon::Record, words.record_another()).tone(Tone::Ghost).on_click(another))
+            .end(button("edit", Icon::Cut, words.edit_it()).disabled(making || self.choice.is_none()).on_click(edit))
+            .end(button("folder", Icon::Folder, words.folder()).on_click(folder))
+            .end(button("copy", Icon::Copy, copy).tone(Tone::Accent).disabled(!ready).on_click(copied))
+    }
+}
+
+impl Makes for DoneScreen {
+    fn studio(&self) -> &Entity<Studio> {
+        &self.studio
+    }
+
+    /// Writes the video the way it is set, and copies it. One that was not changed is only copied.
+    fn make(&mut self, cx: &mut Context<'_, Self>) {
+        if self.as_it_is {
+            self.copy(self.path.clone(), cx);
+            return;
+        }
+        let Some((choice, plan)) = self.choice.and_then(|choice| Some((choice, choice.plan()?))) else { return };
+        let mut project = Project::of_video(self.path.clone(), self.size, self.fps, millis(choice.length));
+        for clip in &mut project.edit.clips {
+            clip.source = Stretch { from: millis(plan.cut.from), to: millis(plan.cut.to) };
+        }
+        let plan = ExportPlan { cut: Cut { from: Duration::ZERO, to: plan.cut.length() }, ..plan };
+        self.writing = true;
+        self.player.update(cx, Player::pause);
+        let (path, into) = (self.path.clone(), self.into.clone());
+        self.studio.update(cx, |studio, cx| studio.export_edited(path, project, plan, into.as_deref(), cx));
+        cx.notify();
+    }
+
+    fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<'_, Self>) {
+        self.into = Some(folder);
+        cx.notify();
+    }
+
+    fn watch(&mut self, file: PathBuf, cx: &mut Context<'_, Self>) {
+        cx.emit(DoneEvent::Watch(file));
     }
 }
 
@@ -288,7 +357,8 @@ impl Titled for DoneScreen {
     }
 
     fn closing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.touched {
+        // what is being made goes on without the window
+        if self.touched && !self.writing {
             let words = self.studio.read(cx).words();
             let toast = Toast::new(Icon::Alert, words.drop_changes());
             toast.action(words.close_anyway(), |window, _| window.remove_window()).show(window, cx);
@@ -299,107 +369,27 @@ impl Titled for DoneScreen {
 }
 
 impl Render for DoneScreen {
-    #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let look = Look::of(cx);
-        let d = &look.density;
         let words = self.studio.read(cx).words();
-        let another = Button::new("another", words.record_another())
-            .icon(Icon::Record)
-            .tone(Tone::Secondary)
-            .size(ButtonSize::Large)
-            .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(DoneEvent::RecordAnother)));
         let title = title_bar(self, window, cx);
-        let ready = self.choice.as_ref().is_some_and(|choice| choice.plan().is_some()) && !self.writing;
-        let copy = if self.writing {
-            words.writing()
-        } else if self.copied {
-            words.copied()
-        } else if self.as_it_is {
-            words.copy_the_video()
-        } else {
-            words.copy_and_save()
-        };
         let body = self.choice.map(|choice| {
-            let long = choice.format == Format::Gif && choice.cut().length() > LONG_GIF;
-            let large = choice.format == Format::Mp4 && choice.is_over_limit();
-            let open = self.sizes || long || large || choice.plan().is_none();
+            let film = div().flex().flex_col().flex_1().min_w_0().child(WindowStage::new(self.player.clone()));
             div()
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(WindowStage::new(self.picture(cx)))
-                        .child(self.trim(&choice, cx)),
-                )
-                // what does not fit is told with the way to make it fit
-                .children(open.then(|| self.quality(&choice, cx)))
+                .child(film.child(self.strip(&choice, cx)))
+                .child(self.side(&choice, cx))
         });
-        let formats = self.choice.map(|choice| {
-            let kind = ChipGroup::new(
-                "format",
-                ["MP4", "GIF"],
-                usize::from(choice.format == Format::Gif),
-                change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
-                    screen.choose(|choice| choice.format = [Format::Mp4, Format::Gif][*chosen], cx);
-                }),
-            );
-            let sizes = act(cx, |screen: &mut Self, _, cx| {
-                screen.sizes = !screen.sizes;
-                cx.notify();
-            });
-            let sizes = Button::new("sizes", words.video_size())
-                .icon_only(Icon::Gear)
-                .tone(Tone::Ghost)
-                .size(ButtonSize::Small)
-                .on_click(sizes);
-            let note = match (choice.format, choice.quality(), choice.size()) {
-                (Format::Mp4, Some(quality), Some(bytes)) => words.video_facts(quality.max_height, quality.fps, bytes),
-                (Format::Mp4, ..) => words.does_not_fit().to_owned(),
-                _ => words.gif_no_sound().to_owned(),
-            };
-            div().flex().items_center().gap(d.row_gap).child(kind).child(hint(note, cx)).child(sizes)
-        });
-        let bar = WindowBar::bottom()
-            .children(formats)
-            .end(another)
-            .end(
-                Button::new("folder", words.folder())
-                    .icon(Icon::Folder)
-                    .tone(Tone::Secondary)
-                    .size(ButtonSize::Large)
-                    .on_click(act(cx, |screen: &mut Self, _, cx| {
-                        screen.studio.update(cx, |studio, cx| {
-                            let folder = studio.video_folder().to_owned();
-                            studio.show(&folder, cx);
-                        });
-                    })),
-            )
-            .end(
-                Button::new("copy", copy)
-                    .size(ButtonSize::Large)
-                    .tone(Tone::Accent)
-                    .icon(Icon::Copy)
-                    .disabled(!ready)
-                    .on_click(act(cx, |screen: &mut Self, _, cx| screen.write(cx))),
-            );
+        let waiting = if self.unreadable { words.unreadable_video() } else { words.reading_video() };
         WindowFrame::new()
             .children(title)
             .map(|frame| match body {
                 Some(body) => frame.child(body),
-                None => {
-                    frame.child(div().flex().flex_1().items_center().justify_center().child(hint(
-                        if self.unreadable { words.unreadable_video() } else { words.reading_video() },
-                        cx,
-                    )))
-                }
+                None => frame
+                    .child(div().flex().flex_1().items_center().justify_center().child(hint(waiting, cx))),
             })
-            .child(bar)
+            .child(self.foot(cx))
     }
 }
 
@@ -414,8 +404,9 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_counts_tenths_of_a_second() {
-        assert_eq!(to_step(Duration::from_secs(12) + Duration::from_secs(1) / 2), 125);
-        assert_eq!(to_time(125), Duration::from_secs(12) + Duration::from_secs(1) / 2);
+    fn the_strip_counts_pictures() {
+        assert_eq!(to_step(Duration::from_millis(12_500), 30), 375);
+        assert_eq!(to_time(375, 30), Duration::from_millis(12_500));
+        assert_eq!(to_step(to_time(1001, 24), 24), 1001);
     }
 }

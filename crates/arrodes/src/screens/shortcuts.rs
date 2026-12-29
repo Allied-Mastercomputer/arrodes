@@ -1,6 +1,6 @@
 //! All keys and what the mouse does, on one sheet. F1 opens it from every window.
 
-use allied_gpui::{Button, ButtonSize, Icon, Look, ShortcutList, ShortcutRow, Tone, WindowBar, WindowFrame};
+use allied_gpui::{Button, Icon, Look, ShortcutList, ShortcutRow, Tone, WindowBar, WindowFrame};
 use arrodes_core::settings::{hotkey_text, Deed};
 use gpui_kit::{
     div, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
@@ -64,6 +64,20 @@ impl ShortcutsScreen {
     }
 }
 
+impl ShortcutsScreen {
+    /// What the mouse does on the timeline of a video.
+    fn timeline(words: Words) -> ShortcutList {
+        let rows = [
+            ShortcutRow::new(words.move_a_block()).gesture(words.drag_it()),
+            ShortcutRow::new(words.longer_or_shorter()).gesture(words.drag_an_end()),
+            ShortcutRow::new(words.hold_at_what_is_near()).gesture(words.by_itself()).detail(words.what_is_near()),
+            ShortcutRow::new(words.move_freely_past()).keys(["Alt"]).detail(words.held_while_dragging()),
+            ShortcutRow::new(words.see_close_marks()).gesture(words.press_their_number()),
+        ];
+        ShortcutList::new(words.on_the_timeline(), rows)
+    }
+}
+
 impl Titled for ShortcutsScreen {
     fn title(&self, cx: &App) -> String {
         self.studio.read(cx).words().hotkeys().to_owned()
@@ -88,7 +102,8 @@ impl Render for ShortcutsScreen {
                 words.while_picking(),
                 &[(words.whole_screen(), &["Enter"]), (words.same_region(), &["R"]), (words.cancel(), &["Esc"])],
             ))
-            .child(Self::mouse(words));
+            .child(Self::mouse(words))
+            .child(Self::timeline(words));
         let right = column()
             .child(self.deeds(words.while_recording(), &recording, words, cx))
             .child(Self::keys(
@@ -119,9 +134,13 @@ impl Render for ShortcutsScreen {
                 words.in_the_editor(),
                 &[
                     (words.play(), &["Space"]),
-                    (words.cut_here(), &["S"]),
+                    (words.split_here(), &["S"]),
                     (words.mark_this_moment(), &["M"]),
                     (words.remove_this_part(), &["Del"]),
+                    (words.one_frame(), &["←", "→"]),
+                    (words.ten_frames(), &["Shift", "←"]),
+                    (words.save_a_copy(), &["Ctrl", "Shift", "S"]),
+                    (words.export(), &["Ctrl", "E"]),
                 ],
             ));
         let change = act(cx, |_: &mut Self, _, cx| cx.emit(ShortcutsEvent::Change));
@@ -150,7 +169,6 @@ impl Render for ShortcutsScreen {
                 WindowBar::bottom().child(hint(words.press_f1(), cx)).end(
                     Button::new("change", words.change_shortcuts())
                         .tone(Tone::Secondary)
-                        .size(ButtonSize::Large)
                         .icon(Icon::Keys)
                         .on_click(change),
                 ),

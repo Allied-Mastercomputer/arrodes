@@ -129,6 +129,12 @@ impl Sheet {
         now
     }
 
+    /// What is there now is where everything begins: nothing is chosen, and no step leads back from it.
+    pub fn settle(&mut self) {
+        self.chosen.clear();
+        (self.before, self.past, self.ahead) = (None, VecDeque::new(), Vec::new());
+    }
+
     #[must_use]
     pub fn can_undo(&self) -> bool {
         !self.past.is_empty()
@@ -210,6 +216,14 @@ impl Sheet {
         });
     }
 
+    /// Takes everything away, in one step that can be taken back.
+    pub fn clear(&mut self) {
+        self.step(|sheet| {
+            sheet.items.clear();
+            sheet.chosen.clear();
+        });
+    }
+
     pub fn remove_chosen(&mut self) {
         self.step(|sheet| {
             let chosen = std::mem::take(&mut sheet.chosen);
@@ -230,7 +244,7 @@ impl Sheet {
         found.is_some()
     }
 
-    /// Fills the shape a place lies in, also inside of its frame.
+    /// Fills the shape a place lies in, also inside of its frame. The line of a frame keeps its colour.
     pub fn fill(&mut self, at: Point, style: Style) -> bool {
         let inside = |item: &&Item| {
             let Kind::Shape { block, .. } = &item.mark.kind else { return false };
@@ -241,10 +255,11 @@ impl Sheet {
         let Some(id) = self.items.iter().rev().find(inside).map(|item| item.id) else { return false };
         self.change(id, |mark| {
             let mut mark = mark.clone();
-            if let Kind::Shape { look, .. } = &mut mark.kind {
-                *look = ShapeLook::Filled;
+            if matches!(mark.kind, Kind::Shape { look: ShapeLook::Filled, .. }) {
+                mark.style.colour = style.colour;
+            } else {
+                mark.style.inside = Some(style.colour);
             }
-            mark.style.colour = style.colour;
             mark
         });
         true
@@ -334,7 +349,7 @@ impl Sheet {
 
 #[cfg(test)]
 mod tests {
-    use super::super::mark::{block_between, HideLook, StressLook};
+    use super::super::mark::{block_between, Colour, HideLook, StressLook};
     use super::*;
     use crate::drawing::scene::Writing;
 
@@ -437,8 +452,10 @@ mod tests {
         let block = block_between(Point::ZERO, Point::new(100.0, 100.0));
         let id = sheet.add(Mark::new(Kind::Shape { look: ShapeLook::Box, block }, Style::default()));
         assert!(!sheet.fill(Point::new(150.0, 50.0), Style::default()));
-        assert!(sheet.fill(Point::new(50.0, 50.0), Style::default()));
-        assert!(matches!(sheet.get(id).unwrap().kind, Kind::Shape { look: ShapeLook::Filled, .. }));
+        let blue = Colour([0, 0, 255]);
+        assert!(sheet.fill(Point::new(50.0, 50.0), Style { colour: blue, ..Style::default() }));
+        let mark = sheet.get(id).unwrap();
+        assert!(mark.style.inside == Some(blue) && mark.style.colour == Style::default().colour, "the line stays");
     }
 
     #[test]

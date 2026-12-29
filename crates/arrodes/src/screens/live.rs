@@ -13,7 +13,7 @@ use arrodes_common::easel::paint;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::align;
-use arrodes_core::drawing::hand::{Asked, Hand, Handle, Held, Tool};
+use arrodes_core::drawing::hand::{Asked, Catching, Hand, Handle, Held, Tool};
 use arrodes_core::drawing::mark::Kind;
 use arrodes_core::drawing::scene::{Paint, Writer};
 use arrodes_core::drawing::sheet::{Id, Sheet};
@@ -63,6 +63,10 @@ pub struct LiveBar {
 }
 
 impl Drawn for LiveBar {
+    fn mixes_colours(&self) -> bool {
+        false
+    }
+
     fn hand(&self) -> &Hand {
         &self.hand
     }
@@ -251,8 +255,8 @@ impl LiveBar {
             let new: Vec<_> = new.map(|id| (id, now)).collect();
             self.fading.extend(new);
         }
-        // on a picture a mark is changed right after it was drawn; here the next one follows
-        if tool != Tool::Choose && self.hand.tool() == Tool::Choose && self.hand.typing().is_none() {
+        // on a picture a mark is changed right after it was drawn; here the next one follows, and handles would be in the way
+        if !matches!(tool, Tool::Choose | Tool::Sign) && self.hand.typing().is_none() {
             let writer = self.writer.clone();
             self.hand.take(tool, &*writer);
         }
@@ -316,7 +320,13 @@ impl LiveBar {
             bar.upright = !bar.upright;
             cx.notify();
         });
+        let on = self.hand.catching != Catching::Off;
+        let catches = act(cx, move |bar: &mut Self, _, cx| {
+            bar.hand.catching = if on { Catching::Off } else { Catching::Lines };
+            cx.notify();
+        });
         Menu::new()
+            .child(MenuItem::new("catches", words.catch_on_marks(), catches).icon(Icon::Magnet).checked(on))
             .child(MenuItem::new("upright", words.upright(), turn).icon(Icon::RotateCw).checked(self.upright))
             .child(MenuItem::new("few", words.only_pen_arrow_shape(), few).icon(Icon::Pen).checked(self.few))
             .child(MenuSeparator)
@@ -421,7 +431,11 @@ impl LiveScreen {
         let asked = self.bar.update(cx, |bar, cx| {
             bar.open = None;
             let writer = bar.writer.clone();
+            let ends_words = bar.hand.typing().is_some() && bar.hand.tool() == Tool::Text;
             let asked = bar.hand.press(at, held, reach, &*writer);
+            if ends_words {
+                bar.drawn(Tool::Text, cx);
+            }
             bar.touched(cx);
             asked
         });

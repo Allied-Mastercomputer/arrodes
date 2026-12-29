@@ -12,7 +12,7 @@ const GAP: f64 = 20.0;
 /// The sheet of the ways that share it out.
 pub const SHEET: Size = Size::new(1920.0, 1200.0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Way {
     #[default]
     Row,
@@ -80,17 +80,24 @@ impl Way {
 }
 
 /// How the pictures of a way that grows stand beside each other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Order {
     pub way: Way,
     /// All as high, or as wide, as the largest one; else each keeps its own size.
     pub same_size: bool,
     pub align: Edge,
+    /// How large a sheet is at least on which everything stands freely.
+    #[serde(default = "usual_sheet")]
+    pub room: Size,
+}
+
+fn usual_sheet() -> Size {
+    SHEET
 }
 
 impl Default for Order {
     fn default() -> Self {
-        Self { way: Way::default(), same_size: false, align: Edge::Middle }
+        Self { way: Way::default(), same_size: false, align: Edge::Middle, room: SHEET }
     }
 }
 
@@ -105,7 +112,7 @@ pub fn arrange(items: &mut [Item], order: Order) -> Size {
     let pictures: Vec<(usize, Size)> =
         items.iter().enumerate().filter_map(|(i, item)| Some((i, own(&item.mark)?))).collect();
     if order.way == Way::Free || pictures.is_empty() {
-        return sheet_of(items, SHEET);
+        return sheet_of(items, order.room);
     }
     let sizes: Vec<Size> = pictures.iter().map(|(_, size)| *size).collect();
     let (places, sheet) = if order.way.grows() { beside(&sizes, order) } else { shared(&sizes, order.way) };
@@ -259,7 +266,7 @@ mod tests {
             for same_size in [false, true] {
                 for align in [Edge::Start, Edge::Middle, Edge::End] {
                     let mut items = items(&SIZES);
-                    let sheet = arrange(&mut items, Order { way, same_size, align }).to_rect();
+                    let sheet = arrange(&mut items, Order { way, same_size, align, ..Order::default() }).to_rect();
                     let places: Vec<Rect> = items.iter().map(|item| item.mark.bounds()).collect();
                     for (i, place) in places.iter().enumerate() {
                         assert_eq!(sheet.union(*place), sheet);

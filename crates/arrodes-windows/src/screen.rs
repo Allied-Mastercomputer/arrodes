@@ -24,6 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
+use crate::window::OutOfThePicture;
+
 /// A window smaller than this is a helper of some program, not something a person picks.
 const SMALLEST_WINDOW: u32 = 40;
 
@@ -72,7 +74,9 @@ impl Screen for Desktop {
 
     fn capture(&self, area: Area) -> PortResult<Shot> {
         let canvas = Canvas::new(area)?;
+        let without_own = OutOfThePicture::now();
         canvas.copy_screen()?;
+        drop(without_own);
         let whole = Area { left: 0, top: 0, ..area };
         let picture = canvas.read(whole);
         let pointer = canvas.draw_pointer().and_then(|place| {

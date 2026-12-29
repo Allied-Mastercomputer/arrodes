@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use super::hand::Hand;
 use super::join::{arrange, picture_under, Order, Way, SHEET};
-use super::mark::{block_between, Boldness, Colour, Kind, Mark, PictureLook, Sign, Style};
+use super::mark::{block_between, Colour, Kind, Mark, PictureLook, Sign, Style};
 use super::scene::{paints, sign_size, Paint, Writer};
-use super::sheet::Id;
+use super::sheet::{Id, Item};
 use crate::area::Area;
 use crate::bitmap::Bitmap;
 use crate::port::Shot;
@@ -45,6 +45,33 @@ enum Base {
     /// An empty sheet for several pictures.
     Sheet { ground: Ground, order: Order, numbered: bool },
 }
+
+/// What a file with layers says about a drawing. The pictures lie beside it and are named by their numbers.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    version: u32,
+    base: StoredBase,
+    size: Size,
+    frame: Rect,
+    marks: Vec<StoredMark>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum StoredBase {
+    Picture(usize),
+    Sheet { ground: Ground, order: Order, numbered: bool },
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredMark {
+    #[serde(flatten)]
+    mark: Mark,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picture: Option<usize>,
+}
+
+/// Grows when an older app could not read the file any more.
+const VERSION: u32 = 1;
 
 #[derive(Debug, Clone)]
 pub struct Work {
@@ -92,6 +119,55 @@ impl Work {
     pub fn sheet() -> Self {
         let base = Base::Sheet { ground: Ground::default(), order: Order::default(), numbered: true };
         Self { base, size: SHEET, frame: SHEET.to_rect(), hand: Hand::default() }
+    }
+
+    /// The drawing as text, and the pictures it speaks of. Everything can be moved again later, and what is hidden is still there.
+    #[must_use]
+    pub fn to_layers(&self) -> (String, Vec<Arc<Bitmap>>) {
+        let mut pictures = Vec::new();
+        let mut number = |picture: Arc<Bitmap>| {
+            pictures.push(picture);
+            pictures.len() - 1
+        };
+        let base = match &self.base {
+            // the pointer is a part of the picture from now on, or it is not
+            Base::Picture { .. } => StoredBase::Picture(number(Arc::new(self.ground_picture()))),
+            Base::Sheet { ground, order, numbered } => {
+                StoredBase::Sheet { ground: *ground, order: *order, numbered: *numbered }
+            }
+        };
+        let marks = self.hand.sheet.items().iter().map(|item| {
+            let picture = if let Kind::Picture { picture, .. } = &item.mark.kind { Some(picture.clone()) } else { None };
+            StoredMark { mark: item.mark.clone(), picture: picture.map(&mut number) }
+        });
+        let marks = marks.collect();
+        let stored = Stored { version: VERSION, base, size: self.size, frame: self.frame, marks };
+        (serde_json::to_string(&stored).unwrap_or_default(), pictures)
+    }
+
+    /// `None` for a text of a newer app, one that is damaged, or when one of its pictures is missing.
+    #[must_use]
+    pub fn from_layers(text: &str, pictures: &[Arc<Bitmap>]) -> Option<Self> {
+        let stored: Stored = serde_json::from_str(text).ok().filter(|stored: &Stored| stored.version <= VERSION)?;
+        let mut work = match stored.base {
+            StoredBase::Picture(number) => Self::of_picture(pictures.get(number)?.as_ref().clone()),
+            StoredBase::Sheet { ground, order, numbered } => {
+                Self { base: Base::Sheet { ground, order, numbered }, ..Self::sheet() }
+            }
+        };
+        if work.is_sheet() {
+            work.size = stored.size;
+        }
+        work.frame = work.whole();
+        work.reframe(stored.frame);
+        for StoredMark { mut mark, picture: number } in stored.marks {
+            if let Kind::Picture { picture, .. } = &mut mark.kind {
+                *picture = pictures.get(number?)?.clone();
+            }
+            work.hand.sheet.add(mark);
+        }
+        work.hand.sheet.settle();
+        Some(work)
     }
 
     /// The picture below the marks; `None` for a sheet.
@@ -171,13 +247,49 @@ impl Work {
         self.arrange();
     }
 
-    /// Puts one more picture on the sheet. A picture that was drawn on becomes a sheet by it.
+    /// Puts one more picture on the sheet. A picture that was drawn on becomes a sheet by it. It lies on the other pictures and
+    /// below what is drawn: words that wait for a new picture are seen on it.
     pub fn add_picture(&mut self, picture: Bitmap) {
         self.to_sheet();
-        let place = self.frame.origin() + Vec2::new(80.0, 120.0);
-        self.hand.sheet.add(picture_mark(Arc::new(picture), place));
+        let place = if self.order().way == Way::Free {
+            self.frame.origin() + Vec2::new(80.0, 120.0)
+        } else {
+            // beside everything: what is drawn on another picture would else be taken for its own when they are arranged
+            Point::new(self.frame.x1 + 80.0, self.frame.y0)
+        };
+        self.hand.sheet.begin();
+        let pictures = |items: &[Item]| items.iter().rposition(|item| matches!(item.mark.kind, Kind::Picture { .. }));
+        let above = pictures(self.hand.sheet.items()).map_or(0, |last| last + 1);
+        let id = self.hand.sheet.add(picture_mark(Arc::new(picture), place));
+        self.hand.sheet.put_at(id, above);
         self.hand.sheet.choose([]);
         self.arrange();
+        self.hand.sheet.end();
+    }
+
+    /// Leaves an empty sheet of the same size. A step back brings everything again.
+    pub fn clear(&mut self) {
+        self.to_sheet();
+        self.hand.sheet.clear();
+    }
+
+    /// Puts another picture in the place of one: where it stands among the others, its layer and what is drawn on it stay. One of
+    /// another shape is as large as its old place lets it be, and nothing is pressed together.
+    pub fn replace_picture(&mut self, id: Id, new: Bitmap) {
+        let own = Size::new(new.width().into(), new.height().into());
+        let new = Arc::new(new);
+        self.hand.sheet.begin();
+        self.hand.sheet.change(id, |mark| {
+            let mut mark = mark.clone();
+            if let Kind::Picture { picture, block, .. } = &mut mark.kind {
+                let scale = (block.size.width / own.width.max(1.0)).min(block.size.height / own.height.max(1.0));
+                block.size = own * scale;
+                *picture = new;
+            }
+            mark
+        });
+        self.arrange();
+        self.hand.sheet.end();
     }
 
     #[must_use]
@@ -199,6 +311,18 @@ impl Work {
             *order = new;
         }
         self.arrange();
+    }
+
+    /// How large an empty sheet is, or one on which everything stands freely; it grows by itself when something needs more.
+    pub fn set_room(&mut self, room: Size) {
+        let order = self.order();
+        self.set_order(Order { room, ..order });
+    }
+
+    /// Whether something was hidden that can still be uncovered in a file with layers.
+    #[must_use]
+    pub fn hides(&self) -> bool {
+        self.hand.sheet.items().iter().any(|item| matches!(item.mark.kind, Kind::Hide { .. }))
     }
 
     #[must_use]
@@ -299,9 +423,9 @@ impl Work {
 
     /// A number in the corner of every picture.
     fn numbers(&self) -> Vec<Mark> {
-        let boldness = Boldness::Thick;
-        let size = sign_size(boldness);
-        let style = Style { colour: Colour::of(INK.pen_red), boldness, ..Style::default() };
+        let words = 26.0;
+        let size = sign_size(words);
+        let style = Style { colour: Colour::of(INK.pen_red), words, ..Style::default() };
         let pictures = self
             .hand
             .sheet
@@ -361,6 +485,7 @@ fn picture_mark(picture: Arc<Bitmap>, place: Point) -> Mark {
 
 #[cfg(test)]
 mod tests {
+    use super::super::mark::ShapeLook;
     use super::*;
 
     fn picture(width: u32, height: u32) -> Bitmap {
@@ -376,6 +501,97 @@ mod tests {
         let places: Vec<Rect> = work.hand.sheet.items().iter().map(|item| item.mark.bounds()).collect();
         assert!((places[0].width() - 100.0).abs() < 1e-9, "only the part that was kept goes along");
         assert!(places[0].intersect(places[1]).area() <= 0.0);
+    }
+
+    /// A box around a place, as the simplest thing that is drawn.
+    fn boxed(middle: Point) -> Mark {
+        let block = block_between(middle - Vec2::new(10.0, 10.0), middle + Vec2::new(10.0, 10.0));
+        Mark::new(Kind::Shape { look: ShapeLook::Box, block }, Style::default())
+    }
+
+    #[test]
+    fn a_drawing_comes_back_from_its_file_as_it_was() {
+        let mut work = Work::sheet();
+        work.add_picture(picture(500, 400));
+        let mut mark = boxed(Point::new(60.0, 60.0));
+        mark.style.inside = Some(Colour([1, 2, 3]));
+        mark.style.typeface.family = Some(super::super::mark::family_named("Some Sans"));
+        work.hand.sheet.add(mark);
+        let (text, pictures) = work.to_layers();
+        let back = Work::from_layers(&text, &pictures).unwrap();
+        let marks = |work: &Work| work.hand.sheet.items().iter().map(|item| item.mark.clone()).collect::<Vec<_>>();
+        assert_eq!((marks(&back), back.frame(), back.is_sheet()), (marks(&work), work.frame(), true));
+        assert!(!back.hand.sheet.can_undo() && back.hand.sheet.chosen().is_empty(), "opening is nothing to go back from");
+        assert!(Work::from_layers(&text, &[]).is_none(), "a picture is missing");
+        assert!(Work::from_layers(&text.replace("\"version\":1", "\"version\":99"), &pictures).is_none());
+    }
+
+    #[test]
+    fn a_picture_with_marks_comes_back_with_the_part_that_was_kept() {
+        let mut work = Work::of_picture(picture(300, 200));
+        work.reframe(Rect::new(10.0, 20.0, 110.0, 70.0));
+        work.hand.sheet.add(boxed(Point::new(50.0, 50.0)));
+        let (text, pictures) = work.to_layers();
+        let back = Work::from_layers(&text, &pictures).unwrap();
+        assert_eq!((back.frame(), back.whole(), back.is_sheet()), (work.frame(), work.whole(), false));
+        assert_eq!(back.hand.sheet.items().len(), 1);
+    }
+
+    #[test]
+    fn a_picture_that_takes_the_place_of_another_lies_below_what_is_drawn() {
+        let mut work = Work::sheet();
+        work.add_picture(picture(500, 400));
+        work.add_picture(picture(500, 400));
+        let old: Vec<Id> = work.hand.sheet.items().iter().map(|item| item.id).collect();
+        let middle = work.hand.sheet.items()[0].mark.bounds().center();
+        let drawn = work.hand.sheet.add(boxed(middle));
+        work.hand.sheet.choose(old);
+        work.hand.sheet.remove_chosen();
+        work.add_picture(picture(500, 400));
+        work.add_picture(picture(500, 400));
+        assert_eq!(work.hand.sheet.items().last().map(|item| item.id), Some(drawn));
+        assert_eq!(work.pictures(), 2);
+        work.hand.sheet.undo();
+        assert_eq!(work.pictures(), 1, "adding a picture is one step");
+    }
+
+    #[test]
+    fn a_replaced_picture_keeps_its_place_and_its_notes() {
+        let mut work = Work::sheet();
+        work.add_picture(picture(500, 400));
+        work.add_picture(picture(500, 400));
+        let ids: Vec<Id> = work.hand.sheet.items().iter().map(|item| item.id).collect();
+        let note = work.hand.sheet.add(boxed(work.hand.sheet.get(ids[0]).unwrap().bounds().center()));
+        work.replace_picture(ids[0], picture(100, 200));
+        let now: Vec<Id> = work.hand.sheet.items().iter().map(|item| item.id).collect();
+        assert_eq!(now, [ids[0], ids[1], note]);
+        let first = work.hand.sheet.get(ids[0]).unwrap();
+        let bounds = first.bounds();
+        assert!((bounds.width() * 2.0 - bounds.height()).abs() < 1e-6, "not pressed together: {bounds:?}");
+        assert!(bounds.contains(work.hand.sheet.get(note).unwrap().bounds().center()));
+        work.hand.sheet.undo();
+        assert!((work.hand.sheet.get(ids[0]).unwrap().bounds().width() - 500.0).abs() < 1e-6, "it is one step");
+    }
+
+    #[test]
+    fn everything_can_be_cleared_and_brought_back() {
+        let mut work = Work::of_picture(picture(300, 200));
+        work.hand.sheet.add(boxed(Point::new(50.0, 50.0)));
+        work.clear();
+        assert!(work.is_sheet() && work.hand.sheet.items().is_empty());
+        work.hand.sheet.undo();
+        assert_eq!((work.pictures(), work.hand.sheet.items().len()), (1, 2));
+    }
+
+    #[test]
+    fn what_is_drawn_stays_on_its_picture_when_another_comes() {
+        let mut work = Work::sheet();
+        work.add_picture(picture(500, 400));
+        let first = work.hand.sheet.items()[0].id;
+        let drawn = work.hand.sheet.add(boxed(work.hand.sheet.get(first).unwrap().bounds().center()));
+        work.add_picture(picture(500, 400));
+        let bounds = |id| work.hand.sheet.get(id).unwrap().bounds();
+        assert!(bounds(first).contains(bounds(drawn).center()));
     }
 
     #[test]

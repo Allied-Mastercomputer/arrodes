@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use allied_gpui::{
-    Badge, BadgeTone, Button, ButtonSize, ChipGroup, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem,
-    MenuSeparator, NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar, WindowFrame,
+    Badge, BadgeTone, Button, ChipGroup, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem,
+    MenuSeparator, NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar,
 };
 use arrodes_core::library::{Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -19,20 +19,23 @@ use gpui_kit::{
 };
 
 use super::preferences::gigabytes;
-use super::support::{act, change, cover, hint, title_bar, Titled};
+use super::support::{act, change, cover, hint, place};
 use super::thumbs::{Thumb, Thumbs};
 use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
 
 /// Tiles in one row.
-const COLUMNS: u16 = 4;
+const COLUMNS: u16 = 3;
 /// Tiles that are shown at first, and again with every press on `Show more`.
 const PAGE: usize = 60;
 
 pub enum LibraryEvent {
     /// There is nothing yet: a first video.
     Record,
-    Merge(Vec<PathBuf>),
+    /// Several pictures on one sheet.
+    Together(Vec<PathBuf>),
+    /// To be changed, not only looked at.
+    Edit(Kind, PathBuf),
     /// The marks for a picture, the strip for a video, the folder for steps.
     Open(Kind, PathBuf),
 }
@@ -57,6 +60,13 @@ pub struct LibraryScreen {
     /// Several files are to go, and it is asked first.
     deleting: bool,
     focus: FocusHandle,
+}
+
+/// What the button for changing it opens.
+#[derive(Clone)]
+enum LibraryEdit {
+    One(Kind, PathBuf),
+    Together(Vec<PathBuf>),
 }
 
 /// What a pressed mouse button has hold of.
@@ -110,9 +120,13 @@ impl LibraryScreen {
             deleting: false,
             focus: cx.focus_handle(),
         };
-        window.focus(&screen.focus, cx);
         screen.follow(cx);
         screen
+    }
+
+    /// Where the keys of the tiles go.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     /// Files that are gone are no longer chosen, and new ones get their small picture.
@@ -444,7 +458,7 @@ fn day(time: SystemTime, words: Words) -> String {
 }
 
 /// What is said of a file under its name; its day stands above.
-fn about(entry: &Entry, thumb: Option<&Thumb>, rescued: bool, words: Words) -> String {
+pub fn about(entry: &Entry, thumb: Option<&Thumb>, rescued: bool, words: Words) -> String {
     let Ok(time) = jiff::Zoned::try_from(entry.changed) else { return String::new() };
     let clock = time.strftime("%H:%M");
     match thumb {
@@ -455,19 +469,9 @@ fn about(entry: &Entry, thumb: Option<&Thumb>, rescued: bool, words: Words) -> S
     }
 }
 
-impl Titled for LibraryScreen {
-    fn title(&self, cx: &App) -> String {
-        self.studio.read(cx).words().library().to_owned()
-    }
-
-    fn closing(&mut self, window: &mut Window, _: &mut Context<'_, Self>) {
-        window.remove_window();
-    }
-}
-
 impl Render for LibraryScreen {
     #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let studio = self.studio.read(cx);
@@ -545,14 +549,25 @@ impl Render for LibraryScreen {
                 window.focus(&screen.focus, cx);
             });
             let button = |id: &'static str, label: &'static str, icon, tone| {
-                Button::new(id, label).icon(icon).tone(tone).size(ButtonSize::Large)
+                Button::new(id, label).icon(icon).tone(tone)
+            };
+            // one file, or several pictures that come on one sheet
+            let edit = if let [one] = chosen.as_slice() {
+                (one.kind != Kind::Steps).then(|| LibraryEdit::One(one.kind, one.path.clone()))
+            } else {
+                pictures.then(|| LibraryEdit::Together(chosen.iter().map(|entry| entry.path.clone()).collect()))
             };
             bar.end(button("discard", words.delete(), Icon::Trash, Tone::Ghost).on_click(discard))
-                .when(pictures, |bar| {
-                    let merge = act(cx, |screen: &mut Self, _, cx| cx.emit(LibraryEvent::Merge(screen.chosen.clone())));
-                    bar.end(button("merge", words.merge(), Icon::Merge, Tone::Secondary).on_click(merge))
-                })
                 .end(button("folder", words.folder(), Icon::Folder, Tone::Secondary).on_click(show))
+                .when_some(edit, |bar, edit| {
+                    let edit = act(cx, move |_: &mut Self, _, cx| {
+                        cx.emit(match edit.clone() {
+                            LibraryEdit::One(kind, path) => LibraryEvent::Edit(kind, path),
+                            LibraryEdit::Together(paths) => LibraryEvent::Together(paths),
+                        });
+                    });
+                    bar.end(button("edit", words.edit_it(), Icon::Pen, Tone::Secondary).on_click(edit))
+                })
                 .end(button("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy))
         });
         let room = self.room.get();
@@ -576,8 +591,10 @@ impl Render for LibraryScreen {
             let shell = div().absolute().top_0().left_0().size_full().occlude().flex().items_center().justify_center();
             shell.bg(look.color.surface_scrim).child(question)
         });
-        WindowFrame::new()
-            .children(title_bar(self, window, cx))
+        place()
+            .child(
+                div().px(d.card_padding).pt(d.card_padding).text(&look.text.heading_20).child(words.library()),
+            )
             .child(top)
             .child(
                 div()

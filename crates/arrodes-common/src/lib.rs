@@ -3,9 +3,12 @@
 pub mod cutter;
 pub mod easel;
 mod folders;
+pub mod fragments;
+pub mod layers;
 pub mod mixer;
 mod settings_file;
 mod tab;
+pub mod tray;
 
 pub use folders::Folders;
 pub use settings_file::SettingsFile;

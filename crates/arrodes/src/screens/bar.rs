@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use allied_gpui::{
-    Button, ButtonSize, ChipGroup, Countdown, Field, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone,
+    Button, ChipGroup, Countdown, Field, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone,
     Question, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarSeparator, ToolbarStatus,
 };
 use arrodes_core::area::Area;
@@ -356,24 +356,45 @@ impl RecordBar {
     }
 
     /// What is about to be recorded, and the way to something else.
-    fn kinds(&self, words: Words, cx: &Context<'_, Self>) -> [ToolButton; 3] {
+    fn kinds(&self, words: Words, cx: &Context<'_, Self>) -> Vec<ToolButton> {
         let plan = self.studio.read(cx).plan();
         let now = match plan {
             Some(plan) if plan.app.is_some() => Source::Window,
             Some(plan) if plan.area == plan.monitor.area => Source::Monitor,
             _ => Source::Region,
         };
+        let tabs = self.studio.read(cx).system().capabilities.tab_capture.is_ready();
+        let tab = tabs.then_some(("tab", Icon::PanelTop, words.browser_tab(), Source::Tab));
         let kinds = [
-            ("screen", Icon::Screen, words.monitor(), Source::Monitor),
-            ("app", Icon::Window, words.app(), Source::Window),
-            ("region", Icon::Region, words.region(), Source::Region),
+            Some(("screen", Icon::Screen, words.monitor(), Source::Monitor)),
+            Some(("app", Icon::Window, words.app(), Source::Window)),
+            tab,
+            Some(("region", Icon::Region, words.region(), Source::Region)),
         ];
-        kinds.map(|(id, icon, label, source)| {
+        let kinds = kinds.into_iter().flatten().map(|(id, icon, label, source)| {
             let choose = act(cx, move |bar: &mut Self, _, cx| {
                 bar.studio.update(cx, |studio, cx| studio.pick_another(source, cx));
             });
             ToolButton::new(id, icon, label, choose).pressed(now == source)
-        })
+        });
+        kinds.collect()
+    }
+
+    /// Until a tab is chosen the clock stands, and there is nothing to stop yet: only a way to the browser and one back.
+    fn waits_for_tab(words: Words, cx: &Context<'_, Self>) -> Toolbar {
+        let show = act(cx, |bar: &mut Self, _, cx| bar.studio.read(cx).show_browser());
+        let cancel = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::throw_recording_away));
+        Toolbar::new()
+            .framed()
+            .child(ToolbarStatus {
+                live: false,
+                value: clock(0).into(),
+                detail: words.choose_tab_in_browser().into(),
+            })
+            .child(ToolbarSeparator)
+            .child(ToolButton::new("browser", Icon::Window, words.show_the_browser(), show))
+            .child(Button::new("cancel", words.cancel()).icon(Icon::Close).tone(Tone::Secondary).on_click(cancel))
+            .child(ToolbarGrip::new(|_, _, _| {}))
     }
 
     fn rates(now: u32, cx: &Context<'_, Self>) -> ChipGroup {
@@ -541,7 +562,7 @@ impl RecordBar {
         let studio = self.studio.read(cx);
         let mut notes = Vec::new();
         if studio.chooses_tab() {
-            notes.push(ScreenNote::new(words.choose_tab_in_browser()).mark(Icon::PanelTop, NoteTone::Info));
+            notes.push(ScreenNote::new(words.nothing_recorded_yet()).mark(Icon::PanelTop, NoteTone::Info));
         }
         let warning = studio.warning().map(|warning| match warning {
             Warning::TooSlow => (Icon::Alert, words.too_slow(), words.too_slow_hint()),
@@ -668,7 +689,9 @@ impl Render for RecordBar {
             .then(|| ToolButton::new("draw", Icon::Pen, words.draw_on_the_screen(), draw).pressed(draws));
         // the whole bar can be dragged; the grip says so
         let grip = ToolbarGrip::new(|_, _, _| {});
-        let bar = if let Some(recorded) = recorded {
+        let bar = if tab && runs && studio.waits_for_tab() {
+            Self::waits_for_tab(words, cx)
+        } else if let Some(recorded) = recorded {
             let time = clock(recorded.as_secs());
             let pause = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::toggle_pause));
             let choices = act(cx, |bar: &mut Self, _, cx| bar.open_menu(cx));
@@ -685,7 +708,7 @@ impl Render for RecordBar {
                 (false, false) => format!("{} {time}", words.stop()),
             };
             let stop =
-                Button::new("stop", label).icon(Icon::Stop).tone(Tone::Danger).size(ButtonSize::Large).on_click(stop);
+                Button::new("stop", label).icon(Icon::Stop).tone(Tone::Danger).on_click(stop);
             if session.is_paused() {
                 // what is recorded stands still, and that is what counts now
                 let status = ToolbarStatus { live: false, value: time.into(), detail: words.paused().into() };
@@ -693,7 +716,7 @@ impl Render for RecordBar {
                 Toolbar::new()
                     .framed()
                     .child(status)
-                    .child(resume.size(ButtonSize::Large).on_click(pause))
+                    .child(resume.on_click(pause))
                     .child(stop)
                     .child(ToolbarSeparator)
                     .children(switches)
@@ -740,7 +763,6 @@ impl Render for RecordBar {
                     Button::new("now", words.start_now())
                         .icon(Icon::Record)
                         .tone(Tone::Danger)
-                        .size(ButtonSize::Large)
                         .on_click(hurry),
                 )
                 .child(ToolButton::new("give-up", Icon::Close, words.stop_countdown(), stop))
@@ -759,7 +781,6 @@ impl Render for RecordBar {
                     Button::new("start", words.begin())
                         .icon(Icon::Record)
                         .tone(Tone::Danger)
-                        .size(ButtonSize::Large)
                         .on_click(start),
                 )
                 .child(ToolButton::new("cancel", Icon::Close, words.cancel(), stop))

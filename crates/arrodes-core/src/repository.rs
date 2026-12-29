@@ -22,6 +22,11 @@ pub trait LibraryRepository: Send + Sync {
     fn remove(&self, path: &Path) -> PortResult<()>;
     /// Gives a file or a folder another name in the same folder; the ending stays. Never over another one. Tells its new path.
     fn rename(&self, path: &Path, name: &str) -> PortResult<PathBuf>;
+    /// Copies a folder with the files in it. Nothing may be at the new place yet.
+    ///
+    /// # Errors
+    /// When the disk is full, or something cannot be read; what was copied until then is gone again.
+    fn copy_folder(&self, from: &Path, to: &Path) -> PortResult<()>;
     /// The size of a file; zero for one that is not there.
     fn size(&self, path: &Path) -> u64;
     /// How many files a folder holds.

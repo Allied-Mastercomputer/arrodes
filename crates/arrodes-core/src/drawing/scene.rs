@@ -7,20 +7,17 @@ use kurbo::{Affine, BezPath, Circle, Ellipse, ParamCurveNearest, PathEl, Point, 
 use perfect_freehand::{get_stroke, InputPoint, StrokeOptions};
 
 use super::mark::{
-    ArrowLook, Boldness, Colour, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, TextLook,
+    Align, ArrowLook, Colour, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style, TextLook, Typeface,
 };
 use crate::bitmap::Bitmap;
 use crate::reshape::Block;
 
-/// The corners of rounded shapes, in pixels of the picture.
+/// The corners of the rounded ground of words, in pixels of the picture.
 const ROUND: f64 = 10.0;
 /// Words keep this far from the edge of their ground.
 pub const ROOM: Vec2 = Vec2::new(12.0, 6.0);
 /// How exactly curves are followed.
 const FINE: f64 = 0.1;
-/// How dark everything around a stressed place becomes.
-#[allow(clippy::cast_lossless, reason = "a constant cannot be made with From")]
-const DARK: f64 = INK.dim_strength as f64;
 /// How much a highlighter covers.
 #[allow(clippy::cast_lossless, reason = "a constant cannot be made with From")]
 const HIGHLIGHT: f64 = INK.highlight as f64;
@@ -43,6 +40,16 @@ pub struct Writing {
 pub trait Writer: Send + Sync {
     /// `height` is that of the letters, in pixels of the picture.
     fn write(&self, text: &str, height: f64) -> Writing;
+
+    /// The same with another typeface, and with its lines at another side.
+    fn write_with(&self, text: &str, height: f64, _typeface: Typeface, _align: Align) -> Writing {
+        self.write(text, height)
+    }
+
+    /// The names of the typefaces of this machine, in their order.
+    fn families(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// The name of its typeface, for a field that has to stand exactly over its words.
     fn family(&self) -> Option<&str> {
@@ -76,6 +83,8 @@ pub enum Paint {
     Hidden {
         look: HideLook,
         area: Rect,
+        /// How large the blocks are.
+        grain: f64,
     },
     /// What lies below is seen twice as large there.
     Larger {
@@ -168,14 +177,14 @@ fn pen_stroke(points: &[Point], width: f64) -> BezPath {
 
 /// How large a text is with the room around it.
 #[must_use]
-pub fn text_size(writer: &dyn Writer, text: &str, boldness: Boldness) -> Size {
-    writer.write(text, boldness.words()).size + (ROOM * 2.0).to_size()
+pub fn text_size(writer: &dyn Writer, text: &str, style: &Style) -> Size {
+    writer.write_with(text, style.words, style.typeface, style.align).size + (ROOM * 2.0).to_size()
 }
 
-/// How large a round sign is.
+/// How large a round sign is whose words have this height.
 #[must_use]
-pub fn sign_size(boldness: Boldness) -> Size {
-    let side = boldness.words() * 1.8;
+pub fn sign_size(words: f64) -> Size {
+    let side = words * 1.8;
     Size::new(side, side)
 }
 
@@ -227,20 +236,27 @@ pub fn paints(mark: &Mark, writer: &dyn Writer) -> Vec<Paint> {
         return Vec::new();
     }
     let (style, mut pot) = (mark.style, Pot { mark, paints: Vec::new() });
-    let width = style.boldness.line();
+    let width = style.line;
     match &mark.kind {
         Kind::Shape { look, block } => {
             let rect = around_zero(block.size);
             // the line lies inside of the rectangle that was drawn
             let inner = rect.inset(-(width / 2.0).min(rect.width().min(rect.height()) / 2.0));
             let place = standing(block);
-            match look {
-                ShapeLook::Filled => pot.surface(place * path(rect), style.colour),
-                ShapeLook::Box => pot.line(place * path(inner), width, style.dashed),
-                ShapeLook::Rounded => {
-                    pot.line(place * path(RoundedRect::from_rect(inner, ROUND)), width, style.dashed);
+            let shape = match look {
+                ShapeLook::Filled => {
+                    pot.surface(place * path(rect), style.colour);
+                    None
                 }
-                ShapeLook::Ellipse => pot.line(place * path(Ellipse::from_rect(inner)), width, style.dashed),
+                ShapeLook::Box => Some(path(inner)),
+                ShapeLook::Rounded => Some(path(RoundedRect::from_rect(inner, style.corners))),
+                ShapeLook::Ellipse => Some(path(Ellipse::from_rect(inner))),
+            };
+            if let Some(shape) = shape.map(|shape| place * shape) {
+                if let Some(inside) = style.inside {
+                    pot.surface(shape.clone(), inside);
+                }
+                pot.line(shape, width, style.dashed);
             }
         }
         Kind::Line { from, to } => pot.line(shaft(*from, *to, None).0, width, style.dashed),
@@ -261,7 +277,7 @@ pub fn paints(mark: &Mark, writer: &dyn Writer) -> Vec<Paint> {
             pot.paints.push(Paint::Surface { path, colour: style.colour, opacity });
         }
         Kind::Text { look, text, block } => {
-            let writing = writer.write(text, style.boldness.words());
+            let writing = writer.write_with(text, style.words, style.typeface, style.align);
             let on_ground = if style.colour.is_light() { INK_ON_LIGHT } else { WHITE };
             let (rect, place) = (around_zero(block.size), standing(block));
             match look {
@@ -291,7 +307,9 @@ pub fn paints(mark: &Mark, writer: &dyn Writer) -> Vec<Paint> {
         Kind::Hide { look: HideLook::Black, block } => {
             pot.surface(standing(block) * path(around_zero(block.size)), BLACK);
         }
-        Kind::Hide { look, block } => pot.paints.push(Paint::Hidden { look: *look, area: straight(block) }),
+        Kind::Hide { look, block } => {
+            pot.paints.push(Paint::Hidden { look: *look, area: straight(block), grain: style.grain });
+        }
         Kind::Stress { look: StressLook::Magnifier, block } => {
             let area = Ellipse::from_rect(straight(block));
             pot.paints.push(Paint::Larger { area });
@@ -346,7 +364,8 @@ fn shadow(paints: &[Paint], mark: &Mark) -> Vec<Paint> {
 #[must_use]
 pub fn veil<'a>(marks: impl IntoIterator<Item = &'a Mark>, whole: Rect) -> Option<Paint> {
     let mut veil = path(whole);
-    let mut any = false;
+    // one veil lies over everything, as dark as the darkest wants it
+    let mut dark: Option<f64> = None;
     for mark in marks.into_iter().filter(|mark| !mark.hidden) {
         let Kind::Stress { look, block } = &mark.kind else { continue };
         let area = straight(block);
@@ -355,11 +374,11 @@ pub fn veil<'a>(marks: impl IntoIterator<Item = &'a Mark>, whole: Rect) -> Optio
             StressLook::DimRound => path(Ellipse::from_rect(area)),
             StressLook::Magnifier => continue,
         };
-        any = true;
+        dark = Some(dark.unwrap_or_default().max(mark.style.dark));
         // the other way round, so that it is cut out
         veil.extend(hole.reverse_subpaths());
     }
-    any.then_some(Paint::Surface { path: veil, colour: DIM, opacity: DARK })
+    dark.map(|opacity| Paint::Surface { path: veil, colour: DIM, opacity })
 }
 
 /// Whether a press at `at` is meant for this mark. A frame is taken by its line, a filled thing by its surface.
@@ -371,7 +390,7 @@ pub fn is_at(mark: &Mark, at: Point, reach: f64) -> bool {
     let near = |path: &BezPath, width: f64| {
         path.segments().any(|segment| segment.nearest(at, FINE).distance_sq.sqrt() <= reach + width / 2.0)
     };
-    let width = mark.style.boldness.line();
+    let width = mark.style.line;
     match &mark.kind {
         Kind::Line { from, to } => near(&shaft(*from, *to, None).0, width),
         Kind::Arrow { from, to, bend, .. } => near(&shaft(*from, *to, *bend).0, width),
@@ -384,7 +403,7 @@ pub fn is_at(mark: &Mark, at: Point, reach: f64) -> bool {
             let width = if *highlighter { width * 4.0 } else { width };
             near(&path, width) || points.first().is_some_and(|point| point.distance(at) <= reach + width / 2.0)
         }
-        Kind::Shape { look, block } if *look != ShapeLook::Filled => {
+        Kind::Shape { look, block } if *look != ShapeLook::Filled && mark.style.inside.is_none() => {
             let rect = around_zero(block.size);
             let line = if *look == ShapeLook::Ellipse { path(Ellipse::from_rect(rect)) } else { path(rect) };
             near(&(standing(block) * line), width)
@@ -428,6 +447,17 @@ mod tests {
         // the corner of the rectangle is not on the ellipse
         let corner = Point::new(102.0, 102.0);
         assert!(!is_at(&shape(ShapeLook::Ellipse), corner, 4.0) && is_at(&shape(ShapeLook::Box), corner, 4.0));
+    }
+
+    #[test]
+    fn a_shape_with_a_colour_inside_is_painted_below_its_line_and_taken_everywhere() {
+        let mut shape = shape(ShapeLook::Rounded);
+        assert!(!is_at(&shape, Point::new(200.0, 150.0), 3.0));
+        let inside = Colour([1, 2, 3]);
+        shape.style.inside = Some(inside);
+        assert!(is_at(&shape, Point::new(200.0, 150.0), 3.0));
+        let made = paints(&shape, &Squares);
+        assert!(matches!(&made[..], [Paint::Surface { colour, .. }, Paint::Line { .. }] if *colour == inside), "{made:?}");
     }
 
     #[test]

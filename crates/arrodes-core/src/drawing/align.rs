@@ -200,7 +200,7 @@ pub fn to_grid(point: Point, step: f64) -> Point {
     Point::new((point.x / step).round() * step, (point.y / step).round() * step)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Edge {
     Start,
     Middle,

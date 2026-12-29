@@ -32,7 +32,8 @@ SOFTWARE.
 ## OpenScreen
 
 `crates/arrodes-linux` follows its Linux capture helper for the calls of the screen cast portal and for reading the
-input devices. https://github.com/getopenscreen/openscreen
+input devices, and `crates/arrodes-core/src/stretch.rs` its way of changing the speed of sound without its pitch.
+https://github.com/getopenscreen/openscreen
 
 MIT License. Copyright (c) 2025 Siddharth Vaddem. Copyright (c) 2025-2026 OpenScreen contributors.
 

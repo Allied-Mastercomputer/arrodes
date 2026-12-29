@@ -13,6 +13,7 @@ use arrodes_common::easel;
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::cue::Cue;
+use arrodes_core::drawing::hand::Hand;
 use arrodes_core::drawing::work::Work;
 use arrodes_core::export::ExportPlan;
 use arrodes_core::health::{self, Disk, Watch};
@@ -38,6 +39,8 @@ pub use live::{face_in, Choice};
 /// The replay runs all day, so it asks less of the machine.
 const REPLAY_BPS: u32 = 4_000_000;
 const REPLAY_FPS: u32 = 15;
+/// For a video whose rate cannot be known.
+const USUAL_RATE: u32 = 30;
 /// A video this old is offered to be deleted.
 const OLD: Duration = Duration::from_hours(24 * 90);
 
@@ -144,6 +147,8 @@ pub enum StudioEvent {
     NotStarted(String),
     /// What can be recorded is to be seen in a list of small pictures.
     PreviewsWanted(Source, Option<Program>),
+    /// The folder in which a video is edited.
+    ReadyToEdit(PathBuf),
     PickingStarted(Picking),
     PickingEnded(PickingEnd),
     /// The count before a picture has moved on or ended.
@@ -181,6 +186,10 @@ pub enum StudioEvent {
     OpenRequested,
     LibraryRequested,
     SettingsRequested,
+    EditPictureRequested,
+    EditVideoRequested,
+    /// The running recording is to go, and with `again` a new one takes its place.
+    LossRequested { again: bool },
     QuitRequested,
 }
 
@@ -260,6 +269,10 @@ pub struct Studio {
     entries: Vec<Entry>,
     /// The recordings that were cut off the last time and are whole again.
     rescued: Vec<PathBuf>,
+    /// How was drawn last, for the next picture.
+    last_hand: Option<Hand>,
+    /// Whether the own windows are kept out of what is recorded now.
+    kept_out: bool,
     /// Files on their way to the bin, the oldest first.
     leaving: Vec<(Vec<PathBuf>, Task<()>)>,
     /// The window that was in front when the capture began, for the name of the file.
@@ -267,6 +280,8 @@ pub struct Studio {
     target: Target,
     /// While a new hotkey is being typed, the old ones do nothing.
     typing_hotkey: bool,
+    /// What the tray offers now.
+    menus: TrayMenus,
     /// The files that were given a name in this run, so that no two get the same one.
     promised: RefCell<HashSet<PathBuf>>,
     /// What goes to the clipboard, in the order it was asked for.
@@ -329,10 +344,13 @@ impl Studio {
             watching: None,
             entries: Vec::new(),
             rescued: Vec::new(),
+            last_hand: None,
+            kept_out: false,
             leaving: Vec::new(),
             front: None,
             target: Target::default(),
             typing_hotkey: false,
+            menus: TrayMenus::default(),
             promised: RefCell::default(),
             copies: Turns::default(),
             dragging: false,
@@ -351,7 +369,8 @@ impl Studio {
             _poll: poll,
         };
         studio.refused = studio.shell.set_hotkeys(&studio.settings.hotkeys);
-        let words = studio.shell.set_words(studio.words().tray());
+        studio.menus = studio.words().tray(&studio.settings, false);
+        let words = studio.shell.set_menus(studio.menus.clone());
         // nobody listens yet
         studio.early = problem.into_iter().chain(words.err().map(|error| error.to_string())).collect();
         studio.rescue_cut_off(cx);
@@ -409,6 +428,15 @@ impl Studio {
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    #[must_use]
+    pub fn last_hand(&self) -> Option<&Hand> {
+        self.last_hand.as_ref()
+    }
+
+    pub fn keep_hand(&mut self, hand: Hand) {
+        self.last_hand = Some(hand);
     }
 
     /// Whether this one was cut off by a crash and rescued when the app began.
@@ -784,10 +812,16 @@ impl Studio {
         let (files, file) = (self.system.files.clone(), path.clone());
         Self::work(
             cx,
-            move || files.load_picture(&path),
-            |_, picture, cx| {
-                if let Some(picture) = Self::report(picture, cx) {
-                    let work = Box::new(Work::of_picture(picture));
+            move || {
+                if library::is_layered(&path) {
+                    files.load_layers(&path)
+                } else {
+                    files.load_picture(&path).map(Work::of_picture)
+                }
+            },
+            |_, work, cx| {
+                if let Some(work) = Self::report(work, cx) {
+                    let work = Box::new(work);
                     cx.emit(StudioEvent::Captured { work, file: Some(file), edit: true });
                 }
             },
@@ -805,6 +839,39 @@ impl Studio {
                 Self::answer(studio.words().copied_no_file(), Next::Nothing, cx);
             }
         });
+    }
+
+    /// Writes a drawing to the file the person chose: with its layers, or as one flat picture. `then` hears whether it is there.
+    pub fn save_work_as(
+        &mut self,
+        work: &Work,
+        path: PathBuf,
+        cx: &mut Context<'_, Self>,
+        then: impl FnOnce(bool, &mut Context<'_, Self>) + 'static,
+    ) {
+        let (system, work) = (self.system.clone(), work.clone());
+        let folder = path.parent().map(Path::to_owned).unwrap_or_default();
+        let job = move || {
+            if library::is_layered(&path) {
+                system.files.save_layers(&work, &path)
+            } else {
+                system.files.save_picture(&easel::render(&work, &*system.writer), &path)
+            }
+        };
+        Self::work(cx, job, move |studio, saved, cx| {
+            let saved = Self::report(saved, cx).is_some();
+            if saved {
+                Self::answer(studio.words().picture_saved(), Next::Folder(folder), cx);
+                studio.refresh_library(cx);
+            }
+            then(saved, cx);
+        });
+    }
+
+    /// Where a new picture is kept when nobody gave it a name.
+    #[must_use]
+    pub fn picture_path(&self) -> PathBuf {
+        self.new_path(if self.settings.jpeg { "jpg" } else { "png" })
     }
 
     /// Writes the picture into the folder as a new file and says which.
@@ -935,7 +1002,12 @@ impl Studio {
         if self.recording.session.is_idle() {
             self.recording = Recording::default();
             self.set_source(source, cx);
-            self.begin(Purpose::Video, cx);
+            if source == Source::Tab {
+                // there is nothing to point at on the screen: the browser is chosen, and the tab in it
+                cx.emit(StudioEvent::PreviewsWanted(source, None));
+            } else {
+                self.begin(Purpose::Video, cx);
+            }
             cx.emit(StudioEvent::RecordingChanged);
         }
     }
@@ -986,6 +1058,7 @@ impl Studio {
 
     /// Does what the state of the recording asks for. Every change of the state ends here.
     fn follow(&mut self, effect: Effect, cx: &mut Context<'_, Self>) {
+        self.keep_own_windows_out();
         match effect {
             Effect::Nothing => {}
             Effect::Start => self.open_take(cx),
@@ -996,8 +1069,19 @@ impl Studio {
             }
             Effect::Finish => self.close_take(cx),
         }
+        self.show_menus(cx);
         self.show_in_tray();
         cx.emit(StudioEvent::RecordingChanged);
+    }
+
+    /// The bar and the other windows are not in the video, and other programs can take pictures of them as soon as it is over.
+    fn keep_own_windows_out(&mut self) {
+        // a tab comes from the browser, which sees none of them
+        let screen = !self.recording.session.is_idle() && !self.records_tab();
+        let records = screen || self.settings.replay;
+        if std::mem::replace(&mut self.kept_out, records) != records {
+            self.system.own_windows.set_recorded(records);
+        }
     }
 
     fn open_take(&mut self, cx: &mut Context<'_, Self>) {
@@ -1165,6 +1249,75 @@ impl Studio {
         });
     }
 
+    /// Makes a finished video ready to be edited, wherever it comes from. The file itself is not touched: what is done with it is
+    /// kept in a folder beside the recordings, and one that was begun before is gone on with.
+    pub fn edit_video(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        let (films, library) = (self.system.films.clone(), self.system.library.clone());
+        let videos = self.video_folder().to_owned();
+        let job = move || -> PortResult<PathBuf> {
+            let projects = library.all(std::slice::from_ref(&videos)).into_iter();
+            let begun = projects.filter(|entry| entry.kind == Kind::Project).map(|entry| entry.path).find(|folder| {
+                let text = library.read_text(&Project::file(folder)).ok();
+                text.and_then(|text| Project::from_text(&text)).is_some_and(|known| known.source.as_ref() == Some(&path))
+            });
+            if let Some(folder) = begun {
+                return Ok(folder);
+            }
+            let film = films.open(&path)?;
+            let fps = films.rate(&path).unwrap_or(USUAL_RATE);
+            let length = arrodes_core::project::millis(film.length);
+            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let project = Project::of_video(path, (film.width, film.height), fps, length);
+            let folder = library.free_path(&videos, &name, "");
+            library.save_text(&Project::file(&folder), &project.to_text())?;
+            Ok(folder)
+        };
+        Self::work(cx, job, |studio, folder, cx| {
+            if let Some(folder) = Self::report(folder, cx) {
+                cx.emit(StudioEvent::ReadyToEdit(folder));
+                studio.refresh_library(cx);
+            }
+        });
+    }
+
+    /// Keeps a recording once more beside itself, the way it is edited now.
+    pub fn copy_project(&mut self, folder: PathBuf, project: Project, cx: &mut Context<'_, Self>) {
+        let library = self.system.library.clone();
+        let job = move || -> PortResult<PathBuf> {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let to = library.free_path(folder.parent().unwrap_or(&folder), &name, "");
+            library.copy_folder(&folder, &to)?;
+            library.save_text(&Project::file(&to), &project.to_text())?;
+            Ok(to)
+        };
+        Self::work(cx, job, |studio, copy, cx| {
+            if let Some(copy) = Self::report(copy, cx) {
+                let name = copy.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                Self::answer(studio.words().copy_saved(&name), Next::Nothing, cx);
+                studio.refresh_library(cx);
+            }
+        });
+    }
+
+    /// Tells `then` the rate a video was recorded at, when that can be known.
+    pub fn read_rate(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<'_, Self>,
+        then: impl FnOnce(u32, &mut Context<'_, Self>) + 'static,
+    ) {
+        let films = self.system.films.clone();
+        Self::work(
+            cx,
+            move || films.rate(&path),
+            |_, rate, cx| {
+                if let Some(rate) = rate {
+                    then(rate, cx);
+                }
+            },
+        );
+    }
+
     /// Writes a video the way `plan` says, copies the new file and tells its path to `then`.
     pub fn export(
         &mut self,
@@ -1213,8 +1366,27 @@ impl Studio {
 
     /// The tray shows whenever the screen is being recorded, also for the last moments.
     fn show_in_tray(&mut self) {
-        let recording = self.recording.session.recorded(Instant::now()).is_some();
-        self.shell.set_recording(recording || self.settings.replay);
+        let recorded = self.recording.session.recorded(Instant::now());
+        self.shell.set_state(match recorded {
+            Some(_) => TrayState::Recording,
+            None if self.settings.replay => TrayState::Keeping,
+            None => TrayState::Waiting,
+        });
+        if let Some(length) = recorded {
+            let seconds = length.as_secs();
+            let title = self.words().recording_for(&format!("{}:{:02}", seconds / 60, seconds % 60));
+            self.shell.tell_recorded(&title);
+        }
+    }
+
+    /// Gives the tray its menus again when what they say has changed: the language, a hotkey, or whether it is paused.
+    fn show_menus(&mut self, cx: &mut Context<'_, Self>) {
+        let menus = self.words().tray(&self.settings, self.recording.session.is_paused());
+        if menus != self.menus {
+            self.menus = menus.clone();
+            let shown = self.shell.set_menus(menus);
+            Self::report(shown, cx);
+        }
     }
 
     /// Starts or stops keeping, whatever the settings now ask for.
@@ -1673,10 +1845,7 @@ impl Studio {
                 take.change_rate(self.settings.fps);
             }
         }
-        if language {
-            let words = self.shell.set_words(self.words().tray());
-            Self::report(words, cx);
-        }
+        self.show_menus(cx);
         if login {
             let set = self.shell.set_open_at_login(self.settings.open_at_login);
             Self::report(set, cx);
@@ -1710,6 +1879,7 @@ impl Studio {
     pub fn set_hotkey(&mut self, deed: Deed, keys: String, cx: &mut Context<'_, Self>) -> Result<(), Deed> {
         self.settings.hotkeys.set(deed, keys)?;
         self.refused = self.shell.set_hotkeys(&self.settings.hotkeys);
+        self.show_menus(cx);
         self.save_settings(cx);
         cx.emit(StudioEvent::SettingsChanged);
         if !self.refused.contains(&deed) && !self.settings.hotkeys.get(deed).is_empty() {
@@ -1723,12 +1893,21 @@ impl Studio {
     pub fn reset_hotkeys(&mut self, cx: &mut Context<'_, Self>) {
         self.settings.hotkeys = Hotkeys::default();
         self.refused = self.shell.set_hotkeys(&self.settings.hotkeys);
+        self.show_menus(cx);
         self.save_settings(cx);
         cx.emit(StudioEvent::SettingsChanged);
     }
 
+    #[must_use]
+    pub fn is_typing_hotkey(&self) -> bool {
+        self.typing_hotkey
+    }
+
     pub fn set_typing_hotkey(&mut self, typing: bool) {
-        self.typing_hotkey = typing;
+        if self.typing_hotkey != typing {
+            self.typing_hotkey = typing;
+            self.shell.rest_hotkeys(typing);
+        }
     }
 
     fn save_settings(&mut self, cx: &mut Context<'_, Self>) {
@@ -1746,12 +1925,26 @@ impl Studio {
                 Call::Open => cx.emit(StudioEvent::OpenRequested),
                 Call::Library => cx.emit(StudioEvent::LibraryRequested),
                 Call::Settings => cx.emit(StudioEvent::SettingsRequested),
+                Call::EditPicture => cx.emit(StudioEvent::EditPictureRequested),
+                Call::EditVideo => cx.emit(StudioEvent::EditVideoRequested),
+                Call::Folder => {
+                    let folder = self.video_folder().to_owned();
+                    self.show(&folder, cx);
+                }
+                // what was recorded so far is lost by both, so it is asked first
+                Call::StartAgain => cx.emit(StudioEvent::LossRequested { again: true }),
+                Call::ThrowAway => cx.emit(StudioEvent::LossRequested { again: false }),
                 Call::Quit => cx.emit(StudioEvent::QuitRequested),
                 Call::Escape => self.escape(cx),
             }
         }
         let now = Instant::now();
         let effect = self.recording.session.tick(now);
+        self.keep_own_windows_out();
+        // the browser is still opening, or the person looks for the tab
+        if self.waits_for_tab() {
+            self.recording.session.hold_at_the_start(now);
+        }
         let session = &self.recording.session;
         let seconds = (session.countdown(now), session.recorded(now).map(|length| length.as_secs()));
         if effect != Effect::Nothing {
@@ -1760,6 +1953,7 @@ impl Studio {
             if seconds.0.is_some() {
                 self.cue(Cue::Tick);
             }
+            self.show_in_tray();
             cx.emit(StudioEvent::RecordingChanged);
         }
         self.told = seconds;
@@ -1825,7 +2019,13 @@ impl Studio {
     /// A new file in the folder of its kind, named the way the settings say. Steps, a folder of their own, have no
     /// extension and stand with the pictures.
     fn new_path(&self, extension: &str) -> PathBuf {
-        let folder = if matches!(extension, "mp4" | "gif") { self.video_folder() } else { self.picture_folder() };
+        self.new_path_in(None, extension)
+    }
+
+    /// The same in another folder, when one was chosen.
+    fn new_path_in(&self, folder: Option<&Path>, extension: &str) -> PathBuf {
+        let videos = matches!(extension, "mp4" | "gif");
+        let folder = folder.unwrap_or(if videos { self.video_folder() } else { self.picture_folder() });
         let time = crate::clock::stamp();
         let name = match (self.settings.naming, &self.front) {
             (Naming::WindowAndTime, Some(front)) => {

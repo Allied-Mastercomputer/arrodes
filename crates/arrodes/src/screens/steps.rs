@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, ButtonSize, Chip, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar,
+    Button, Chip, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar,
     WindowFrame, WindowPanel, WindowStage,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -175,7 +175,7 @@ impl Render for StepsScreen {
         };
         // the first press is what the window is for; more steps are only an offer
         let tone = if recording || empty { Tone::Danger } else { Tone::Secondary };
-        let record = record.tone(tone).size(ButtonSize::Large).on_click(act(cx, move |screen: &mut Self, _, cx| {
+        let record = record.tone(tone).on_click(act(cx, move |screen: &mut Self, _, cx| {
             screen.studio.update(cx, |studio, cx| {
                 if recording {
                     studio.stop_steps(cx);
@@ -202,7 +202,6 @@ impl Render for StepsScreen {
                 Button::new("save", words.save())
                     .icon(Icon::Download)
                     .tone(Tone::Secondary)
-                    .size(ButtonSize::Large)
                     .disabled(empty)
                     .on_click(act(cx, |screen: &mut Self, _, cx| {
                         let machine = screen.machine;
@@ -213,7 +212,6 @@ impl Render for StepsScreen {
                 Button::new("copy", if self.copied { words.copied() } else { words.copy_markdown() })
                     .icon(Icon::Copy)
                     .tone(Tone::Accent)
-                    .size(ButtonSize::Large)
                     .disabled(empty)
                     .on_click(act(cx, |screen: &mut Self, _, cx| {
                         let machine = screen.machine;

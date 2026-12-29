@@ -48,14 +48,14 @@ pub fn field(view: View, mark: &Mark, state: &Entity<TextareaState>, writer: &dy
     // words stand at the left inside of their room, those of a sign in its middle
     let (letters, inside) = match &mark.kind {
         Kind::Sign { block, .. } => (block.size.width / 2.0, None),
-        _ => (mark.style.boldness.words(), Some(ROOM)),
+        _ => (mark.style.words, Some(ROOM)),
     };
     let line = writer.write(" ", letters).size.height;
     let above = inside.map_or((of_mark.height() - line) / 2.0, |inside| inside.y);
     let beside = inside.map_or(0.0, |inside| inside.x);
     let room = bounds(view, of_mark.inset((-beside, -above)));
     let mut field = WordsField::new(state, room, view.length(narrow(letters)), view.length(narrow(line)));
-    if let Some(family) = writer.family() {
+    if let Some(family) = mark.style.typeface.family.or(writer.family()) {
         field = field.family(family.to_owned());
     }
     if inside.is_none() { field.centered() } else { field }.into_any_element()
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn what_hides_a_place_follows_the_picture_below_it() {
         let (mut inks, picture) = (Inks::default(), picture());
-        let hidden = || Paint::Hidden { look: HideLook::Blur, area: Rect::new(20.0, 5.0, 60.0, 25.0) };
+        let hidden = || Paint::Hidden { look: HideLook::Blur, area: Rect::new(20.0, 5.0, 60.0, 25.0), grain: 12.0 };
         let below = |x: f64| at(&picture, Affine::translate((x, 5.0)) * Affine::scale_non_uniform(40.0, 20.0));
         inks.follow(&Bitmap::filled(300, 300, [255; 4]), &[below(10.0), hidden()], true);
         let of = |inks: &Inks| inks.made.last().map(|made| made.of.clone());

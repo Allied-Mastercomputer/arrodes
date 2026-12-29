@@ -3,14 +3,15 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, ButtonSize, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, SizePicker, SliderRow,
+    Button, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, NumberField, SizePicker, SliderRow,
     Swatches, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarRule, ToolbarSeparator,
 };
 use am_tokens::window::PENS as INKS;
 use arrodes_core::drawing::align::{Axis, Edge};
 use arrodes_core::drawing::hand::{Hand, PenTool, ShapeTool, SignTool, Tool};
 use arrodes_core::drawing::mark::{
-    ArrowLook, Boldness, Colour, HideLook, Kind, PictureLook, ShapeLook, Sign, StressLook, Style, TextLook,
+    ArrowLook, Colour, HideLook, Kind, PictureLook, ShapeLook, Sign, StressLook, Style, TextLook, LINES, LINE_ROOM, WORDS,
+    WORDS_ROOM,
 };
 use arrodes_core::drawing::scene::Writer;
 use gpui_kit::{
@@ -22,7 +23,7 @@ use super::support::{act, change};
 use crate::words::Words;
 
 /// The colours that are offered; any other can be mixed.
-fn colours() -> [Colour; INKS.len()] {
+pub fn colours() -> [Colour; INKS.len()] {
     INKS.map(|(_, pen)| Colour::of(pen))
 }
 
@@ -45,6 +46,14 @@ pub trait Drawn: Sized + 'static {
     /// What the bar says while nothing is in hand.
     fn nothing_in_hand(&self, words: Words) -> &'static str {
         words.nothing_chosen()
+    }
+    /// Whether there is room for everything about a mark beside the drawing; else a short menu has to do.
+    fn has_details(&self) -> bool {
+        false
+    }
+    /// Whether there is time to mix a colour. While something is recorded only the usual ones are offered.
+    fn mixes_colours(&self) -> bool {
+        true
     }
     /// Something was drawn or changed.
     fn touched(&mut self, cx: &mut Context<'_, Self>);
@@ -403,21 +412,32 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
             view.restyle(|style| style.colour = colour, cx);
         });
         let own = act(cx, |view: &mut T, _, cx| toggle(view, Open::Colour, cx));
-        bar = bar.child(ToolbarSeparator).child(Swatches::new(swatches, known.unwrap_or(INKS.len()), pick)).child(
-            ToolButton::new("own-colour", Icon::Palette, words.own_colour(), own)
-                .pressed(open == Some(Open::Colour) || known.is_none()),
-        );
+        let own = ToolButton::new("own-colour", Icon::Palette, words.own_colour(), own)
+            .pressed(open == Some(Open::Colour) || known.is_none());
+        bar = bar
+            .child(ToolbarSeparator)
+            .child(Swatches::new(swatches, known.unwrap_or(INKS.len()), pick))
+            .children(view.mixes_colours().then_some(own));
         if about != About::Fill {
-            bar = bar.child(ToolbarSeparator).child(sizes(about, style.boldness, cx));
+            let worded = matches!(about, About::Text | About::Sign);
+            bar = bar
+                .child(ToolbarSeparator)
+                .children((!worded).then(|| thickness(&style, cx)))
+                .child(size_in_numbers(worded, &style, words, cx));
         }
     }
     if one.is_some() {
         let remove = act(cx, |view: &mut T, _, cx| view.edit(|hand| hand.sheet.remove_chosen(), cx));
         let more = act(cx, |view: &mut T, _, cx| toggle(view, Open::More, cx));
+        let (icon, name) = if view.has_details() {
+            (Icon::Gear, words.everything_about())
+        } else {
+            (Icon::Ellipsis, words.more_about())
+        };
         bar = bar
             .child(ToolbarSeparator)
             .child(ToolButton::new("remove", Icon::Trash, words.remove(), remove))
-            .child(ToolButton::new("more", Icon::Ellipsis, words.more_about(), more).pressed(open == Some(Open::More)));
+            .child(ToolButton::new("more", icon, name, more).pressed(open == Some(Open::More)));
     }
     bar
 }
@@ -428,19 +448,33 @@ fn toggle<T: Drawn>(view: &mut T, what: Open, cx: &mut Context<'_, T>) {
     cx.notify();
 }
 
-fn sizes<T: Drawn>(about: About, now: Boldness, cx: &Context<'_, T>) -> SizePicker {
-    let chosen = at(&Boldness::ALL, now);
+/// The four usual lines, to be seen before they are chosen. One between them has its number only.
+fn thickness<T: Drawn>(now: &Style, cx: &Context<'_, T>) -> SizePicker {
     let pick = change(cx, |view: &mut T, to: &usize, _, cx| {
-        let boldness = Boldness::ALL[*to];
-        view.restyle(|style| style.boldness = boldness, cx);
+        let line = LINES[*to];
+        view.restyle(|style| style.line = line, cx);
     });
-    if matches!(about, About::Text | About::Sign) {
-        SizePicker::words("size", Boldness::ALL.len(), chosen, pick)
+    #[allow(clippy::cast_possible_truncation, reason = "a line is a few pixels wide")]
+    let lines = LINES[..4].iter().map(|line| Pixels::from(*line as f32));
+    let chosen = LINES[..4].iter().position(|line| (line - now.line).abs() < 0.5).unwrap_or(usize::MAX);
+    SizePicker::lines("size", lines, chosen, pick)
+}
+
+/// How thick the lines or how high the words are, as a number.
+fn size_in_numbers<T: Drawn>(worded: bool, now: &Style, words: Words, cx: &Context<'_, T>) -> NumberField {
+    let set = change(cx, move |view: &mut T, to: &f32, _, cx| {
+        let to = f64::from(*to);
+        view.restyle(|style| *(if worded { &mut style.words } else { &mut style.line }) = to, cx);
+    });
+    let (name, value, room, usual) = if worded {
+        (words.size_of_the_text(), now.words, WORDS_ROOM, &WORDS[..])
     } else {
-        #[allow(clippy::cast_possible_truncation, reason = "a line is a few pixels wide")]
-        let lines = Boldness::ALL.map(|boldness| Pixels::from(boldness.line() as f32));
-        SizePicker::lines("size", lines, chosen, pick)
-    }
+        (words.thickness(), now.line, LINE_ROOM, &LINES[..])
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "some hundred pixels at most")]
+    let short = |size: f64| size.round() as f32;
+    NumberField::new("size-number", name, short(value), (short(room.0), short(room.1)), set)
+        .presets(usual.iter().map(|size| short(*size)))
 }
 
 /// Several marks: they are put in line with each other.
@@ -473,7 +507,7 @@ fn several<T: Drawn>(count: usize, words: Words, cx: &Context<'_, T>) -> Toolbar
 
 /// What is open beside the bar: the menu about the mark, or the own colour.
 pub fn beside<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Option<AnyElement> {
-    let open = (*view.open())?;
+    let open = (*view.open()).filter(|open| *open != Open::More || !view.has_details())?;
     let width = Look::of(cx).part.popover_width;
     let content = match open {
         Open::More => more(view, words, cx)?.into_any_element(),
@@ -567,7 +601,6 @@ fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Floating
                 div().flex().child(
                     Button::new("pipette", words.take_it_from_the_picture())
                         .tone(Tone::Secondary)
-                        .size(ButtonSize::Large)
                         .icon(Icon::Pipette)
                         .wide()
                         .on_click(pipette),

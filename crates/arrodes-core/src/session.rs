@@ -62,6 +62,15 @@ impl Session {
         }
     }
 
+    /// Nothing is recorded yet although it has begun, as while the person looks for the tab: the time begins only after this.
+    pub fn hold_at_the_start(&mut self, now: Instant) {
+        match self {
+            Self::Running { since, before } => (*since, *before) = (now, Duration::ZERO),
+            Self::Paused { recorded } => *recorded = Duration::ZERO,
+            Self::Idle | Self::Counting { .. } | Self::Closing => {}
+        }
+    }
+
     pub fn toggle_pause(&mut self, now: Instant) -> Effect {
         match *self {
             Self::Running { since, before } => {
@@ -153,6 +162,19 @@ mod tests {
         assert_eq!(session.recorded(start + 60 * SECOND), Some(10 * SECOND));
         assert_eq!(session.toggle_pause(start + 60 * SECOND), Effect::Resume);
         assert_eq!(session.recorded(start + 65 * SECOND), Some(15 * SECOND));
+    }
+
+    #[test]
+    fn looking_for_the_tab_is_not_part_of_the_length() {
+        let start = Instant::now();
+        let mut session = Session::default();
+        session.begin(start, Duration::ZERO);
+        session.hold_at_the_start(start + 20 * SECOND);
+        assert_eq!(session.recorded(start + 20 * SECOND), Some(Duration::ZERO));
+        assert_eq!(session.recorded(start + 25 * SECOND), Some(5 * SECOND));
+        assert_eq!(session.stop(), Effect::Finish);
+        session.hold_at_the_start(start + 30 * SECOND);
+        assert_eq!(session, Session::Closing);
     }
 
     #[test]

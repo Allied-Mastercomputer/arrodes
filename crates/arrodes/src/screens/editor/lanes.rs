@@ -1,163 +1,339 @@
 //! The timeline: the parts of the recording over the length of the video, to be chosen, cut and pulled.
 
-use allied_gpui::{Icon, Look, NoteTone, PanelSide, Timeline, TimelineBlock, TimelineRow, TimelineWave, WindowPanel};
+use allied_gpui::{
+    Button, Icon, Look, NoteTone, PanelSide, Timeline, TimelineBlock, TimelineGrip, TimelineGuide, TimelineMark,
+    TimelineMove, TimelineRow, TimelineRuler, TimelineSeek, TimelineWave, Tone, WindowPanel,
+};
 use arrodes_core::project::{Edit, Happening, Stretch};
+use arrodes_core::timeline::{catch, drag, parting, stacks, step, Caught, Grip, Room, CLOSEST};
 use gpui_kit::{
-    canvas, div, img, prelude::FluentBuilder, App, Bounds, Context, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement, Pixels, Styled, StyledImage, Window,
+    canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, IntoElement, ObjectFit, ParentElement,
+    Pixels, Styled, StyledImage, Window,
 };
 
-use super::{Chosen, EditorScreen, Hold};
-use crate::screens::support::act;
+use super::{Chosen, EditorScreen, Group, Hold};
+use crate::screens::support::{act, exact, hint};
 use crate::words::Words;
 
-/// No block becomes shorter than this, in milliseconds.
-const LEAST: u64 = 200;
 /// So long keys and clicks are shown on the timeline, in milliseconds.
 const SHOWN: u64 = 1200;
 /// In a video that is more than so many times as long, their blocks are too narrow for words.
 const NARROW: u64 = 14;
+/// The steps between two times over the rows, in milliseconds; the first that leaves room for the words is taken.
+const TICKS: [u64; 14] =
+    [100, 200, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000];
+/// Pressing marks that lie on each other shows them so far apart, as a part of the width.
+const APART: f64 = 0.04;
 
-#[allow(clippy::cast_precision_loss, reason = "milliseconds of a video")]
-fn along(at: u64, length: u64) -> f32 {
-    at as f32 / length.max(1) as f32
+/// The times that stand over `span` milliseconds from `from` on, when each needs at least `room` of them.
+fn ticks(from: u64, span: u64, room: u64) -> (u64, Vec<u64>) {
+    let apart = TICKS.into_iter().find(|apart| *apart >= room).unwrap_or(TICKS[TICKS.len() - 1].max(room));
+    (apart, (from.div_ceil(apart)..=(from + span) / apart).map(|i| i * apart).collect())
+}
+
+/// Keys that a part of the timeline answered are not for the window as well.
+fn answered(free: bool, window: &Window, cx: &mut App) {
+    if free && !window.modifiers().alt {
+        cx.stop_propagation();
+    }
 }
 
 impl EditorScreen {
-    /// The moment of the video under a place in the window.
-    pub(super) fn time_at(&self, x: Pixels, cx: &App) -> u64 {
-        let start = self.lanes.origin.x + Look::of(cx).part.timeline_label;
-        let width = f32::from(self.lanes.right() - start).max(1.0);
-        let part = (f32::from(x - start) / width).clamp(0.0, 1.0);
+    /// How wide the rows are, without their names.
+    fn lanes_width(&self, cx: &App) -> f32 {
+        f32::from(self.lanes.size.width - Look::of(cx).part.timeline_label).max(1.0)
+    }
+
+    /// How much time so many pixels are.
+    fn time_of(&self, way: Pixels, cx: &App) -> u64 {
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             clippy::cast_precision_loss,
             reason = "milliseconds of a video"
         )]
-        let at = (part * self.length() as f32) as u64;
-        at
+        let time = (f32::from(way) / self.lanes_width(cx) * self.sight.span as f32) as u64;
+        time
     }
 
-    /// Where the chosen block begins and ends in the video.
-    fn chosen_span(&self) -> Option<(u64, u64)> {
-        let edit = &self.film.as_ref()?.project.edit;
-        let when = match self.chosen? {
-            Chosen::Clip(i) => return edit.clip_span(i),
+    /// So near something has to be to catch what is dragged. It is a way on the screen, so a closer look makes it finer.
+    pub(super) fn reach(&self, cx: &App) -> u64 {
+        self.time_of(Look::of(cx).density.inset, cx)
+    }
+
+    /// The length of one picture.
+    fn picture_length(&self) -> u64 {
+        1000_u64.div_ceil(u64::from(self.film.as_ref().map_or(1, |film| film.project.fps).max(1)))
+    }
+
+    /// The stretch of the recording that belongs to a block.
+    fn stretch_of(edit: &Edit, chosen: Chosen) -> Option<Stretch> {
+        Some(match chosen {
+            Chosen::Clip(i) => edit.clips.get(i)?.source,
             Chosen::Zoom(i) => edit.zooms.get(i)?.when,
             Chosen::Veil(i) => edit.veils.get(i)?.when,
             Chosen::Face(i) => edit.faces.get(i)?.when,
-        };
-        let spans = edit.shown_spans(when);
+            Chosen::Text(i) => edit.texts.get(i)?.when,
+        })
+    }
+
+    /// Where a block begins and ends in the video.
+    fn span_of(edit: &Edit, chosen: Chosen) -> Option<(u64, u64)> {
+        if let Chosen::Clip(i) = chosen {
+            return edit.clip_span(i);
+        }
+        let spans = edit.shown_spans(Self::stretch_of(edit, chosen)?);
         Some((spans.first()?.0, spans.last()?.1))
     }
 
-    fn press_lanes(&mut self, event: &MouseDownEvent, cx: &mut Context<'_, Self>) {
-        let start = self.lanes.origin.x + Look::of(cx).part.timeline_label;
-        if event.position.x < start {
-            return;
+    /// Every block, whatever it is.
+    fn blocks_of(edit: &Edit) -> impl Iterator<Item = Chosen> {
+        (0..edit.clips.len())
+            .map(Chosen::Clip)
+            .chain((0..edit.zooms.len()).map(Chosen::Zoom))
+            .chain((0..edit.veils.len()).map(Chosen::Veil))
+            .chain((0..edit.faces.len()).map(Chosen::Face))
+            .chain((0..edit.texts.len()).map(Chosen::Text))
+    }
+
+    /// The moments of the video something catches on: the marks, the ends of the other blocks and of the video, the red line.
+    fn near(&self, held: Option<Chosen>) -> Vec<u64> {
+        let Some(film) = &self.film else { return Vec::new() };
+        let edit = &film.project.edit;
+        let marks = film.events.iter().filter(|event| event.what == Happening::Mark);
+        let mut near: Vec<u64> = marks.filter_map(|event| edit.shown_at(event.at)).collect();
+        let others = Self::blocks_of(edit).filter(|block| Some(*block) != held);
+        near.extend(others.filter_map(|block| Self::span_of(edit, block)).flat_map(|(from, to)| [from, to]));
+        near.extend([0, edit.length()]);
+        near.extend(held.map(|_| self.at));
+        near
+    }
+
+    /// The same as moments of the recording, for a clip: pulling it moves everything behind it in the video.
+    fn near_in_recording(&self, clip: usize) -> Vec<u64> {
+        let Some(film) = &self.film else { return Vec::new() };
+        let edit = &film.project.edit;
+        let marks = film.events.iter().filter(|event| event.what == Happening::Mark).map(|event| event.at);
+        let others = Self::blocks_of(edit).filter(|block| *block != Chosen::Clip(clip));
+        let ends = others.filter_map(|block| Self::stretch_of(edit, block)).flat_map(|when| [when.from, when.to]);
+        marks.chain(ends).chain([0, film.project.length, self.source()]).collect()
+    }
+
+    /// The red line goes where the timeline says, or to what is near it.
+    fn seek_to(&mut self, to: TimelineSeek, keyed: bool, cx: &mut Context<'_, Self>) {
+        if !keyed {
+            self.hold = Some(Hold::Line);
         }
-        let at = self.time_at(event.position.x, cx);
-        let reach = self.time_at(start + Look::of(cx).density.inset_wide, cx);
-        self.hold = Some(match self.chosen_span() {
-            Some((from, _)) if at.abs_diff(from) <= reach => Hold::End { start: true },
-            Some((_, to)) if at.abs_diff(to) <= reach => Hold::End { start: false },
-            _ => Hold::Line,
-        });
-        match self.hold {
-            Some(Hold::End { .. }) => self.step(),
-            _ => self.seek(at, cx),
+        let reach = if to.free { 0 } else { self.reach(cx) };
+        let at = catch(self.sight.moment(to.at), &self.near(None), reach).at;
+        self.seek(at, cx);
+    }
+
+    /// A block is pulled. How far it went from where it was taken hold of counts and not where the pointer is, so nothing jumps
+    /// under the pointer, and a short way is a short way.
+    fn pull(&mut self, chosen: Chosen, was: (f32, f32), to: TimelineMove, cx: &mut Context<'_, Self>) {
+        let grip = match to.grip {
+            TimelineGrip::Start => Grip::Start,
+            TimelineGrip::End => Grip::End,
+            TimelineGrip::Whole => Grip::Whole,
+        };
+        let held = match self.hold {
+            Some(Hold::Block { chosen: held, grip: by, origin, from }) if held == chosen && by == grip => (origin, from),
+            _ => {
+                let edit = self.film.as_ref().map(|film| &film.project.edit);
+                let Some(origin) = edit.and_then(|edit| Self::stretch_of(edit, chosen)) else { return };
+                self.step();
+                self.hold = Some(Hold::Block { chosen, grip, origin, from: was });
+                (origin, was)
+            }
+        };
+        let (origin, from) = held;
+        let way = if grip == Grip::End { to.span.1 - from.1 } else { to.span.0 - from.0 };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "milliseconds of a video")]
+        let way = (f64::from(way) * self.sight.span as f64).round() as i64;
+        let reach = if to.free { 0 } else { self.reach(cx) };
+        if let Chosen::Clip(i) = chosen {
+            self.pull_clip(i, grip == Grip::Start, origin, (way, reach), cx);
+        } else {
+            self.pull_other(chosen, grip, origin, (way, reach), cx);
         }
     }
 
-    pub(super) fn pull_end(&mut self, start: bool, at: u64, cx: &mut Context<'_, Self>) {
-        let Some(chosen) = self.chosen else { return };
-        let Some(length) = self.film.as_ref().map(|film| film.project.length) else { return };
+    /// Lets a block be pulled: its ends, and all of it unless it is a part of the video itself.
+    fn movable(&self, block: TimelineBlock, chosen: Chosen, seen: (f32, f32), cx: &Context<'_, Self>) -> TimelineBlock {
+        let (pulled, let_go) = (cx.weak_entity(), cx.weak_entity());
+        block
+            .on_move(self.one_picture(), move |to: &TimelineMove, window, cx| {
+                answered(to.free, window, cx);
+                let _ = pulled.update(cx, |screen: &mut Self, cx| screen.pull(chosen, seen, *to, cx));
+            })
+            .on_end(move |_, cx| drop(let_go.update(cx, Self::release)))
+    }
+
+    /// One picture of the video as a part of what the timeline shows.
+    fn one_picture(&self) -> f32 {
+        #[allow(clippy::cast_precision_loss, reason = "milliseconds of a video")]
+        let part = self.picture_length() as f32 / self.sight.span.max(1) as f32;
+        part
+    }
+
+    /// One end of a part of the recording: what is behind it in the video moves along.
+    fn pull_clip(&mut self, i: usize, start: bool, origin: Stretch, by: (i64, u64), cx: &mut Context<'_, Self>) {
+        let least = self.picture_length();
+        let Some(film) = &self.film else { return };
+        let (length, clip) = (film.project.length, film.project.edit.clips.get(i).copied());
+        let Some(clip) = clip else { return };
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "milliseconds of a video"
+        )]
+        let (way, reach) = ((by.0 as f64 * clip.speed) as i64, (by.1 as f64 * clip.speed) as u64);
+        let edge = if start { origin.from } else { origin.to };
+        let held = catch(edge.saturating_add_signed(way), &self.near_in_recording(i), reach);
+        self.change_on(|edit| edit.pull(i, start, held.at, least, length), cx);
+        self.guide = self.film.as_ref().and_then(|film| {
+            let edit = &film.project.edit;
+            let (source, span) = (edit.clips.get(i)?.source, edit.clip_span(i)?);
+            let (edge, at) = if start { (source.from, span.0) } else { (source.to, span.1) };
+            Some(Caught { at, caught: held.caught && edge == held.at })
+        });
+    }
+
+    /// A zoom, a hidden place or a stretch of the face.
+    fn pull_other(
+        &mut self,
+        chosen: Chosen,
+        grip: Grip,
+        origin: Stretch,
+        (way, reach): (i64, u64),
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (least, near) = (self.picture_length(), self.near(Some(chosen)));
+        let Some(film) = &self.film else { return };
+        let (edit, length) = (&film.project.edit, film.project.length);
+        let spans = edit.shown_spans(origin);
+        let Some(before) = spans.first().zip(spans.last()).map(|(first, last)| (first.0, last.1)) else { return };
+        let moved = |at: u64| at.saturating_add_signed(way);
+        let wanted = match grip {
+            Grip::Start => (moved(before.0), before.1),
+            Grip::End => (before.0, moved(before.1)),
+            Grip::Whole => (moved(before.0), moved(before.0) + (before.1 - before.0)),
+        };
+        // two of a kind never lie over each other: only one of them would be seen
+        let mut room = Room { from: 0, to: edit.length(), least };
+        let alike = |block: &Chosen| match chosen {
+            Chosen::Zoom(_) => matches!(block, Chosen::Zoom(_)),
+            Chosen::Face(_) => matches!(block, Chosen::Face(_)),
+            Chosen::Veil(_) | Chosen::Text(_) | Chosen::Clip(_) => false,
+        };
+        for block in Self::blocks_of(edit).filter(|block| *block != chosen && alike(block)) {
+            match Self::span_of(edit, block) {
+                Some((_, to)) if to <= before.0 => room.from = room.from.max(to),
+                Some((from, _)) if from >= before.1 => room.to = room.to.min(from),
+                _ => {}
+            }
+        }
+        let ((from, to), guide) = drag(grip, wanted, &near, reach, room);
+        let from = edit.source_at(from).map_or(length, |(_, source)| source);
+        // the end belongs to the picture before it: behind a cut the next one is from elsewhere
+        let to = edit.source_at(to.saturating_sub(1)).map_or(length, |(_, source)| source + 1);
+        let now = Stretch {
+            from: if grip == Grip::End { origin.from } else { from },
+            to: if grip == Grip::Start { origin.to } else { to },
+        };
         self.change_on(
             |edit| {
-                if let Chosen::Clip(i) = chosen {
-                    // the place of the clip in the video moves with its beginning, so the way counts and not the place
-                    let Some((from, to)) = edit.clip_span(i) else { return };
-                    let clip = edit.clips[i];
-                    let edge = if start { from } else { to };
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        clippy::cast_precision_loss,
-                        reason = "milliseconds of a video"
-                    )]
-                    let way = (at.abs_diff(edge) as f64 * clip.speed) as u64;
-                    let now = if start { clip.source.from } else { clip.source.to };
-                    let to = if at < edge { now.saturating_sub(way) } else { now + way };
-                    edit.pull(i, start, to, LEAST, length);
-                    return;
-                }
-                let source = edit.source_at(at).map_or(length, |(_, source)| source);
                 let when = match chosen {
                     Chosen::Zoom(i) => edit.zooms.get_mut(i).map(|zoom| &mut zoom.when),
                     Chosen::Veil(i) => edit.veils.get_mut(i).map(|veil| &mut veil.when),
                     Chosen::Face(i) => edit.faces.get_mut(i).map(|face| &mut face.when),
+                    Chosen::Text(i) => edit.texts.get_mut(i).map(|text| &mut text.when),
                     Chosen::Clip(_) => None,
                 };
                 if let Some(when) = when {
-                    if start {
-                        when.from = source.min(when.to.saturating_sub(LEAST));
-                    } else {
-                        when.to = source.max(when.from + LEAST).min(length);
-                    }
+                    *when = now;
                 }
             },
             cx,
         );
+        self.guide = Some(guide);
+    }
+
+    /// The red line goes so many pictures further or back.
+    pub(super) fn nudge(&mut self, pictures: i64, cx: &mut Context<'_, Self>) {
+        let fps = self.film.as_ref().map_or(1, |film| film.project.fps);
+        self.seek(step(self.at, pictures, fps, self.length()), cx);
+    }
+
+    /// Shows an earlier or later stretch of the same length.
+    fn look_along(&mut self, by: i64, cx: &mut Context<'_, Self>) {
+        self.sight = self.sight.moved(by, self.length());
+        cx.notify();
+    }
+
+    /// One mark is gone to; of some that lie on each other so short a stretch is shown that they stand apart.
+    fn press_marks(&mut self, marks: &[u64], cx: &mut Context<'_, Self>) {
+        let Some(first) = marks.first().copied() else { return };
+        self.seek(first, cx);
+        if marks.len() > 1 {
+            let length = self.length();
+            let closeness = parting(marks, APART, length).unwrap_or(CLOSEST);
+            self.sight = self.sight.closer(closeness, first, length).follow(first, length);
+            cx.notify();
+        }
+    }
+
+    /// Shows a shorter or longer piece of the video around the red line; 0 shows all of it.
+    pub(super) fn look_closer(&mut self, by: f64, cx: &mut Context<'_, Self>) {
+        let length = self.length();
+        self.sight = self.sight.closer(self.sight.closeness(length) * by, self.at, length);
+        cx.notify();
     }
 
     /// The blocks of one kind. A stretch that was cut apart is shown in as many pieces.
     fn blocks(
         &self,
         edit: &Edit,
-        tone: NoteTone,
+        (icon, tone): (Icon, NoteTone),
         all: impl Iterator<Item = (Stretch, String, Chosen)>,
         cx: &Context<'_, Self>,
     ) -> Vec<TimelineBlock> {
-        let length = edit.length();
         let mut blocks = Vec::new();
         for (when, label, chosen) in all {
-            for (from, to) in edit.shown_spans(when) {
+            for (piece, span) in edit.shown_spans(when).into_iter().enumerate() {
+                let Some(seen) = self.sight.seen(span) else { continue };
                 let choose = act(cx, move |screen: &mut Self, _, cx| screen.choose(chosen, cx));
-                let id = format!("{chosen:?}-{from}");
-                blocks.push(
-                    TimelineBlock::new(
-                        gpui_kit::SharedString::from(id),
-                        label.clone(),
-                        (along(from, length), along(to, length)),
-                        choose,
-                    )
+                // the name of a piece stays while it is pulled, else it would slip out of the hand
+                let block = TimelineBlock::new(format!("{chosen:?}-{piece}"), label.clone(), seen, choose)
+                    .icon(icon)
+                    .detail(format!("{} s", (span.1 - span.0).div_ceil(1000)))
                     .tone(tone)
-                    .selected(self.chosen == Some(chosen)),
-                );
+                    .selected(self.chosen == Some(chosen));
+                blocks.push(self.movable(block, chosen, seen, cx));
             }
         }
         blocks
     }
 
-    #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
-    pub(super) fn timeline(&self, words: Words, cx: &Context<'_, Self>) -> WindowPanel {
-        let panel = WindowPanel::new(PanelSide::Bottom);
-        let Some(film) = &self.film else { return panel };
+    /// The parts of the recording the video is made of, with small pictures of what is in them.
+    fn clips(&self, film: &super::Film, words: Words, cx: &Context<'_, Self>) -> Vec<TimelineBlock> {
         let edit = &film.project.edit;
-        let length = edit.length();
         let clips = (0..edit.clips.len()).filter_map(|i| {
             let (from, to) = edit.clip_span(i)?;
+            let span = self.sight.seen((from, to))?;
+            let (from, to) = (from.max(self.sight.from), to.min(self.sight.from + self.sight.span));
             let choose = act(cx, move |screen: &mut Self, _, cx| screen.choose(Chosen::Clip(i), cx));
             // the small pictures that lie in this clip
             let count = film.strip.len();
             #[allow(clippy::cast_possible_truncation, reason = "there are a dozen pictures")]
-            let index = |at: u64| (at * count as u64 / length.max(1)) as usize;
+            let index = |at: u64| (at * count as u64 / edit.length().max(1)) as usize;
             let pictures = film.strip.get(index(from)..(index(to) + 1).min(count)).unwrap_or_default().to_vec();
-            let span = (along(from, length), along(to, length));
-            let label = words.part_number(i + 1);
-            let block =
-                TimelineBlock::new(("clip", i), label, span, choose).selected(self.chosen == Some(Chosen::Clip(i)));
+            let block = TimelineBlock::new(format!("clip-{i}"), words.part_number(i + 1), span, choose)
+                .fixed()
+                .selected(self.chosen == Some(Chosen::Clip(i)));
+            let block = self.movable(block, Chosen::Clip(i), span, cx);
             Some(if pictures.is_empty() {
                 block
             } else {
@@ -174,90 +350,195 @@ impl EditorScreen {
                 })
             })
         });
-        let zooms = edit.zooms.iter().enumerate().map(|(i, z)| (z.when, format!("{}×", z.scale), Chosen::Zoom(i)));
-        let veils = edit.veils.iter().enumerate().map(|(i, veil)| (veil.when, veil.name.clone(), Chosen::Veil(i)));
-        let faces = edit.faces.iter().enumerate().map(|(i, face)| {
-            let name = if face.shown { words.nine_places()[super::side::stands(face.middle)] } else { words.off() };
-            (face.when, name.to_owned(), Chosen::Face(i))
-        });
-        let mut rows = vec![TimelineRow::new(Icon::Screen, words.monitor()).tall().children(clips)];
-        // a row with nothing on it would only take the room of the picture
-        let zooms = self.blocks(edit, NoteTone::Info, zooms, cx);
-        if !zooms.is_empty() {
-            rows.push(TimelineRow::new(Icon::Zoom, words.zoom()).children(zooms));
-        }
-        if film.has_camera {
-            rows.push(TimelineRow::new(Icon::VideoCamera, words.webcam()).children(self.blocks(
-                edit,
-                NoteTone::Success,
-                faces,
-                cx,
-            )));
-        }
-        let point = |at: u64, label: String, id: String, tone: NoteTone| {
-            let from = edit.shown_at(at)?;
-            let seek = act(cx, move |screen: &mut Self, _, cx| screen.seek(from, cx));
-            let span = (along(from, length), along((from + SHOWN).min(length), length));
-            Some(TimelineBlock::new(gpui_kit::SharedString::from(id), label, span, seek).tone(tone))
-        };
+        clips.collect()
+    }
+
+    /// The keys and clicks that are shown. How they look is set for the whole video, so pressing one turns to that.
+    fn pressed(&self, film: &super::Film, words: Words, cx: &Context<'_, Self>) -> Vec<TimelineBlock> {
+        let edit = &film.project.edit;
         // a narrow one has no room for words
-        let named = SHOWN * NARROW >= length;
+        let named = SHOWN * NARROW >= self.sight.span;
         let pressed = film.events.iter().enumerate().filter_map(|(i, event)| {
-            let label = match &event.what {
-                Happening::Keys { shown } if edit.keys => shown.clone(),
-                Happening::Press { .. } if edit.clicks => words.click().to_owned(),
+            let (icon, label) = match &event.what {
+                Happening::Keys { shown } if edit.keys => (Icon::Keys, shown.clone()),
+                Happening::Press { .. } if edit.clicks => (Icon::Click, words.click().to_owned()),
                 _ => return None,
             };
-            let label = if named { label } else { String::new() };
-            point(event.at, label, format!("event-{i}"), NoteTone::Warning)
+            let from = edit.shown_at(event.at)?;
+            let span = self.sight.seen((from, (from + SHOWN).min(edit.length())))?;
+            let go = act(cx, move |screen: &mut Self, _, cx| {
+                screen.choose_none(cx);
+                screen.group = Group::Mouse;
+                screen.seek(from, cx);
+            });
+            let block = TimelineBlock::new(format!("event-{i}"), if named { label } else { String::new() }, span, go);
+            Some(if named { block.icon(icon) } else { block }.tone(NoteTone::Warning))
         });
-        let pressed: Vec<TimelineBlock> = pressed.collect();
-        if !pressed.is_empty() {
-            rows.push(TimelineRow::new(Icon::Keys, words.keys_and_clicks()).children(pressed));
+        pressed.collect()
+    }
+
+    /// The times over the rows, with the ways to an earlier and a later stretch while not all of the video is shown.
+    fn ruler(&self, words: Words, cx: &Context<'_, Self>) -> TimelineRuler {
+        let (sight, length) = (self.sight, self.length());
+        let (apart, times) = ticks(sight.from, sight.span, self.time_of(Look::of(cx).part.column_label, cx));
+        let label = |at: u64| if apart < 1000 { exact(at) } else { super::time(at) };
+        let times = times.into_iter().map(|at| (sight.place(at), label(at)));
+        let screen = cx.weak_entity();
+        let ruler = TimelineRuler::new(
+            words.moment_shown(),
+            sight.place(self.at),
+            self.one_picture(),
+            times,
+            move |to: &TimelineSeek, window, cx| {
+                let keyed = to.free && !window.modifiers().alt;
+                answered(to.free, window, cx);
+                let _ = screen.update(cx, |screen: &mut Self, cx| screen.seek_to(*to, keyed, cx));
+            },
+        );
+        if sight.span >= length {
+            return ruler;
         }
-        let veils = self.blocks(edit, NoteTone::Info, veils, cx);
-        if !veils.is_empty() {
-            rows.push(TimelineRow::new(Icon::Blur, words.hidden()).children(veils));
+        // a little of what was seen stays in sight
+        let by = (sight.span * 3 / 5).cast_signed();
+        let along = |id: &'static str, icon, name: &'static str, by: i64| {
+            let go = act(cx, move |screen: &mut Self, _, cx| screen.look_along(by, cx));
+            Button::new(id, name).icon_only(icon).tone(Tone::Ghost).on_click(go)
+        };
+        ruler.aside(
+            div()
+                .flex()
+                .child(along("earlier", Icon::ChevronLeft, words.earlier(), -by).disabled(sight.from == 0))
+                .child(
+                    along("later", Icon::ChevronRight, words.later(), by)
+                        .disabled(sight.from + sight.span >= length),
+                ),
+        )
+    }
+
+    /// What goes through all rows: the marks, and the line of an end that is pulled.
+    fn over(&self, film: &super::Film, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let edit = &film.project.edit;
+        let marks = film.events.iter().filter(|event| event.what == Happening::Mark);
+        let marks: Vec<u64> = marks.filter_map(|event| edit.shown_at(event.at)).collect();
+        let end = self.sight.from + self.sight.span;
+        let mut over: Vec<AnyElement> = Vec::new();
+        // those that would lie on each other stand as one with their number
+        for stack in stacks(&marks, self.time_of(Look::of(cx).density.icon_lg, cx)) {
+            let (first, all) = (stack.start, marks[stack].to_vec());
+            if all[0] < self.sight.from || all[0] > end {
+                continue;
+            }
+            let label = if all.len() > 1 { words.marks_here(all.len()) } else { words.mark_number(first + 1) };
+            let (at, count, here) = (self.sight.place(all[0]), all.len(), all[0] == self.at);
+            let press = act(cx, move |screen: &mut Self, _, cx| screen.press_marks(&all, cx));
+            let mark = TimelineMark::new(format!("mark-{first}"), label, at, press).count(count).selected(here);
+            over.push(mark.into_any_element());
         }
-        let marks = film.events.iter().filter(|event| event.what == Happening::Mark).enumerate();
-        let marks = marks
-            .filter_map(|(i, event)| point(event.at, words.mark_number(i + 1), format!("mark-{i}"), NoteTone::Success));
-        let marks: Vec<TimelineBlock> = marks.collect();
-        if !marks.is_empty() {
-            rows.push(TimelineRow::new(Icon::Flag, words.marks()).children(marks));
+        let guide = self.guide.filter(|guide| (self.sight.from..=end).contains(&guide.at));
+        over.extend(guide.map(|guide| {
+            TimelineGuide::new(self.sight.place(guide.at), exact(guide.at)).caught(guide.caught).into_any_element()
+        }));
+        over
+    }
+
+    pub(super) fn timeline(&self, words: Words, cx: &Context<'_, Self>) -> WindowPanel {
+        let panel = WindowPanel::new(PanelSide::Bottom);
+        let Some(film) = &self.film else { return panel };
+        let edit = &film.project.edit;
+        let mut rows =
+            vec![TimelineRow::new(Icon::Screen, words.monitor()).tall().children(self.clips(film, words, cx))];
+        // a row with nothing on it would only take the room of the picture
+        let mut row = |icon, name: &'static str, blocks: Vec<TimelineBlock>| {
+            if !blocks.is_empty() {
+                rows.push(TimelineRow::new(icon, name).children(blocks));
+            }
+        };
+        let zooms = edit.zooms.iter().enumerate().map(|(i, z)| (z.when, format!("{}×", z.scale), Chosen::Zoom(i)));
+        row(Icon::Zoom, words.zoom(), self.blocks(edit, (Icon::Zoom, NoteTone::Info), zooms, cx));
+        if film.has_camera {
+            let faces = edit.faces.iter().enumerate().map(|(i, face)| {
+                let name =
+                    if face.shown { words.nine_places()[super::side::stands(face.middle)] } else { words.off() };
+                (face.when, name.to_owned(), Chosen::Face(i))
+            });
+            let faces = self.blocks(edit, (Icon::VideoCamera, NoteTone::Success), faces, cx);
+            row(Icon::VideoCamera, words.webcam(), faces);
         }
+        row(Icon::Keys, words.keys_and_clicks(), self.pressed(film, words, cx));
+        let veils = edit.veils.iter().enumerate().map(|(i, veil)| (veil.when, veil.name.clone(), Chosen::Veil(i)));
+        row(Icon::Blur, words.hidden(), self.blocks(edit, (Icon::Blur, NoteTone::Danger), veils, cx));
+        let texts = edit.texts.iter().enumerate().map(|(i, text)| (text.when, text.text.clone(), Chosen::Text(i)));
+        row(Icon::Text, words.text(), self.blocks(edit, (Icon::Text, NoteTone::Info), texts, cx));
+        if edit.zooms.is_empty() && film.events.iter().any(|event| matches!(event.what, Happening::Press { .. })) {
+            // the clicks are known, so all zooms can be made at once
+            let make = act(cx, |screen: &mut Self, _, cx| screen.zoom_at_clicks(cx));
+            let offer = div()
+                .absolute()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(Look::of(cx).density.row_gap)
+                .child(hint(words.closer_at_clicks(), cx))
+                .child(
+                    Button::new("zoom-clicks", words.zoom_at_clicks()).icon(Icon::Click).tone(Tone::Ghost).on_click(make),
+                );
+            rows.insert(1, TimelineRow::new(Icon::Zoom, words.zoom()).child(offer));
+        }
+        let plain = film.project.source.is_some();
+        let system = if plain { words.sound() } else { words.system_short() };
         for (icon, name, levels, volume) in [
             (Icon::Microphone, words.microphone(), &film.microphone, edit.microphone),
-            (Icon::Sound, words.system_short(), &film.system, edit.system),
+            (Icon::Sound, system, &film.system, edit.system),
         ] {
             if !levels.is_empty() {
-                let wave = TimelineWave::new(Self::levels(edit, levels, film.project.length)).muted(volume == 0);
+                let wave = TimelineWave::new(self.levels(edit, levels, film.project.length)).muted(volume == 0);
                 rows.push(TimelineRow::new(icon, name).child(wave));
             }
         }
         let screen = cx.weak_entity();
         let measure = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
-            let _ = screen.update(cx, |screen: &mut Self, _| screen.lanes = bounds);
+            let _ = screen.update(cx, |screen: &mut Self, cx| {
+                if screen.lanes.size.width != bounds.size.width {
+                    // how many times fit over the rows goes by their width
+                    let screen = cx.weak_entity();
+                    cx.defer(move |cx| drop(screen.update(cx, |_, cx| cx.notify())));
+                }
+                screen.lanes = bounds;
+            });
         };
-        let press = cx.listener(|screen: &mut Self, event: &MouseDownEvent, _, cx| screen.press_lanes(event, cx));
+        let lanes = Timeline::new(self.sight.place(self.at))
+            .child(self.ruler(words, cx))
+            .children(rows)
+            .over(self.over(film, words, cx));
         panel.child(
             div()
                 .relative()
-                .on_mouse_down(MouseButton::Left, press)
                 .child(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full())
-                .child(Timeline::new(along(self.at, length)).children(rows)),
+                .child(lanes),
         )
     }
 
     /// How loud it is along the video: what was cut out is not shown.
-    fn levels(edit: &Edit, levels: &[f32], recorded: u64) -> Vec<f32> {
-        let (count, length) = (levels.len() as u64, edit.length());
+    fn levels(&self, edit: &Edit, levels: &[f32], recorded: u64) -> Vec<f32> {
+        let count = levels.len() as u64;
         (0..count)
             .map(|i| {
-                let source = edit.source_at(length * i / count).map_or(0, |(_, source)| source);
+                let source = edit.source_at(self.sight.from + self.sight.span * i / count).map_or(0, |(_, source)| source);
                 let at = usize::try_from(source * count / recorded.max(1)).unwrap_or_default();
                 levels.get(at).copied().unwrap_or_default()
             })
             .collect()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_stand_at_round_moments_with_room_between_them() {
+        assert_eq!(ticks(0, 60_000, 8000), (10_000, (0..=6).map(|i| i * 10_000).collect()));
+        assert_eq!(ticks(1500, 2000, 400), (500, vec![1500, 2000, 2500, 3000, 3500]));
+        assert_eq!(exact(61_230), "1:01.23");
     }
 }

@@ -11,6 +11,7 @@ use crate::camera::{Cameras, Face};
 use crate::capability::Capabilities;
 use crate::cue::Cue;
 use crate::drawing::scene::Writer;
+use crate::drawing::work::Work;
 use crate::export::ExportPlan;
 use crate::health::Health;
 use crate::part::Part;
@@ -264,6 +265,10 @@ pub struct Film {
 /// Reads and writes finished videos. The calls take long: never from the thread of the interface.
 pub trait Films: Send + Sync {
     fn open(&self, path: &Path) -> PortResult<Film>;
+    /// The rate a video was recorded at, one of [`crate::export::RATES`]; `None` when that cannot be told. It may read all of it.
+    fn rate(&self, _path: &Path) -> Option<u32> {
+        None
+    }
     /// The pictures at the given moments, each at most `height` pixels high.
     fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>>;
     fn export(&self, from: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()>;
@@ -295,7 +300,15 @@ pub trait Watcher: Send + Sync {
 /// Reads and writes pictures, opens folders, moves files to the bin.
 pub trait Files: Send + Sync {
     fn save_picture(&self, picture: &Bitmap, path: &Path) -> PortResult<()>;
+    /// Also of a drawing with layers: as it looks when it is finished.
     fn load_picture(&self, path: &Path) -> PortResult<Bitmap>;
+    /// A drawing whose marks can all be moved again when it is opened.
+    fn save_layers(&self, _work: &Work, _path: &Path) -> PortResult<()> {
+        Err(PortError::Unsupported)
+    }
+    fn load_layers(&self, _path: &Path) -> PortResult<Work> {
+        Err(PortError::Unsupported)
+    }
     fn show(&self, path: &Path) -> PortResult<()>;
     /// Opens the folder of a file with the file chosen in it.
     fn reveal(&self, path: &Path) -> PortResult<()>;
@@ -320,36 +333,62 @@ pub enum Call {
     Open,
     Library,
     Settings,
+    EditPicture,
+    EditVideo,
+    /// The folder with the videos.
+    Folder,
+    StartAgain,
+    ThrowAway,
     Quit,
     /// Escape was pressed while it was asked for with [`Shell::hear_escape`].
     Escape,
 }
 
-/// The words of the tray menu.
-#[derive(Debug, Clone, Copy)]
-pub struct TrayWords {
-    pub open: &'static str,
-    pub picture: &'static str,
-    /// Records, or stops the recording that runs.
-    pub video: &'static str,
-    pub moments: &'static str,
-    pub pause: &'static str,
-    pub library: &'static str,
-    pub settings: &'static str,
-    pub quit: &'static str,
+/// One line of a menu of the tray.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrayLine {
+    /// Says something and cannot be pressed.
+    Title(String),
+    Entry { text: String, keys: String, call: Call },
+    Between,
+}
+
+/// What the tray offers: one menu while nothing is recorded, and another one for the recording.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrayMenus {
+    pub waiting: Vec<TrayLine>,
+    pub recording: Vec<TrayLine>,
+}
+
+/// What the tray shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayState {
+    #[default]
+    Waiting,
+    /// The last moments are kept, so the screen is recorded, but nothing that could be stopped or thrown away.
+    Keeping,
+    Recording,
 }
 
 /// Hotkeys and the tray. It belongs to the thread of the interface, and is asked every [`POLL`].
 pub trait Shell {
     /// Puts these hotkeys in place of the ones before, and returns those the system refused.
     fn set_hotkeys(&mut self, keys: &Hotkeys) -> Vec<Deed>;
-    fn set_words(&mut self, words: TrayWords) -> PortResult<()>;
+
+    /// Lets go of the hotkeys while a new one is being typed, and takes them again. A system that holds them back keeps the
+    /// keys from every window, the one of the app too. Where windows get such keys all the same, there is nothing to do.
+    fn rest_hotkeys(&mut self, _rest: bool) {}
+    /// Shows the tray, or gives it other menus.
+    fn set_menus(&mut self, menus: TrayMenus) -> PortResult<()>;
     /// Whether the system starts the app, with `IN_TRAY`, when the person signs in.
     fn set_open_at_login(&mut self, open: bool) -> PortResult<()>;
     /// Whether Escape reaches the app from every window. Other programs miss it in the meantime.
     fn hear_escape(&mut self, hear: bool);
     /// The tray icon shows whether a recording runs.
-    fn set_recording(&mut self, recording: bool);
+    fn set_state(&mut self, state: TrayState);
+
+    /// The first line of the menu for the recording says this from now on: how long it runs.
+    fn tell_recorded(&mut self, _title: &str) {}
     fn next_call(&mut self) -> Option<Call>;
 }
 
@@ -369,8 +408,11 @@ pub trait Speaker: Send + Sync {
 
 /// What the app asks for its own windows. A window is named by the number the system has for it.
 pub trait OwnWindows: Send + Sync {
-    /// Keeps a window out of every picture and recording.
+    /// Names a window that does not belong into the pictures and recordings of this app. Other programs may show it while this
+    /// app makes none.
     fn hide_from_capture(&self, window: isize);
+    /// Whether the screen is being recorded by this app, and the named windows have to stay out of it.
+    fn set_recorded(&self, _records: bool) {}
     /// Lets clicks fall through to whatever is behind, or takes them again.
     fn let_clicks_through(&self, window: isize, through: bool);
     /// Moves a window and gives it a size, in desktop pixels. The area is that of its content; a border of the system comes on top.
@@ -387,6 +429,9 @@ pub trait OwnWindows: Send + Sync {
     fn shade_title_bar(&self, _window: isize, _dark: bool) {}
     /// The window comes and goes without the animation of the system.
     fn stand_still(&self, window: isize);
+    /// Takes the title bar and the borders from a window that floats over the desktop. The system draws a shadow around whatever
+    /// has them, also when they are not seen. The window has to be placed after this.
+    fn stand_bare(&self, _window: isize) {}
     /// Puts the window over every other one, where it stands. It does not take the keyboard.
     fn put_on_top(&self, window: isize);
 }

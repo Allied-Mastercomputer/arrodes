@@ -60,10 +60,31 @@ pub struct KeysStyle {
     pub at: Option<(u32, u32)>,
     pub look: KeysLook,
     pub size: KeysSize,
+    /// In percent of the middle size, when they were made larger or smaller by hand. It counts more than the size.
+    pub percent: Option<u32>,
     /// Seconds they stay after the last press.
     pub seconds: u64,
     /// Also letters that are typed, and not shortcuts alone.
     pub typed: bool,
+}
+
+impl KeysStyle {
+    /// The smallest and the largest they can be made by hand, in percent.
+    pub const PERCENT: (u32, u32) = (50, 300);
+
+    /// How many times as large as the middle size.
+    #[must_use]
+    pub fn factor(self) -> f64 {
+        self.percent.map_or_else(|| self.size.factor(), |percent| f64::from(percent) / 100.0)
+    }
+
+    /// The size after some steps, each a tenth of what it is now.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "some hundred percent at most")]
+    pub fn resized(self, steps: i32) -> u32 {
+        let percent = (self.factor() * 100.0 * 1.1_f64.powi(steps)).round() as u32;
+        percent.clamp(Self::PERCENT.0, Self::PERCENT.1)
+    }
 }
 
 /// Where pressed keys are shown in a video, along its lower edge.
@@ -223,7 +244,7 @@ pub fn hotkey_from(held: Held, key: &str) -> Option<String> {
         (c, "") if c.is_ascii_digit() => format!("Digit{c}"),
         (c, "") if c.is_ascii_alphabetic() => format!("Key{}", c.to_ascii_uppercase()),
         ('f' | 'F', number) if number.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) => format!("F{number}"),
-        _ => return None,
+        _ => NAMED.iter().find(|(name, ..)| *name == key)?.1.to_owned(),
     };
     if !(held.control || held.alt || held.system || code.starts_with('F') && code.len() <= 3) {
         return None;
@@ -232,6 +253,32 @@ pub fn hotkey_from(held: Held, key: &str) -> Option<String> {
     let held = parts.into_iter().filter(|(on, _)| *on).map(|(_, name)| name);
     Some(held.chain([code.as_str()]).collect::<Vec<_>>().join("+"))
 }
+
+/// The other keys that can be a hotkey: as the interface names them, as the system does, and as a person reads them.
+const NAMED: [(&str, &str, &str); 22] = [
+    ("space", "Space", "Space"),
+    ("insert", "Insert", "Insert"),
+    ("home", "Home", "Home"),
+    ("end", "End", "End"),
+    ("pageup", "PageUp", "Page Up"),
+    ("pagedown", "PageDown", "Page Down"),
+    ("up", "ArrowUp", "↑"),
+    ("down", "ArrowDown", "↓"),
+    ("left", "ArrowLeft", "←"),
+    ("right", "ArrowRight", "→"),
+    ("enter", "Enter", "Enter"),
+    ("-", "Minus", "-"),
+    ("=", "Equal", "="),
+    ("[", "BracketLeft", "["),
+    ("]", "BracketRight", "]"),
+    ("\\", "Backslash", "\\"),
+    (";", "Semicolon", ";"),
+    ("'", "Quote", "'"),
+    (",", "Comma", ","),
+    (".", "Period", "."),
+    ("/", "Slash", "/"),
+    ("`", "Backquote", "`"),
+];
 
 /// The keys held together with another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -251,7 +298,10 @@ pub fn hotkey_text(keys: &str) -> String {
         "alt" => "Alt".to_owned(),
         "shift" => "Shift".to_owned(),
         "super" => "Win".to_owned(),
-        key => key.trim_start_matches("Digit").trim_start_matches("Key").to_owned(),
+        key => NAMED.iter().find(|(_, code, _)| *code == key).map_or_else(
+            || key.trim_start_matches("Digit").trim_start_matches("Key").to_owned(),
+            |(.., name)| (*name).to_owned(),
+        ),
     };
     keys.split('+').map(name).collect::<Vec<_>>().join(" + ")
 }
@@ -393,6 +443,8 @@ pub struct Settings {
     pub keys_at: Option<(u32, u32)>,
     pub keys_look: KeysLook,
     pub keys_size: KeysSize,
+    /// In percent, once they were made larger or smaller by hand.
+    pub keys_percent: Option<u32>,
     /// Seconds pressed keys stay in the video.
     pub keys_seconds: u64,
     /// Typed letters are shown too, and not shortcuts alone.
@@ -463,6 +515,7 @@ impl Default for Settings {
             keys_at: None,
             keys_look: KeysLook::default(),
             keys_size: KeysSize::default(),
+            keys_percent: None,
             keys_seconds: 2,
             keys_typed: true,
             halo: false,
@@ -531,6 +584,7 @@ impl Settings {
             at: self.keys_at,
             look: self.keys_look,
             size: self.keys_size,
+            percent: self.keys_percent,
             seconds: self.keys_seconds,
             typed: self.keys_typed,
         }
@@ -578,7 +632,19 @@ mod tests {
         assert_eq!(hotkey_text("alt+super+F9"), "Alt + Win + F9");
         assert_eq!(hotkey_from(Held::default(), "f9").as_deref(), Some("F9"));
         assert_eq!(hotkey_from(Held { shift: true, ..Held::default() }, "a"), None);
-        assert_eq!(hotkey_from(held, "enter"), None);
+        assert_eq!(hotkey_from(Held::default(), "f1").as_deref(), Some("F1"));
+        assert_eq!(hotkey_from(held, "pageup").map(|keys| hotkey_text(&keys)).as_deref(), Some("Ctrl + Shift + Page Up"));
+        assert_eq!(hotkey_from(Held::default(), "space"), None, "it is needed to write");
+        assert_eq!(hotkey_from(held, "tab"), None);
+    }
+
+    #[test]
+    fn keys_grow_by_hand_and_stay_within_reason() {
+        let style = KeysStyle { size: KeysSize::Large, ..KeysStyle::default() };
+        assert_eq!(style.resized(1), 165);
+        let by_hand = |percent| KeysStyle { percent: Some(percent), ..style };
+        assert!((by_hand(80).factor() - 0.8).abs() < 1e-9, "what was done by hand counts");
+        assert_eq!((by_hand(290).resized(5), by_hand(55).resized(-5)), (300, 50));
     }
 
     #[test]

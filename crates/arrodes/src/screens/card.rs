@@ -37,8 +37,7 @@ const NOTICE: Duration = Duration::from_secs(15);
 pub enum CardEvent {
     /// The card has its place, and its picture belongs here; in pixels of the desktop.
     Stands(Area),
-    Annotate(Work),
-    Merge(Work),
+    Annotate(Work, PathBuf),
     /// Show the video in the window for finished recordings.
     Watch(PathBuf),
     /// Go on with a recording that can still be edited.
@@ -253,11 +252,11 @@ impl Render for PictureCard {
             .action(small(words.copy(), "copy", Icon::Copy).on_click(act(cx, |card: &mut Self, _, cx| {
                 card.studio.update(cx, |studio, cx| studio.copy_work(&card.work, cx));
             })))
-            .action(small(words.annotate(), "annotate", Icon::Arrow).on_click(act(cx, |card: &mut Self, _, cx| {
-                cx.emit(CardEvent::Annotate(card.work.clone()));
+            .action(small(words.edit_it(), "annotate", Icon::Pen).on_click(act(cx, |card: &mut Self, _, cx| {
+                cx.emit(CardEvent::Annotate(card.work.clone(), card.file.clone()));
             })))
-            .action(small(words.join(), "merge", Icon::Merge).on_click(act(cx, |card: &mut Self, _, cx| {
-                cx.emit(CardEvent::Merge(card.work.clone()));
+            .action(small(words.folder(), "folder", Icon::Folder).on_click(act(cx, |card: &mut Self, _, cx| {
+                card.studio.update(cx, |studio, cx| studio.reveal(&card.file, cx));
             })))
             .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
         let content = div()

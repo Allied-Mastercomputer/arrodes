@@ -21,6 +21,8 @@ const STEPS: [(u64, u32, u32); 4] =
 
 /// The frame rates a person can choose, to record at and to export at.
 pub const RATES: [u32; 3] = [24, 30, 60];
+/// The picture heights a finished video can be made smaller to.
+const HEIGHTS: [u32; 3] = [1080, 720, 480];
 /// The most pictures a second in a GIF; with more it gets too large to send.
 pub const GIF_FPS: u32 = 10;
 
@@ -33,6 +35,36 @@ pub fn usual_rate(kept: u32) -> u32 {
     } else {
         30
     }
+}
+
+/// The picture heights worth offering for a video that is `recorded` lines high: its own first, for more lines than it has show
+/// nothing more, and then those that are clearly fewer.
+#[must_use]
+pub fn heights_up_to(recorded: u32) -> Vec<u32> {
+    std::iter::once(recorded).chain(HEIGHTS.into_iter().filter(|height| height * 5 <= recorded * 4)).collect()
+}
+
+/// The frame rates worth offering for a video that shows at most `most` pictures a second, the highest first: with more, pictures
+/// only come twice. All of them when nobody knows.
+#[must_use]
+pub fn rates_up_to(most: Option<u32>) -> Vec<u32> {
+    let all = || RATES.into_iter();
+    let most = most.unwrap_or(u32::MAX).max(RATES[0]);
+    all().rev().filter(|rate| *rate <= most).collect()
+}
+
+/// The rate a video was recorded at, from the times of its pictures in their order. A still screen gives few pictures, so it is
+/// told by the quickest dozen in a row and not by the mean. `None` for a video with fewer.
+#[must_use]
+pub fn seen_rate(times: &[Duration]) -> Option<u32> {
+    const ROW: usize = 12;
+    let shortest =
+        times.windows(ROW + 1).map(|row| row[ROW].saturating_sub(row[0])).filter(|span| !span.is_zero()).min()?;
+    let quickest = 12.0 / shortest.as_secs_f64();
+    // between two rates it is the nearer one: no recording keeps its rate to the millisecond
+    let between = |two: &[u32]| f64::from(two[0] + two[1]) / 2.0;
+    let above = RATES.windows(2).take_while(|two| quickest > between(two)).count();
+    RATES.get(above).copied()
 }
 
 /// The part of a video that is kept.
@@ -87,11 +119,39 @@ impl Quality {
         Self { video_bps, audio_bps: if has_audio { AUDIO_BPS } else { 0 }, max_height: height, fps }
     }
 
+    /// The longest video that stays under `limit` bytes and readable.
+    #[must_use]
+    pub fn longest(limit: u64) -> Duration {
+        let least = STEPS[STEPS.len() - 1].0 + AUDIO_BPS;
+        Duration::from_secs(limit.saturating_mul(8 * USABLE_PERCENT) / 100 / least)
+    }
+
     /// About how large the file gets, in bytes.
     #[must_use]
     pub fn size(self, length: Duration) -> u64 {
         let millis = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
         (self.video_bps + self.audio_bps).saturating_mul(millis) / 8000
+    }
+}
+
+/// How much of what the recording had is spent on each picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fineness {
+    #[default]
+    Recorded,
+    Good,
+    Small,
+}
+
+impl Fineness {
+    pub const ALL: [Self; 3] = [Self::Recorded, Self::Good, Self::Small];
+
+    const fn percent(self) -> u64 {
+        match self {
+            Self::Recorded => 100,
+            Self::Good => 62,
+            Self::Small => 36,
+        }
     }
 }
 
@@ -129,18 +189,89 @@ pub struct Choice {
     size: (u32, u32),
     cut: Cut,
     pub format: Format,
-    /// Whether the quality follows the limit. Choosing a height or a rate by hand ends that.
+    /// Whether the quality follows the limit, if the video would be larger. Choosing a height or a rate by hand ends that.
     pub fit: bool,
     pub limit: u64,
+    pub fineness: Fineness,
+    /// How many bytes the whole video has as it was recorded. A still screen takes far less than a moving one, so this tells more
+    /// than any rule.
+    weight: Option<u64>,
     max_height: u32,
     fps: u32,
+    /// The most pictures a second the video shows; `None` until it is known.
+    most_fps: Option<u32>,
 }
 
 impl Choice {
     #[must_use]
     pub fn new(length: Duration, size: (u32, u32), limit: u64, fit: bool, fps: u32) -> Self {
         let cut = Cut { from: Duration::ZERO, to: length };
-        Self { length, size, cut, format: Format::default(), fit, limit, max_height: 1080, fps: usual_rate(fps) }
+        Self {
+            length,
+            size,
+            cut,
+            format: Format::default(),
+            fit,
+            limit,
+            fineness: Fineness::default(),
+            weight: None,
+            max_height: size.1,
+            fps: usual_rate(fps),
+            most_fps: None,
+        }
+    }
+
+    /// It is known how large the file of the whole video is.
+    pub fn weighs(&mut self, bytes: u64) {
+        self.weight = Some(bytes).filter(|bytes| *bytes > 0);
+    }
+
+    /// The height of the video as it was recorded.
+    #[must_use]
+    pub fn recorded_height(&self) -> u32 {
+        self.size.1
+    }
+
+    /// The most pictures a second there can be.
+    #[must_use]
+    pub fn recorded_rate(&self) -> Option<u32> {
+        self.most_fps
+    }
+
+    /// The width and height of the pictures now.
+    #[must_use]
+    pub fn picture(&self) -> (u32, u32) {
+        fit_into(self.size, (u32::MAX, self.quality().map_or(self.max_height, |quality| quality.max_height)))
+    }
+
+    /// What was recorded, at its full size and rate, is larger than the limit.
+    #[must_use]
+    pub fn needs_limit(&self) -> bool {
+        let whole = Self { fit: false, max_height: self.size.1, fineness: Fineness::Recorded, ..*self };
+        let whole = Self { fps: self.most_fps.unwrap_or(self.fps), format: Format::Mp4, ..whole };
+        whole.size().is_some_and(|size| size > self.limit)
+    }
+
+    /// The limit decides now.
+    #[must_use]
+    pub fn is_fitted(&self) -> bool {
+        self.fit && self.format == Format::Mp4 && self.needs_limit()
+    }
+
+    /// It has become known how many pictures a second the video shows. The export has no more.
+    pub fn cap_rate(&mut self, most: u32) {
+        self.most_fps = Some(most);
+        self.fps = self.fps.min(most);
+    }
+
+    #[must_use]
+    pub fn heights(&self) -> Vec<u32> {
+        heights_up_to(self.size.1)
+    }
+
+    #[must_use]
+    pub fn rates(&self) -> Vec<u32> {
+        rates_up_to(self.most_fps)
     }
 
     #[must_use]
@@ -162,12 +293,16 @@ impl Choice {
     /// The quality now; `None` when the video is too long to fit and stay readable.
     #[must_use]
     pub fn quality(&self) -> Option<Quality> {
-        if self.fit && self.format == Format::Mp4 {
-            return Quality::fitting(self.cut.length(), self.limit, true);
+        if self.is_fitted() {
+            let fitted = Quality::fitting(self.cut.length(), self.limit, true)?;
+            let (max_height, fps) =
+                (fitted.max_height.min(self.size.1), fitted.fps.min(self.most_fps.unwrap_or(u32::MAX)));
+            return Some(Quality { max_height, fps, ..fitted });
         }
         let size = fit_into(self.size, (u32::MAX, self.max_height));
         let quality = Quality::by_hand(size, self.fps, self.format == Format::Mp4);
-        Some(Quality { max_height: self.max_height, ..quality })
+        let video_bps = quality.video_bps * self.fineness.percent() / 100;
+        Some(Quality { max_height: self.max_height, video_bps, ..quality })
     }
 
     pub fn set_height(&mut self, max_height: u32) {
@@ -182,8 +317,9 @@ impl Choice {
 
     /// Goes on by hand from what the limit had chosen.
     fn take_over(&mut self) {
-        if let Some(quality) = self.quality().filter(|_| self.fit) {
+        if let Some(quality) = self.quality().filter(|_| self.is_fitted()) {
             (self.max_height, self.fps) = (quality.max_height, usual_rate(quality.fps));
+            self.fps = self.fps.min(self.most_fps.unwrap_or(u32::MAX));
         }
         self.fit = false;
     }
@@ -192,7 +328,25 @@ impl Choice {
     #[must_use]
     pub fn size(&self) -> Option<u64> {
         (self.format == Format::Mp4).then_some(())?;
-        self.quality().map(|quality| quality.size(self.cut.length()))
+        let quality = self.quality()?;
+        let most = quality.size(self.cut.length());
+        Some(self.weight.filter(|_| !self.is_fitted()).map_or(most, |weight| self.share_of(weight, quality)))
+    }
+
+    /// About how much of the bytes of the whole recording is left with this cut and this quality. Twice as many lines do not take
+    /// four times as much, nor twice as many pictures twice as much: much of a screen stays the same.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "about how many bytes"
+    )]
+    fn share_of(&self, weight: u64, quality: Quality) -> u64 {
+        let length = self.cut.length().as_secs_f64() / self.length.as_secs_f64().max(0.001);
+        let lines = f64::from(quality.max_height) / f64::from(self.size.1.max(1));
+        let rate = f64::from(quality.fps) / f64::from(self.most_fps.unwrap_or(quality.fps).max(1));
+        let fine = self.fineness.percent() as f64 / 100.0;
+        (weight as f64 * length * lines.powf(1.4) * rate.min(1.0).sqrt() * fine) as u64
     }
 
     #[must_use]
@@ -250,13 +404,33 @@ mod tests {
             assert!(quality.video_bps >= u64::from(bits_per_second(width, height, fps)), "{quality:?}");
         }
         let mut choice = Choice::new(Duration::from_secs(9), (3840, 2160), LIMIT, false, 30);
-        assert_eq!(
-            choice.quality().map(|q| (q.max_height, q.video_bps)),
-            Some((1080, 9_331_200)),
-            "smaller than recorded"
-        );
-        choice.set_height(2160);
-        assert_eq!(choice.quality().map(|q| q.video_bps), Some(37_324_800));
+        assert_eq!(choice.quality().map(|q| (q.max_height, q.video_bps)), Some((2160, 37_324_800)), "as recorded");
+        choice.set_height(1080);
+        assert_eq!(choice.quality().map(|q| q.video_bps), Some(9_331_200));
+        choice.fineness = Fineness::Small;
+        assert_eq!(choice.quality().map(|q| q.video_bps), Some(9_331_200 * 36 / 100));
+    }
+
+    #[test]
+    fn the_file_of_the_recording_tells_the_size_better_than_a_rule() {
+        let mut choice = Choice::new(Duration::from_secs(100), (1920, 1080), LIMIT, true, 30);
+        assert!(choice.needs_limit() && choice.is_fitted(), "by the rule it could be larger");
+        choice.weighs(14_000_000);
+        assert!(!choice.needs_limit() && !choice.is_fitted(), "but the screen stood still");
+        assert_eq!((choice.size(), choice.picture()), (Some(14_000_000), (1920, 1080)));
+        choice.cut_to(Duration::from_secs(50));
+        assert_eq!(choice.size(), Some(7_000_000));
+        choice.set_height(720);
+        assert!(choice.size().unwrap() < 7_000_000);
+        choice.weighs(96_000_000);
+        assert!(choice.is_over_limit() || choice.needs_limit());
+    }
+
+    #[test]
+    fn the_longest_video_that_fits_does_fit() {
+        let longest = Quality::longest(LIMIT);
+        assert!(Quality::fitting(longest, LIMIT, true).is_some());
+        assert!(Quality::fitting(longest + Duration::from_secs(2), LIMIT, true).is_none());
     }
 
     #[test]
@@ -266,6 +440,42 @@ mod tests {
         let quality = choice.quality().unwrap();
         assert_eq!((choice.fit, quality.max_height, quality.fps), (false, 720, 30));
         assert!(choice.is_over_limit());
+    }
+
+    #[test]
+    fn nothing_above_the_recording_is_offered() {
+        assert_eq!(
+            [2160, 1080, 900, 720, 400].map(heights_up_to),
+            [vec![2160, 1080, 720, 480], vec![1080, 720, 480], vec![900, 720, 480], vec![720, 480], vec![400]]
+        );
+        assert_eq!(
+            [None, Some(60), Some(30), Some(24), Some(15)].map(rates_up_to),
+            [vec![60, 30, 24], vec![60, 30, 24], vec![30, 24], vec![24], vec![24]]
+        );
+        for fit in [false, true] {
+            let mut choice = Choice::new(Duration::from_secs(20), (1280, 720), LIMIT, fit, 60);
+            choice.cap_rate(24);
+            assert_eq!(choice.quality().map(|q| (q.max_height, q.fps)), Some((720, 24)), "fit {fit}");
+        }
+    }
+
+    #[test]
+    fn the_rate_of_a_recording_is_told_by_its_quickest_part() {
+        let evenly = |fps: u32, count: u32| (0..count).map(move |i| Duration::from_secs(1) * i / fps);
+        assert_eq!(
+            [24, 25, 30, 60].map(|fps| seen_rate(&evenly(fps, 90).collect::<Vec<_>>())),
+            [Some(24), Some(24), Some(30), Some(60)]
+        );
+        // most of it stands still, and something moves for a second
+        let moves = evenly(60, 60).map(|at| at + Duration::from_secs(10));
+        let all: Vec<_> =
+            evenly(10, 90).chain(moves).chain(evenly(10, 90).map(|at| at + Duration::from_secs(12))).collect();
+        assert_eq!(seen_rate(&all), Some(60));
+        // pictures of a screen of 60 Hz come up to a refresh too early or too late
+        let uneven: Vec<_> =
+            evenly(30, 90).enumerate().map(|(i, at)| at + Duration::from_millis([0, 16, 5][i % 3])).collect();
+        assert_eq!(seen_rate(&uneven), Some(30));
+        assert_eq!(seen_rate(&evenly(30, 5).collect::<Vec<_>>()), None);
     }
 
     #[test]
