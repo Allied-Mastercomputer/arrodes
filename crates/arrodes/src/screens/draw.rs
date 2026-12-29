@@ -244,10 +244,6 @@ impl DrawScreen {
         screen
     }
 
-    pub fn work(&self) -> &Work {
-        &self.work
-    }
-
     /// The next picture is drawn on in the same way.
     fn keep_hand(&self, cx: &mut Context<'_, Self>) {
         let hand = self.work.hand.fresh();
@@ -428,12 +424,11 @@ impl DrawScreen {
         let there = self.work.hand.sheet.at(at, reach);
         // with another tool in hand only the chosen words are opened
         let chosen = there.is_some_and(|id| self.work.hand.sheet.chosen().contains(&id));
-        if event.click_count == 2 && (chosen || self.work.hand.tool() == Tool::Choose) {
-            if there.is_some_and(|id| self.work.hand.open_words(id)) {
-                self.type_words(window, cx);
-                self.touched(cx);
-                return;
-            }
+        let opens = event.click_count == 2 && (chosen || self.work.hand.tool() == Tool::Choose);
+        if opens && there.is_some_and(|id| self.work.hand.open_words(id)) {
+            self.type_words(window, cx);
+            self.touched(cx);
+            return;
         }
         // a drag with Shift chooses several marks, as it does in a window
         let empty = self.work.hand.sheet.at(at, reach).is_none();

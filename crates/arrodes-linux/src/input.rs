@@ -26,6 +26,8 @@ pub enum Heard {
     Keys { press: Press, command: bool },
     /// A mouse button went down. Where, the devices do not tell.
     Down,
+    /// It was let go.
+    Up,
 }
 
 fn devices() -> impl Iterator<Item = Device> {
@@ -128,9 +130,7 @@ impl Input {
                     for event in events {
                         let EventSummary::Key(_, key, value) = event.destructure() else { continue };
                         if [KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT].contains(&key) {
-                            if value == 1 {
-                                listener(Heard::Down);
-                            }
+                            listener(if value == 0 { Heard::Up } else { Heard::Down });
                         } else if !format!("{key:?}").starts_with("BTN_") {
                             // 0 is up, 1 is down, 2 is a repeat; what is held is as the keys stood before this one
                             let heard = (value != 0).then(|| keyboard.press(key)).flatten();
@@ -175,7 +175,7 @@ mod tests {
         }
         keyboard.press(key).map(|heard| match heard {
             Heard::Keys { press, .. } => press.text,
-            Heard::Down => String::new(),
+            Heard::Down | Heard::Up => String::new(),
         })
     }
 

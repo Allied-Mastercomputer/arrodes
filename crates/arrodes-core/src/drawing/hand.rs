@@ -4,8 +4,8 @@ use kurbo::{Point, Rect, Vec2};
 
 use super::align::{snap_moved, snap_point, to_grid, Guide};
 use super::mark::{
-    block_at, block_between, ArrowLook, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style, TextLook,
-    WORDS_ROOM,
+    block_at, block_between, ArrowLook, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style,
+    TextLook, WORDS_ROOM,
 };
 use super::scene::{sign_size, text_size, Writer};
 use super::sheet::{Id, Sheet};
@@ -318,10 +318,8 @@ impl Hand {
     /// `reach` is how near a press has to be to a mark, in pixels of the picture.
     pub fn press(&mut self, at: Point, held: Held, reach: f64, writer: &dyn Writer) -> Asked {
         self.guides.clear();
-        let makes = matches!(
-            self.tool,
-            Tool::Shape | Tool::Arrow | Tool::Text | Tool::Sign | Tool::Hide | Tool::Stress
-        );
+        let makes =
+            matches!(self.tool, Tool::Shape | Tool::Arrow | Tool::Text | Tool::Sign | Tool::Hide | Tool::Stress);
         let typed = self.typing.is_some();
         if typed {
             self.finish_typing(writer);

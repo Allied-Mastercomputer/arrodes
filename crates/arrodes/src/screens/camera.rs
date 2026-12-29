@@ -5,9 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide,
-    PlacePicker, ScreenNote, Segmented, SliderRow, Styling, Switch, Tone, WindowBar, WindowFrame, WindowPanel,
-    WindowStage,
+    Button, Chip, ChipGroup, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide, PlacePicker,
+    ScreenNote, Segmented, SliderRow, Styling, Switch, Tone, WindowBar, WindowFrame, WindowPanel, WindowStage,
 };
 use arrodes_common::mixer::face_picture;
 use arrodes_core::area::Area;
@@ -493,10 +492,7 @@ impl Render for CameraScreen {
                 .gap(look.density.region_gap)
                 .children(rows),
         );
-        let done = Button::new("done", words.done())
-            .icon(Icon::Check)
-            .tone(Tone::Accent)
-            .on_click(close);
+        let done = Button::new("done", words.done()).icon(Icon::Check).tone(Tone::Accent).on_click(close);
         WindowFrame::new()
             .children(title_bar(self, window, cx))
             .child(div().flex().flex_1().min_h_0().child(self.stage(words, cx)).child(panel))

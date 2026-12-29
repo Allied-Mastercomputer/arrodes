@@ -153,8 +153,38 @@ impl<'a> User<'a> {
         assert!(!self.is_answered(slot), "it goes by itself");
     }
 
+    /// Turns the wheel until something that lies below or above is seen, as a person does.
+    fn scrolls_to(&mut self, slot: Slot, label: &str) {
+        for _ in 0..20 {
+            let Some(bounds) = self.finds(slot, label) else { return };
+            let window = self.window(slot);
+            let room = self.cx.update_window(window, |_, window, _| window.viewport_size()).unwrap();
+            let (at, edge) = (bounds.center().y, cx_edge(self.cx) * 8.0);
+            // what is seen of a page ends above the bar at the foot of its window
+            let way = if at > room.height - edge {
+                -edge
+            } else if at < Pixels::ZERO {
+                edge
+            } else {
+                return;
+            };
+            let position = gpui_kit::point(bounds.center().x.min(room.width - edge), room.height / 2.0);
+            let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(Pixels::ZERO, way));
+            VisualTestContext::from_window(window, self.cx).simulate_event(gpui_kit::ScrollEvent {
+                position,
+                delta,
+                ..Default::default()
+            });
+            self.settle();
+            if self.finds(slot, label).is_some_and(|now| now.center().y == at) {
+                return;
+            }
+        }
+    }
+
     #[track_caller]
     fn middle_of(&mut self, slot: Slot, label: &str) -> Point<Pixels> {
+        self.scrolls_to(slot, label);
         let off = self.finds(slot, &format!("{label} (disabled)")).is_some();
         assert!(!off, "“{label}” in {slot:?} cannot be pressed now");
         let Some(bounds) = self.finds(slot, label) else { panic!("there is no “{label}” in {slot:?}") };
@@ -259,6 +289,24 @@ impl<'a> User<'a> {
                 step(&mut VisualTestContext::from_window(window, self.cx));
             }
         }
+        self.settle();
+    }
+
+    /// Takes hold of something in a small window over the desktop and pulls it so far, in pixels of the desktop.
+    #[track_caller]
+    pub fn pulls(&mut self, slot: Slot, label: &str, from: (i32, i32), by: (i32, i32)) {
+        let window = self.window(slot);
+        let at = self.finds(slot, label).unwrap().center();
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        *self.machine.pointed.lock().unwrap() = Some(from);
+        VisualTestContext::from_window(window, self.cx).simulate_mouse_down(at, left, none);
+        // the hand rests on the way, which is not the end of it
+        for part in [2, 1] {
+            *self.machine.pointed.lock().unwrap() = Some((from.0 + by.0 / part, from.1 + by.1 / part));
+            VisualTestContext::from_window(window, self.cx).simulate_mouse_move(at, left, none);
+            self.waits(1);
+        }
+        VisualTestContext::from_window(window, self.cx).simulate_mouse_up(at, left, none);
         self.settle();
     }
 

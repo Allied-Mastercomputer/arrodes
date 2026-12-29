@@ -248,7 +248,7 @@ fn give_a_prepared_video_up(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn trim_and_send_a_video(cx: &mut TestAppContext) {
-    let mut user = User::starts("uc-done", cx, nothing_wrong);
+    let mut user = User::starts("uc-done", cx, |machine, _| machine.bytes.store(500_000_000, Ordering::Relaxed));
     user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
@@ -260,12 +260,17 @@ fn trim_and_send_a_video(cx: &mut TestAppContext) {
     user.drags_onto(Slot::Done, "trim-to", "Play");
     user.presses(Slot::Done, "Copy the video");
     user.got(&["export", "copy files mp4"]);
+    user.presses(Slot::Done, "Make another file");
     user.presses(Slot::Done, "fit");
     user.presses(Slot::Done, "720p");
     user.presses(Slot::Done, "24");
+    user.presses(Slot::Done, "Smaller file");
+    user.presses(Slot::Done, "Good");
+    user.presses(Slot::Done, "As recorded");
     user.presses(Slot::Done, "Copy the video");
-    user.got(&["export 720p 24 fps"]);
+    user.got(&["at 720p 24 fps"]);
     user.lets_the_answer_go(Slot::Done);
+    user.presses(Slot::Done, "Make another file");
     user.presses(Slot::Done, "GIF");
     user.presses(Slot::Done, "Copy the GIF");
     user.got(&["copy files gif"]);
@@ -807,7 +812,7 @@ fn drag_the_card_and_the_bar_out_of_the_way(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-move", cx, nothing_wrong);
     user.has_a_picture();
     user.machine.did();
-    user.drags_onto(Slot::Card, "Copy", "Draw");
+    user.drags_onto(Slot::Card, "Copy", "Edit");
     user.got(&["move the window"]);
     user.presses(Slot::Card, "Copy");
     user.got(&["copy picture"]);
@@ -929,13 +934,21 @@ fn choose_where_pictures_are_kept(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn every_window_can_be_closed_and_opened_again(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-close", cx, nothing_wrong);
-    for (button, slot) in [("Settings", Slot::Home), ("Library", Slot::Home), ("Steps", Slot::Steps)] {
-        for _ in 0..2 {
-            user.presses(Slot::Home, button);
-            assert!(user.windows().contains(&format!("{slot:?}")));
-            user.presses(slot, "window-close");
-            user.sees(&["Home"]);
-        }
+    for _ in 0..2 {
+        user.presses(Slot::Home, "Settings");
+        assert!(user.can_press(Slot::Home, "General"));
+        user.presses(Slot::Home, "Library");
+        assert!(user.can_press(Slot::Home, "Pictures"));
+        user.presses(Slot::Home, "Record steps");
+        user.presses(Slot::Home, "Start with the first step");
+        user.sees(&["Home", "Steps"]);
+        user.presses(Slot::Steps, "window-close");
+        user.sees(&["Home"]);
+        // the tray brings the main window back
+        user.presses(Slot::Home, "window-close");
+        user.calls(Call::Open);
+        assert!(user.windows().contains("Home"));
+        user.waits(20);
     }
 }
 
@@ -1062,7 +1075,10 @@ fn marks_that_cannot_be_dropped_by_accident_with_the_button(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn a_video_that_is_too_long_for_the_limit(cx: &mut TestAppContext) {
-    let mut user = User::starts("uc-long", cx, |machine, _| machine.seconds.store(4 * 3600, Ordering::Relaxed));
+    let mut user = User::starts("uc-long", cx, |machine, _| {
+        machine.seconds.store(4 * 3600, Ordering::Relaxed);
+        machine.bytes.store(20_000_000_000, Ordering::Relaxed);
+    });
     user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
@@ -1077,7 +1093,7 @@ fn a_video_that_is_too_long_for_the_limit(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "30");
     user.presses(Slot::Done, "60");
     user.presses(Slot::Done, "Copy the video");
-    user.got(&["export 1080p 60 fps"]);
+    user.got(&["at 1080p 60 fps"]);
 }
 
 /// A small and slow video gets no better by an export, so nothing says that it would.
@@ -1092,10 +1108,9 @@ fn an_export_offers_no_more_than_the_video_has(cx: &mut TestAppContext) {
     for more in ["1080p", "30", "60"] {
         assert!(!user.can_press(Slot::Done, more), "{more} is more than it has");
     }
-    user.presses(Slot::Done, "fit");
     user.presses(Slot::Done, "720p");
     user.presses(Slot::Done, "Copy the video");
-    user.got(&["export 720p 24 fps"]);
+    user.got(&["at 720p 24 fps"]);
 }
 
 #[gpui_kit::test]
@@ -1121,10 +1136,10 @@ fn an_export_that_fails_can_be_tried_again(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Stop");
     user.presses(Slot::Done, "GIF");
     user.machine.faults.disk_full.store(true, Ordering::Relaxed);
-    user.presses(Slot::Done, "Copy the video");
-    user.sees(&["Done", "Notice"]);
+    user.presses(Slot::Done, "Copy the GIF");
+    user.sees(&["Done"]);
     user.machine.faults.disk_full.store(false, Ordering::Relaxed);
-    user.presses(Slot::Done, "Copy the video");
+    user.presses(Slot::Done, "Try again");
     user.got(&["copy files gif"]);
 }
 
@@ -1273,7 +1288,8 @@ fn steps_stop_when_their_window_is_closed(cx: &mut TestAppContext) {
     user.presses(Slot::Steps, "window-close");
     user.got(&["watch no more"]);
     // what was recorded is still there
-    user.presses(Slot::Home, "Steps");
+    user.presses(Slot::Home, "Record steps");
+    user.presses(Slot::Home, "Show the 1 steps");
     user.presses(Slot::Steps, "step 1");
     user.presses(Slot::Steps, "Add details of this machine");
     user.presses(Slot::Steps, "Copy as Markdown");
@@ -1360,11 +1376,11 @@ fn the_title_bar_of_the_system_goes_along_with_the_app(cx: &mut TestAppContext) 
     assert_eq!(shades(&user), [false]);
     user.settings(|settings| settings.appearance = Appearance::Dark);
     user.presses(Slot::Home, "Settings");
-    assert_eq!(shades(&user), [true, true]);
-    assert_eq!(user.title(Slot::Home), Some("Settings".to_owned()));
+    assert_eq!(shades(&user), [true]);
+    assert_eq!(user.title(Slot::Home), Some("Arrodes".to_owned()));
     user.settings(|settings| settings.language = arrodes_core::settings::Language::Vietnamese);
     user.settle();
-    assert_eq!(user.title(Slot::Home), Some("Cài đặt".to_owned()));
+    assert_eq!(user.title(Slot::Home), Some("Arrodes".to_owned()));
     assert!(user.finds(Slot::Home, "window-close").is_none(), "there is only one bar");
 }
 
@@ -1708,8 +1724,9 @@ fn a_changed_video_is_not_closed_by_accident(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "GIF");
     user.presses(Slot::Done, "window-close");
     user.sees(&["Done"]);
-    user.presses(Slot::Done, "Copy the video");
+    user.presses(Slot::Done, "Copy the GIF");
     user.presses(Slot::Done, "Folder");
+    user.presses(Slot::Done, "Make another file");
     user.presses(Slot::Done, "MP4");
     user.presses(Slot::Done, "window-close");
     user.presses(Slot::Done, "Close");
@@ -2047,7 +2064,7 @@ fn choose_what_the_last_moments_are_kept_of(cx: &mut TestAppContext) {
     user.got(&["keep 30 s of 400x300"]);
     let settings = settings(&mut user);
     assert!(settings.replay_area.is_some() && settings.last_region.is_none());
-    assert!(user.windows().contains("Moments") && !user.windows().contains("Edit"));
+    assert!(user.windows().contains("Home") && !user.windows().contains("Edit"));
 }
 
 /// The monitor that was chosen is unplugged later: the main one takes its place.
@@ -2072,11 +2089,11 @@ fn there_is_always_a_way_out_of_the_frame(cx: &mut TestAppContext) {
         user.sees(&["Bar", "Frame", "Home"]);
         // pulling the region lifts the frame over everything
         user.drags(Slot::Frame, (700.0, 350.0), (800.0, 350.0));
-        *user.machine.on_top.lock().unwrap() = None;
+        user.machine.on_top.lock().unwrap().clear();
         user.waits(1);
         let bar = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Bar]);
         let number = isize::try_from(bar.window_id().as_u64() & 0xffff_ffff).unwrap();
-        assert_eq!(*user.machine.on_top.lock().unwrap(), Some(number), "the bar comes over it again");
+        assert!(user.machine.on_top.lock().unwrap().contains(&number), "the bar comes over it again");
         if way == "Cancel" {
             user.presses(Slot::Bar, "Cancel");
         } else {
@@ -2421,7 +2438,7 @@ fn set_the_camera_up(cx: &mut TestAppContext) {
 
 /// Records a video whose parts are edited first.
 fn records_to_edit(user: &mut User<'_>) {
-    user.presses(Slot::Home, "Edit first");
+    user.presses(Slot::Home, "edit-first");
     user.records();
     user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
     user.presses(Slot::Bar, "Start");
@@ -2522,8 +2539,7 @@ fn crop_the_video_and_change_ones_mind(cx: &mut TestAppContext) {
     user.waits(1);
     user.presses(Slot::Editor, "Pause");
     user.presses(Slot::Editor, "Sound");
-    user.presses(Slot::Editor, "Hide");
-    user.presses(Slot::Editor, "Keys");
+    user.presses(Slot::Editor, "Mouse and keys");
     user.presses(Slot::Editor, "Keycaps");
 }
 
@@ -2560,6 +2576,11 @@ fn join_pictures_in_every_way(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Drawing(1), "Layers");
     assert!(user.can_press(Slot::Drawing(1), "Picture 3"));
+    // a picture that is arranged has no place of its own, until the person wants to give it one
+    user.presses(Slot::Drawing(1), "Picture 1");
+    user.presses(Slot::Drawing(1), "Everything about this mark");
+    user.presses(Slot::Drawing(1), "Arrange freely");
+    assert!(user.can_press(Slot::Drawing(1), "Everything about this mark"));
 }
 
 #[gpui_kit::test]
@@ -2577,18 +2598,16 @@ fn keep_a_picture_on_top_and_go_on_in_a_window(cx: &mut TestAppContext) {
     user.sees(&["Home", "Pinned(1)"]);
     user.calls(Call::Deed(Deed::Picture));
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
-    user.presses(Slot::Edit, "Open in a window");
+    user.presses(Slot::Edit, "Open in the picture editor");
     user.presses(Slot::Drawing(2), "Fit");
     user.presses(Slot::Drawing(2), "Grid");
     user.presses(Slot::Drawing(2), "Rulers");
+    user.presses(Slot::Drawing(2), "Off");
+    user.presses(Slot::Drawing(2), "Lines");
     user.presses(Slot::Drawing(2), "Larger (Ctrl and wheel)");
     user.presses(Slot::Drawing(2), "Smaller (Ctrl and wheel)");
-    user.presses(Slot::Drawing(2), "Join and arrange");
+    user.presses(Slot::Drawing(2), "Arrange");
     assert!(user.can_press(Slot::Drawing(2), "Stacked"));
-    user.calls(Call::Deed(Deed::Picture));
-    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
-    user.presses(Slot::Edit, "Join with other pictures");
-    assert!(user.windows().contains("Drawing(3)"));
 }
 
 #[gpui_kit::test]
@@ -2626,9 +2645,146 @@ fn join_pictures_out_of_the_library(cx: &mut TestAppContext) {
     user.presses(Slot::Home, "Library");
     user.presses(Slot::Home, "Pictures");
     user.types(Slot::Home, "ctrl-a");
-    user.presses(Slot::Home, "Join pictures");
+    user.presses(Slot::Home, "Edit");
     user.sees(&["Drawing(1)", "Home"]);
     assert!(user.can_press(Slot::Drawing(1), "Side by side"));
+}
+
+// ---- what came with the new windows ----
+
+/// The keys are pulled to another place while a region is recorded, and the video gets them there.
+#[gpui_kit::test]
+fn pull_the_pressed_keys_somewhere_else_while_recording(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-keys-pull", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (200.0, 100.0), (1200.0, 700.0));
+    user.settings(|settings| settings.keys = true);
+    user.settle();
+    // before it starts the frame of the region covers the screen, and it comes to the front with every press
+    let keys = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Keys]);
+    let number = isize::try_from(keys.window_id().as_u64() & 0xffff_ffff).unwrap();
+    user.machine.on_top.lock().unwrap().clear();
+    user.waits(1);
+    assert!(user.machine.on_top.lock().unwrap().contains(&number), "the keys can be reached over the frame");
+    user.presses(Slot::Bar, "Start");
+    user.pulls(Slot::Keys, "the pressed keys", (700, 650), (-300, -400));
+    let placed = settings(&mut user).keys_at.expect("they were pulled");
+    assert!(placed.0 < 300 && placed.1 < 400, "they stand where they were let go: {placed:?}");
+    user.presses(Slot::Bar, "Stop");
+}
+
+/// The bar offers a tab too, and until one is chosen nothing is recorded and everything can be given up.
+#[gpui_kit::test]
+fn go_from_picking_to_a_tab_and_give_it_up(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-tab-bar", cx, |machine, _| machine.health.lock().unwrap().choosing = true);
+    user.records();
+    user.presses(PICK, "Browser tab");
+    user.sees(&["Choose"]);
+    user.presses(Slot::Choose, "Chrome");
+    user.presses(Slot::Choose, "Go to the browser");
+    user.waits(3);
+    assert!(user.finds(Slot::Bar, "Stop").is_none(), "there is nothing to stop yet");
+    user.presses(Slot::Bar, "Show the browser");
+    user.presses(Slot::Bar, "Cancel");
+    user.waits(2);
+    assert!(!user.windows().contains("Bar"));
+}
+
+/// A picture is opened, drawn on, and nothing of it is lost by accident.
+#[gpui_kit::test]
+fn open_draw_on_and_save_a_picture_as_a_file(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-files", cx, nothing_wrong);
+    user.has_a_picture();
+    user.presses(Slot::Card, "Close the card");
+    let path = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    let before = count(&mut user);
+    user.presses(Slot::Home, "Edit a picture");
+    user.presses(Slot::Home, "Open a picture");
+    let chosen = path.clone();
+    user.cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    user.settle();
+    user.types(Slot::Drawing(1), "r");
+    user.drags(Slot::Drawing(1), (500.0, 350.0), (700.0, 450.0));
+    // the picture it came from would be gone, so it is asked
+    user.presses(Slot::Drawing(1), "Save");
+    assert!(user.can_press(Slot::Drawing(1), "Write over"));
+    user.presses(Slot::Drawing(1), "Save as");
+    assert!(user.can_press(Slot::Drawing(1), "Another folder"));
+    user.presses(Slot::Drawing(1), "png");
+    user.types(Slot::Drawing(1), "enter");
+    user.waits(1);
+    assert_eq!(count(&mut user), before + 1, "a file of its own, beside the other one");
+    // nothing is left to save, so it closes at once
+    user.presses(Slot::Drawing(1), "window-close");
+    user.sees(&["Home"]);
+}
+
+/// The sheet is new, and closing it asks what is to become of what was drawn.
+#[gpui_kit::test]
+fn a_new_sheet_is_not_lost_by_closing_it(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-sheet-loss", cx, nothing_wrong);
+    user.presses(Slot::Home, "Edit a picture");
+    user.presses(Slot::Home, "New sheet");
+    user.presses(Slot::Drawing(1), "White");
+    user.types(Slot::Drawing(1), "r");
+    user.drags(Slot::Drawing(1), (300.0, 200.0), (400.0, 280.0));
+    user.presses(Slot::Drawing(1), "Everything about this mark");
+    user.presses(Slot::Drawing(1), "dashed");
+    user.presses(Slot::Drawing(1), "In front of the others");
+    user.presses(Slot::Drawing(1), "window-close");
+    user.presses(Slot::Drawing(1), "Cancel");
+    user.sees(&["Drawing(1)", "Home"]);
+    user.presses(Slot::Drawing(1), "File");
+    user.presses(Slot::Drawing(1), "Clear everything");
+    user.presses(Slot::Drawing(1), "Undo");
+    user.presses(Slot::Drawing(1), "window-close");
+    user.presses(Slot::Drawing(1), "Do not save");
+    user.sees(&["Home"]);
+}
+
+/// Everything that is put on a video, and the way back to what holds for the whole of it.
+#[gpui_kit::test]
+fn put_a_text_a_hidden_place_and_a_ground_on_a_video(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-video-parts", cx, nothing_wrong);
+    records_to_edit(&mut user);
+    user.presses(Slot::Editor, "Text");
+    user.presses(Slot::Editor, "Large");
+    user.presses(Slot::Editor, "Back to the whole video");
+    user.presses(Slot::Editor, "Hide");
+    user.presses(Slot::Editor, "Black");
+    user.presses(Slot::Editor, "Show it again");
+    user.presses(Slot::Editor, "Background");
+    user.presses(Slot::Editor, "Colour");
+    user.presses(Slot::Editor, "None");
+    user.presses(Slot::Editor, "To the end");
+    user.presses(Slot::Editor, "To the start");
+    user.presses(Slot::Editor, "Shorter stretch of time");
+    user.presses(Slot::Editor, "Later");
+    user.presses(Slot::Editor, "Earlier");
+    user.presses(Slot::Editor, "Longer stretch of time");
+    user.waits(2);
+    let before = user.studio.read_with(user.cx, |studio, _| studio.entries().len());
+    user.presses(Slot::Editor, "File");
+    user.presses(Slot::Editor, "Save a copy");
+    user.waits(1);
+    let after = user.studio.read_with(user.cx, |studio, _| studio.entries().len());
+    assert_eq!(after, before + 1);
+}
+
+/// The places of the main window from which something is opened or begun.
+#[gpui_kit::test]
+fn begin_everything_from_the_main_window(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-places", cx, |_, tray| tray.refused.borrow_mut().push(Deed::Video));
+    user.presses(Slot::Home, "Other keys");
+    assert!(user.can_press(Slot::Home, "General"));
+    user.presses(Slot::Home, "Edit a video");
+    user.presses(Slot::Home, "Record one");
+    assert!(user.can_press(Slot::Home, "Start recording"));
+    user.presses(Slot::Home, "Edit a video");
+    user.presses(Slot::Home, "Open a video");
+    user.cx.simulate_path_prompt_response(|_| Some(vec!["elsewhere/lesson.mp4".into()]));
+    user.settle();
+    user.sees(&["Editor", "Home"]);
 }
 
 // ---- nothing in the app is without a use case ----
@@ -2647,9 +2803,16 @@ fn every_control_is_pressed_by_some_use_case() {
         ("pick", include_str!("../pick.rs")),
         ("choose", include_str!("../choose.rs")),
         ("draw", include_str!("../draw/bars.rs")),
+        ("the file of a drawing", include_str!("../draw/file.rs")),
+        ("everything about a mark", include_str!("../draw/details.rs")),
         ("panel", include_str!("../draw/panel.rs")),
         ("editor", include_str!("../editor.rs")),
         ("editor's panel", include_str!("../editor/side.rs")),
+        ("editor's bars", include_str!("../editor/head.rs")),
+        ("editor's export", include_str!("../editor/export.rs")),
+        ("a file that is made", include_str!("../file_side.rs")),
+        ("last moments", include_str!("../moments.rs")),
+        ("keys", include_str!("../keys.rs")),
         ("camera", include_str!("../camera.rs")),
         ("card", include_str!("../card.rs")),
         ("bar", include_str!("../bar.rs")),

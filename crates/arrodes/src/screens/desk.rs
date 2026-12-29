@@ -177,8 +177,8 @@ impl Desk {
         };
         // the sheet with all keys, from every window
         let sheet = cx.weak_entity();
-        cx.observe_keystrokes(move |_, event, _, cx| {
-            let typing = sheet.read_with(cx, |desk, cx| desk.studio.read(cx).is_typing_hotkey()).unwrap_or_default();
+        cx.observe_keystrokes(move |desk: &mut Self, event, _, cx| {
+            let typing = desk.studio.read(cx).is_typing_hotkey();
             // it may be the very key somebody wants for something else
             if event.keystroke.key == "f1" && !typing {
                 let sheet = sheet.clone();
@@ -554,6 +554,7 @@ impl Desk {
                             }
                         });
                     }
+                    HomeEvent::ShowSteps => desk.open_steps(cx),
                     HomeEvent::Open(kind, path) => desk.open_file(*kind, path.clone(), cx),
                     HomeEvent::Together(paths) => desk.merge_files(paths.clone(), cx),
                     HomeEvent::Pasted(picture) => {
@@ -777,12 +778,7 @@ impl Desk {
             *other == window
                 && matches!(
                     slot,
-                    Slot::Home
-                        | Slot::Steps
-                        | Slot::Done
-                        | Slot::Drawing(_)
-                        | Slot::Editor
-                        | Slot::Camera
+                    Slot::Home | Slot::Steps | Slot::Done | Slot::Drawing(_) | Slot::Editor | Slot::Camera
                 )
         })
     }

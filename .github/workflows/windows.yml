@@ -81,7 +81,7 @@ jobs:
             clang cmake libclang-dev pkg-config \
             libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev \
             libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpipewire-0.3-dev
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true

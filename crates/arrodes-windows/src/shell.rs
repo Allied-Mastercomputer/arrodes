@@ -78,7 +78,15 @@ impl WindowsShell {
     pub fn new(first: FirstCopy) -> PortResult<Self> {
         follow_dark_menus();
         let manager = GlobalHotKeyManager::new().map_err(|e| PortError::failed("hotkeys", e))?;
-        Ok(Self { manager, hotkeys: Vec::new(), escape: None, tray: None, state: TrayState::default(), bar: (bar(), Instant::now()), first })
+        Ok(Self {
+            manager,
+            hotkeys: Vec::new(),
+            escape: None,
+            tray: None,
+            state: TrayState::default(),
+            bar: (bar(), Instant::now()),
+            first,
+        })
     }
 
     fn show_icon(&self) {

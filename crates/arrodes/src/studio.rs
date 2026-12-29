@@ -15,14 +15,13 @@ use arrodes_core::bitmap::Bitmap;
 use arrodes_core::cue::Cue;
 use arrodes_core::drawing::hand::Hand;
 use arrodes_core::drawing::work::Work;
-use arrodes_core::export::ExportPlan;
 use arrodes_core::health::{self, Disk, Watch};
 use arrodes_core::library::{self, Entry, Kind};
 use arrodes_core::part::Part;
 use arrodes_core::pieces::{around, largest};
 use arrodes_core::port::{
     Browser, Call, Extras, Film, Host, Monitor, PortError, PortResult, Program, RecordPlan, Replay, Report, Shell,
-    Shot, Speaker, System, Take, POLL,
+    Shot, Speaker, System, Take, TrayMenus, TrayState, POLL,
 };
 use arrodes_core::project::{Project, CAMERA, EVENTS, MICROPHONE, SCREEN, SYSTEM};
 use arrodes_core::session::{Effect, Session};
@@ -189,7 +188,9 @@ pub enum StudioEvent {
     EditPictureRequested,
     EditVideoRequested,
     /// The running recording is to go, and with `again` a new one takes its place.
-    LossRequested { again: bool },
+    LossRequested {
+        again: bool,
+    },
     QuitRequested,
 }
 
@@ -850,7 +851,7 @@ impl Studio {
         then: impl FnOnce(bool, &mut Context<'_, Self>) + 'static,
     ) {
         let (system, work) = (self.system.clone(), work.clone());
-        let folder = path.parent().map(Path::to_owned).unwrap_or_default();
+        let folder = path.parent().map_or_default(Path::to_owned);
         let job = move || {
             if library::is_layered(&path) {
                 system.files.save_layers(&work, &path)
@@ -1258,7 +1259,8 @@ impl Studio {
             let projects = library.all(std::slice::from_ref(&videos)).into_iter();
             let begun = projects.filter(|entry| entry.kind == Kind::Project).map(|entry| entry.path).find(|folder| {
                 let text = library.read_text(&Project::file(folder)).ok();
-                text.and_then(|text| Project::from_text(&text)).is_some_and(|known| known.source.as_ref() == Some(&path))
+                text.and_then(|text| Project::from_text(&text))
+                    .is_some_and(|known| known.source.as_ref() == Some(&path))
             });
             if let Some(folder) = begun {
                 return Ok(folder);
@@ -1316,35 +1318,6 @@ impl Studio {
                 }
             },
         );
-    }
-
-    /// Writes a video the way `plan` says, copies the new file and tells its path to `then`.
-    pub fn export(
-        &mut self,
-        from: PathBuf,
-        plan: ExportPlan,
-        cx: &mut Context<'_, Self>,
-        then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Context<'_, Self>) + 'static,
-    ) {
-        let (system, copies) = (self.system.clone(), self.copies.clone());
-        let to = self.new_path(plan.format.extension());
-        let job = move || {
-            if let Err(error) = system.films.export(&from, &plan, &to) {
-                // half a file is worth nothing and would stand in the library
-                let _ = system.library.remove(&to);
-                return Err(error);
-            }
-            copies.take().act(|| system.clipboard.put_files(std::slice::from_ref(&to)))?;
-            Ok(to)
-        };
-        Self::work(cx, job, |studio, written, cx| {
-            let written = Self::report(written, cx);
-            if written.is_some() {
-                Self::answer(studio.words().video_ready(), Next::Folder(studio.video_folder().to_owned()), cx);
-                studio.refresh_library(cx);
-            }
-            then(studio, written, cx);
-        });
     }
 
     // ---- the last moments ----
@@ -1829,7 +1802,6 @@ impl Studio {
         let now = &self.settings;
         let kept = |settings: &Settings| (settings.replay, settings.replay_seconds, settings.replay_area);
         let replay = kept(now) != kept(&before);
-        let language = now.language != before.language;
         let folder = (&now.picture_folder, &now.video_folder) != (&before.picture_folder, &before.video_folder);
         let (login, days) = (now.open_at_login != before.open_at_login, now.keep_days != before.keep_days);
         self.switch_extras(before.extras(), cx);

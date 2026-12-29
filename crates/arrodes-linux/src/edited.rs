@@ -13,7 +13,8 @@ use arrodes_core::drawing::scene::Writer;
 use arrodes_core::export::{ExportPlan, Format, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::port::{PortError, PortResult};
-use arrodes_core::project::{self, Clip, Edit, Project, Stretch, CAMERA, MICROPHONE, SCREEN, SYSTEM};
+use arrodes_core::project::{self, Clip, Edit, Project, Stretch, CAMERA, MICROPHONE};
+use arrodes_core::stretch::Stretcher;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
@@ -25,6 +26,8 @@ const RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 /// Bytes of one moment of sound: 16 bits for each channel.
 const MOMENT: usize = CHANNELS * 2;
+/// So many moments are read at once for a clip with another speed: a tenth of a second.
+const PIECE: usize = RATE as usize / 10;
 /// A GIF with a larger picture gets too large to send.
 const GIF_HEIGHT: u32 = 480;
 /// Half a millisecond later than a moment: pictures begin at thirds of a millisecond and cuts at whole ones, so that a moment
@@ -209,13 +212,13 @@ struct Parts {
 }
 
 impl Parts {
-    fn open(folder: &Path) -> Result<Self, Fault> {
-        let camera = folder.join(CAMERA);
-        let (_, width, height, _) = media::about(&folder.join(SCREEN))?;
+    fn open(folder: &Path, project: &Project) -> Result<Self, Fault> {
+        let (camera, screen) = (folder.join(CAMERA), project.screen(folder));
+        let (_, width, height, _) = media::about(&screen)?;
         Ok(Self {
             folder: folder.to_owned(),
             size: (width, height),
-            screen: Pictures::open(&folder.join(SCREEN))?,
+            screen: Pictures::open(&screen)?,
             // a recording without its face is still worth to be edited
             camera: camera.is_file().then(|| Pictures::open(&camera)).and_then(|camera| {
                 camera
@@ -257,7 +260,7 @@ static OPEN: Mutex<Option<Parts>> = Mutex::new(None);
 pub fn picture(folder: &Path, project: &Project, at: Duration, height: u32, writer: &dyn Writer) -> PortResult<Bitmap> {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     if open.as_ref().is_none_or(|parts| parts.folder != folder) {
-        *open = Some(Parts::open(folder).map_err(failed)?);
+        *open = Some(Parts::open(folder, project).map_err(failed)?);
     }
     let Some(parts) = open.as_mut() else { return Err(PortError::EmptyArea) };
     let millis = project::millis(at).min(project.edit.length().saturating_sub(1));
@@ -286,17 +289,62 @@ pub struct Mix<'a> {
     clip: usize,
     /// Moments of the clip that are still to come; `None` before it was begun.
     left: Option<usize>,
+    /// For a clip with another speed, and how many recorded moments of it have not been read.
+    stretcher: Option<Stretcher>,
+    recorded: usize,
 }
 
 impl<'a> Mix<'a> {
     pub fn open(folder: &Path, project: &'a Project) -> Self {
         let edit = &project.edit;
-        let part = |name: &str, loud: u32| {
-            let sounds = Some(folder.join(name)).filter(|path| loud > 0 && path.is_file())?;
+        let part = |sounds: PathBuf, loud: u32| {
+            let sounds = Some(sounds).filter(|path| loud > 0 && path.is_file())?;
             Some((Sounds::open(&sounds).ok()?, i32::try_from(loud).ok()?))
         };
-        let parts = [part(MICROPHONE, edit.microphone), part(SYSTEM, edit.system)].into_iter().flatten().collect();
-        Self { project, parts, clip: 0, left: None }
+        let parts = [part(folder.join(MICROPHONE), edit.microphone), part(project.system(folder), edit.system)];
+        let parts = parts.into_iter().flatten().collect();
+        Self { project, parts, clip: 0, left: None, stretcher: None, recorded: 0 }
+    }
+
+    /// Goes to the beginning of a clip, or of what is left of it. How many moments are heard of it comes back.
+    fn begin(&mut self, clip: Clip) -> Result<usize, Fault> {
+        for (sounds, _) in &mut self.parts {
+            sounds.go_to(Duration::from_millis(clip.source.from))?;
+        }
+        let length = length_of(&clip);
+        #[allow(clippy::float_cmp, reason = "it was set to exactly this")]
+        let changed = clip.speed != 1.0;
+        self.stretcher = changed.then(|| Stretcher::new(RATE, clip.speed, length));
+        self.recorded = length_of(&Clip { speed: 1.0, ..clip });
+        Ok(length)
+    }
+
+    /// The next moments as they were recorded, all parts together.
+    fn mixed(&mut self, count: usize) -> Result<Vec<i16>, Fault> {
+        let mut mixed = vec![0_i32; count * CHANNELS];
+        for (sounds, loud) in &mut self.parts {
+            for (sum, sample) in mixed.iter_mut().zip(sounds.take(count)?) {
+                *sum += i32::from(sample) * *loud / 100;
+            }
+        }
+        let limits = (i32::from(i16::MIN), i32::from(i16::MAX));
+        Ok(mixed.into_iter().map(|sum| i16::try_from(sum.clamp(limits.0, limits.1)).unwrap_or_default()).collect())
+    }
+
+    /// The next moments at the speed of the clip, as high as they were recorded.
+    fn heard(&mut self, count: usize) -> Result<Vec<i16>, Fault> {
+        let Some(mut stretcher) = self.stretcher.take() else { return self.mixed(count) };
+        while stretcher.ready() < count && self.recorded > 0 {
+            let next = self.recorded.min(PIECE);
+            stretcher.push(&self.mixed(next)?);
+            self.recorded -= next;
+            if self.recorded == 0 {
+                stretcher.finish();
+            }
+        }
+        let samples = stretcher.take(count);
+        self.stretcher = Some(stretcher);
+        Ok(samples)
     }
 
     pub fn is_silent(&self) -> bool {
@@ -310,12 +358,9 @@ impl<'a> Mix<'a> {
             self.clip = edit.clips.len();
             return Ok(());
         };
-        for (sounds, _) in &mut self.parts {
-            sounds.go_to(Duration::from_millis(source))?;
-        }
         let whole = edit.clips[clip];
         let rest = Clip { source: Stretch { from: source, ..whole.source }, ..whole };
-        (self.clip, self.left) = (clip, Some(length_of(&rest)));
+        (self.clip, self.left) = (clip, Some(self.begin(rest)?));
         Ok(())
     }
 
@@ -329,38 +374,19 @@ impl<'a> Mix<'a> {
         let mut bytes = Vec::with_capacity(count * MOMENT);
         while bytes.len() < count * MOMENT {
             let wanted = count - bytes.len() / MOMENT;
-            let Some(clip) = self.project.edit.clips.get(self.clip) else {
+            let Some(clip) = self.project.edit.clips.get(self.clip).copied() else {
                 bytes.resize(count * MOMENT, 0);
                 break;
             };
-            // another speed than the recorded one has no sound
-            #[allow(clippy::float_cmp, reason = "it was set to exactly this")]
-            let heard = clip.speed == 1.0;
-            let left = if let Some(left) = self.left {
-                left
-            } else {
-                if heard {
-                    for (sounds, _) in &mut self.parts {
-                        sounds.go_to(Duration::from_millis(clip.source.from))?;
-                    }
-                }
-                length_of(clip)
+            let left = match self.left {
+                Some(left) => left,
+                None => self.begin(clip)?,
             };
             let now = wanted.min(left);
-            if heard && !self.parts.is_empty() {
-                let mut mixed = vec![0_i32; now * CHANNELS];
-                for (sounds, loud) in &mut self.parts {
-                    for (sum, sample) in mixed.iter_mut().zip(sounds.take(now)?) {
-                        *sum += i32::from(sample) * *loud / 100;
-                    }
-                }
-                let limits = (i32::from(i16::MIN), i32::from(i16::MAX));
-                for sum in mixed {
-                    let sample = i16::try_from(sum.clamp(limits.0, limits.1)).unwrap_or_default();
-                    bytes.extend(sample.to_le_bytes());
-                }
-            } else {
+            if self.parts.is_empty() {
                 bytes.resize(bytes.len() + now * MOMENT, 0);
+            } else {
+                bytes.extend(self.heard(now)?.into_iter().flat_map(i16::to_le_bytes));
             }
             self.left = Some(left - now);
             if left == now {
@@ -412,7 +438,7 @@ pub fn export(
     told: &dyn Fn(f32) -> bool,
     writer: &dyn Writer,
 ) -> PortResult<()> {
-    let mut parts = Parts::open(folder).map_err(failed)?;
+    let mut parts = Parts::open(folder, project).map_err(failed)?;
     let written = match plan.format {
         Format::Gif => export_gif(&mut parts, project, plan, to, told, writer),
         Format::Mp4 => export_mp4(&mut parts, project, plan, to, told, writer),

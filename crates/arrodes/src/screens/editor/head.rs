@@ -3,12 +3,10 @@
 use allied_gpui::{Button, Icon, Look, Menu, MenuItem, MenuSeparator, SliderRow, Styling, Tone, WindowBar};
 use arrodes_core::library::Kind;
 use arrodes_core::timeline::CLOSEST;
-use gpui_kit::{
-    deferred, div, prelude::FluentBuilder, Context, IntoElement, ParentElement, PathPromptOptions, Styled, Window,
-};
+use gpui_kit::{deferred, div, prelude::FluentBuilder, Context, ParentElement, PathPromptOptions, Styled, Window};
 
 use super::{time, EditorEvent, EditorScreen};
-use crate::screens::support::{act, change, hint, Titled};
+use crate::screens::support::{act, change, hint};
 use crate::studio::Studio;
 use crate::words::Words;
 
@@ -91,6 +89,7 @@ impl EditorScreen {
         cx.emit(EditorEvent::Open(path));
     }
 
+    #[allow(clippy::unused_self, reason = "it is one of the things a button of the file does")]
     pub(super) fn open_another(&mut self, cx: &mut Context<'_, Self>) {
         let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: None };
         let answer = cx.prompt_for_paths(options);
@@ -116,11 +115,11 @@ impl EditorScreen {
         cx.notify();
     }
 
-    fn to_the_start(&mut self, cx: &mut Context<'_, Self>) {
+    fn first(&mut self, cx: &mut Context<'_, Self>) {
         self.seek(0, cx);
     }
 
-    fn to_the_end(&mut self, cx: &mut Context<'_, Self>) {
+    fn last(&mut self, cx: &mut Context<'_, Self>) {
         self.seek(u64::MAX, cx);
     }
 
@@ -131,7 +130,11 @@ impl EditorScreen {
         let tool = |id: &'static str, icon, name: &'static str, run: Act| {
             let run = act(cx, move |screen: &mut Self, _, cx| run(screen, cx));
             let button = Button::new(id, name).tone(Tone::Ghost).disabled(reading).on_click(run);
-            if roomy { button.icon(icon) } else { button.icon_only(icon) }
+            if roomy {
+                button.icon(icon)
+            } else {
+                button.icon_only(icon)
+            }
         };
         let quiet = |id, icon, name, run| Self::quiet(id, icon, name, run, cx).disabled(reading);
         let (icon, name) =
@@ -145,9 +148,9 @@ impl EditorScreen {
             .child(tool("mark", Icon::Flag, words.mark_it(), Self::mark_here))
             .child(tool("crop", Icon::Crop, words.crop(), Self::begin_crop));
         let middle = group()
-            .child(quiet("first", Icon::SkipBack, words.to_the_start(), Self::to_the_start))
+            .child(quiet("first", Icon::SkipBack, words.to_the_start(), Self::first))
             .child(quiet("play", icon, name, Self::toggle_play).tone(Tone::Secondary))
-            .child(quiet("last", Icon::SkipForward, words.to_the_end(), Self::to_the_end))
+            .child(quiet("last", Icon::SkipForward, words.to_the_end(), Self::last))
             .child(div().text(&look.text.heading_16).whitespace_nowrap().child(time(self.at)))
             .child(hint(words.of_length(&time(self.length())), cx));
         // the slider goes evenly from all of the video to the closest look, each step so many times closer than the one before
@@ -163,7 +166,22 @@ impl EditorScreen {
             .justify_end()
             .child(quiet("longer", Icon::ZoomOut, words.longer_stretch(), |screen, cx| screen.look_closer(0.5, cx)))
             .when(roomy, |s| {
-                s.child(div().w(look.part.column_label).child(SliderRow::new("closer", "", "", part, slide)))
+                s.child(
+                    // the line of words of the row is empty here, and stays out of sight
+                    div()
+                        .flex()
+                        .flex_col()
+                        .justify_end()
+                        .w(look.part.column_label)
+                        .h(look.density.icon_lg)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(look.density.inline_gap)
+                                .child(SliderRow::new("closer", "", "", part, slide)),
+                        ),
+                )
             })
             .child(quiet("shorter", Icon::ZoomIn, words.shorter_stretch(), |screen, cx| screen.look_closer(2.0, cx)));
         WindowBar::bottom().child(

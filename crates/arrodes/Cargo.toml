@@ -15,7 +15,6 @@ extended-description = "Takes pictures of a region or a screen and marks them up
 section = "video"
 depends = [
     "$auto",
-    "gstreamer1.0-pipewire",
     "gstreamer1.0-plugins-bad",
     "gstreamer1.0-plugins-base",
     "gstreamer1.0-plugins-good",

@@ -127,7 +127,9 @@ pub struct Explorer {
 impl Files for Explorer {
     fn save_picture(&self, picture: &Bitmap, path: &Path) -> PortResult<()> {
         // a JPEG knows no clear places
-        let jpeg = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("jpg") || ending.eq_ignore_ascii_case("jpeg"));
+        let jpeg = path
+            .extension()
+            .is_some_and(|ending| ending.eq_ignore_ascii_case("jpg") || ending.eq_ignore_ascii_case("jpeg"));
         let (pixels, kind) = if jpeg {
             let rgba = picture.rgba();
             (

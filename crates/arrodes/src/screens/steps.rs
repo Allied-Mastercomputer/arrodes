@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, Chip, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar,
-    WindowFrame, WindowPanel, WindowStage,
+    Button, Chip, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar, WindowFrame,
+    WindowPanel, WindowStage,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -198,16 +198,12 @@ impl Render for StepsScreen {
                 .icon(Icon::Info),
             )
             .end(record)
-            .end(
-                Button::new("save", words.save())
-                    .icon(Icon::Download)
-                    .tone(Tone::Secondary)
-                    .disabled(empty)
-                    .on_click(act(cx, |screen: &mut Self, _, cx| {
-                        let machine = screen.machine;
-                        screen.studio.update(cx, |studio, cx| studio.save_steps(machine, cx));
-                    })),
-            )
+            .end(Button::new("save", words.save()).icon(Icon::Download).tone(Tone::Secondary).disabled(empty).on_click(
+                act(cx, |screen: &mut Self, _, cx| {
+                    let machine = screen.machine;
+                    screen.studio.update(cx, |studio, cx| studio.save_steps(machine, cx));
+                }),
+            ))
             .end(
                 Button::new("copy", if self.copied { words.copied() } else { words.copy_markdown() })
                     .icon(Icon::Copy)

@@ -15,9 +15,7 @@ use allied_gpui::{Icon, WindowFrame};
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::export::Choice;
 use arrodes_core::port::POLL;
-use arrodes_core::project::{
-    Edit, Event, FacePart, Happening, Project, Stretch, CAMERA, EVENTS, MICROPHONE,
-};
+use arrodes_core::project::{Edit, Event, FacePart, Happening, Project, Stretch, CAMERA, EVENTS, MICROPHONE, SYSTEM};
 use arrodes_core::timeline::{Caught, Grip, Sight};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -123,6 +121,8 @@ struct Film {
     project: Project,
     events: Vec<Event>,
     has_camera: bool,
+    /// How many bytes the recording takes: what an export will take can be told from it.
+    bytes: u64,
     strip: Vec<Arc<RenderImage>>,
     microphone: Vec<f32>,
     system: Vec<f32>,
@@ -258,7 +258,17 @@ impl EditorScreen {
                 });
             }
             let events = library.read_text(&folder.join(EVENTS)).map_or_default(|text| Event::read_all(&text));
-            Some(Film { project, events, has_camera, strip: Vec::new(), microphone: Vec::new(), system: Vec::new() })
+            let bytes = library.size(&project.screen(&folder))
+                + if project.source.is_some() { 0 } else { library.size(&folder.join(SYSTEM)) };
+            Some(Film {
+                project,
+                events,
+                has_camera,
+                bytes,
+                strip: Vec::new(),
+                microphone: Vec::new(),
+                system: Vec::new(),
+            })
         });
         let folder = self.folder.clone();
         cx.spawn(async move |screen, cx| {
@@ -686,7 +696,11 @@ fn time(millis: u64) -> String {
 impl Titled for EditorScreen {
     fn title(&self, cx: &App) -> String {
         let words = self.studio.read(cx).words();
-        if self.exporting.is_some() { words.export_title(&self.name()) } else { words.edit_title(&self.name()) }
+        if self.exporting.is_some() {
+            words.export_title(&self.name())
+        } else {
+            words.edit_title(&self.name())
+        }
     }
 
     fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
@@ -714,7 +728,7 @@ impl Render for EditorScreen {
         } else if let Some(choice) = &self.exporting {
             let stage = self.stage(cx).tools(self.watch_bar(words, cx));
             let side = self.export_side(choice, words, cx);
-            frame.child(self.export_head(words, cx)).child(div().flex().flex_1().min_h_0().child(stage).child(side))
+            frame.child(Self::export_head(words, cx)).child(div().flex().flex_1().min_h_0().child(stage).child(side))
         } else {
             let panel = self.side_panel(words, cx);
             frame
@@ -742,5 +756,6 @@ impl Render for EditorScreen {
             .child(everywhere(move |_: &MouseUpEvent, _, cx| {
                 let _ = ends.update(cx, |screen: &mut Self, cx| screen.release(cx));
             }))
-            .child(frame)    }
+            .child(frame)
+    }
 }

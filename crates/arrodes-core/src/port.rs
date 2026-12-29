@@ -349,7 +349,11 @@ pub enum Call {
 pub enum TrayLine {
     /// Says something and cannot be pressed.
     Title(String),
-    Entry { text: String, keys: String, call: Call },
+    Entry {
+        text: String,
+        keys: String,
+        call: Call,
+    },
     Between,
 }
 

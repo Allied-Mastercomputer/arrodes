@@ -1,8 +1,6 @@
 //! The picture of the editor: how it lies in the window, and the frames on it that are pulled with the mouse.
 
-use allied_gpui::{
-    Button, ChipGroup, Icon, Look, MarkHandles, SelectionFrame, Styling, Tone, WindowBar, WindowStage,
-};
+use allied_gpui::{Button, ChipGroup, Icon, Look, MarkHandles, SelectionFrame, Styling, Tone, WindowBar, WindowStage};
 use arrodes_core::project::{Cut, Happening};
 use gpui_kit::{
     canvas, div, img, AnyElement, App, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -164,7 +162,8 @@ impl EditorScreen {
             Some(Hold::Look { zoom, from, before }) => {
                 let way = self.way(from, event.position);
                 let middle = kurbo::Point::new(before.0 * whole.width() + way.x, before.1 * whole.height() + way.y);
-                let scale = self.film.as_ref().and_then(|film| film.project.edit.zooms.get(zoom)).map(|zoom| zoom.scale);
+                let scale =
+                    self.film.as_ref().and_then(|film| film.project.edit.zooms.get(zoom)).map(|zoom| zoom.scale);
                 let Some(scale) = scale else { return };
                 let middle = looked_at(self.picture_view().0, middle, scale).center();
                 let middle = (part(middle.x, whole.width()), part(middle.y, whole.height()));
@@ -257,14 +256,15 @@ impl EditorScreen {
         let picture = self.picture.clone().map(|picture| {
             img(picture).absolute().left(shown.origin.x).top(shown.origin.y).w(shown.size.width).h(shown.size.height)
         });
-        let mut over: Vec<AnyElement> = Vec::new();
+        // what lies on the picture ends with it; the handles stand on its edge and are seen whole
+        let (mut over, mut handles): (Vec<AnyElement>, Vec<AnyElement>) = (Vec::new(), Vec::new());
         if let Some(frame) = self.crop {
             let place = ink::bounds(view, frame);
             over.push(SelectionFrame::new(place).shade().into_any_element());
             let hold = move |screen: &mut Self, side, from| {
                 screen.hold = Some(Hold::Frame { side: Some(side), from, before: frame });
             };
-            over.push(Self::handles("crop", place, false, hold, cx));
+            handles.push(Self::handles("crop", place, false, hold, cx));
         } else if let Some(Chosen::Veil(i)) = self.chosen {
             if let Some(frame) = self.spot_frame(i) {
                 let moving = matches!(self.hold, Some(Hold::Spot { .. }));
@@ -272,7 +272,7 @@ impl EditorScreen {
                     screen.step();
                     screen.hold = Some(Hold::Spot { veil: i, side: Some(side), from, before: frame });
                 };
-                over.push(Self::handles("spot", ink::bounds(view, frame), moving, hold, cx));
+                handles.push(Self::handles("spot", ink::bounds(view, frame), moving, hold, cx));
             }
         } else if let Some(Chosen::Zoom(i)) = self.chosen {
             let frame = self.look_frame(i).map(|frame| SelectionFrame::new(ink::bounds(view, frame)).shade());
@@ -284,11 +284,10 @@ impl EditorScreen {
                 .id("film")
                 .relative()
                 .size_full()
-                .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, press)
                 .child(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full())
-                .children(picture)
-                .children(over),
+                .child(div().absolute().top_0().left_0().size_full().overflow_hidden().children(picture).children(over))
+                .children(handles),
         )
     }
 

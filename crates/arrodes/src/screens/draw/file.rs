@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use allied_gpui::{
     Button, Field, Icon, Look, Menu, MenuItem, MenuSeparator, Note, NoteTone, OptionList, OptionRow, Question, Radio,
-    Tone, ToolbarSeparator, Toolbar,
+    Tone, Toolbar, ToolbarSeparator,
 };
 use arrodes_core::drawing::work::Work;
 use arrodes_core::library::{clean_name, is_layered, Kind, LAYERS};
@@ -187,7 +187,9 @@ impl DrawScreen {
                         screen.changed = false;
                     }
                     if let Some(then) = then {
-                        screen.go(then, cx);
+                        // the studio is busy with telling this, and what comes next asks it for something
+                        let screen = cx.weak_entity();
+                        cx.defer(move |cx| drop(screen.update(cx, |screen, cx| screen.go(then, cx))));
                     }
                     cx.notify();
                 });
@@ -275,7 +277,8 @@ impl DrawScreen {
     fn file_menu(&self, words: Words, cx: &Context<'_, Self>) -> Menu {
         let leave = |then: Then| act(cx, move |screen: &mut Self, _, cx| screen.leave(then.clone(), cx));
         let entries = self.studio.read(cx).entries().iter();
-        let entries = entries.filter(|entry| entry.kind == Kind::Picture && Some(&entry.path) != self.file.path.as_ref());
+        let entries =
+            entries.filter(|entry| entry.kind == Kind::Picture && Some(&entry.path) != self.file.path.as_ref());
         let recent = entries.take(RECENT).enumerate().map(|(i, entry)| {
             MenuItem::new(("recent", i), entry.name.clone(), leave(Then::Open(entry.path.clone()))).icon(Icon::History)
         });
@@ -296,7 +299,8 @@ impl DrawScreen {
             screen.copy(cx);
         });
         let wipe = act(cx, |screen: &mut Self, _, cx| screen.wipe(cx));
-        let clear = MenuItem::new("clear", words.clear_everything(), wipe).icon(Icon::Eraser).detail(words.comes_back());
+        let clear =
+            MenuItem::new("clear", words.clear_everything(), wipe).icon(Icon::Eraser).detail(words.comes_back());
         let empty = self.work.is_sheet() && self.work.hand.sheet.items().is_empty();
         Menu::new()
             .child(MenuItem::new("new", words.new_file(), leave(Then::New)).icon(Icon::Plus).keys(["Ctrl", "N"]))
@@ -309,9 +313,7 @@ impl DrawScreen {
             .child(MenuItem::new("take", words.take_one_more(), take).icon(Icon::Camera))
             .child(MenuSeparator)
             .child(MenuItem::new("save-item", words.save(), save).icon(Icon::Download).keys(["Ctrl", "S"]))
-            .child(
-                MenuItem::new("save-as", words.save_as(), save_as).icon(Icon::CopyPlus).keys(["Ctrl", "Shift", "S"]),
-            )
+            .child(MenuItem::new("save-as", words.save_as(), save_as).icon(Icon::CopyPlus).keys(["Ctrl", "Shift", "S"]))
             .child(MenuItem::new("copy-item", words.copy(), copy).icon(Icon::Copy).keys(["Ctrl", "C"]))
             .child(MenuSeparator)
             .child(if empty { clear.disabled() } else { clear })

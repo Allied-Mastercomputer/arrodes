@@ -10,8 +10,8 @@ use am_tokens::window::PENS as INKS;
 use arrodes_core::drawing::align::{Axis, Edge};
 use arrodes_core::drawing::hand::{Hand, PenTool, ShapeTool, SignTool, Tool};
 use arrodes_core::drawing::mark::{
-    ArrowLook, Colour, HideLook, Kind, PictureLook, ShapeLook, Sign, StressLook, Style, TextLook, LINES, LINE_ROOM, WORDS,
-    WORDS_ROOM,
+    ArrowLook, Colour, HideLook, Kind, PictureLook, ShapeLook, Sign, StressLook, Style, TextLook, LINES, LINE_ROOM,
+    WORDS, WORDS_ROOM,
 };
 use arrodes_core::drawing::scene::Writer;
 use gpui_kit::{

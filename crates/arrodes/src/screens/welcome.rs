@@ -158,16 +158,9 @@ impl Render for WelcomeScreen {
             )
             .child(
                 WindowBar::bottom()
-                    .child(
-                        Button::new("not-now", words.not_now())
-                            .tone(Tone::Ghost)
-                            .on_click(done()),
-                    )
+                    .child(Button::new("not-now", words.not_now()).tone(Tone::Ghost).on_click(done()))
                     .end(
-                        Button::new("all-good", words.all_good())
-                            .icon(Icon::Check)
-                            .tone(Tone::Accent)
-                            .on_click(done()),
+                        Button::new("all-good", words.all_good()).icon(Icon::Check).tone(Tone::Accent).on_click(done()),
                     ),
             )
     }

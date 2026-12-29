@@ -66,7 +66,6 @@ words! {
     last_region: "Vùng lần trước", "Last region";
     microphone: "Micro", "Microphone";
     system_sound: "Tiếng máy", "System sound";
-    keys: "Phím bấm", "Keys";
     pointer: "Con trỏ chuột", "Mouse pointer";
     webcam: "Camera", "Camera";
     off: "Tắt", "Off";
@@ -206,7 +205,6 @@ words! {
     dark: "Tối", "Dark";
     light: "Sáng", "Light";
     quit: "Thoát", "Quit";
-    video_ready: "Video đã xuất xong", "The video is ready";
     steps_saved: "Đã lưu các bước", "Steps saved";
     disk_is_full: "Ổ đĩa sắp đầy nên không quay được. Hãy xóa bớt file rồi thử lại", "The disk is almost full, so nothing can be recorded. Make room and try again";
     stopped_for_disk: "Ổ đĩa sắp đầy nên đã dừng quay. Phần đã quay vẫn được giữ", "The disk is almost full, so the recording was ended. What was recorded is kept";
@@ -267,14 +265,14 @@ words! {
     fill_it: "Màu bên trong", "Fill";
     opacity: "Độ đậm", "Opacity";
     place_and_size: "Vị trí và kích thước", "Place and size";
-    from_the_left: "Cách bên trái", "From the left";
-    from_the_top: "Cách bên trên", "From the top";
+    left_edge: "Cách bên trái", "From the left";
+    top_edge: "Cách bên trên", "From the top";
     the_arrangement_sets_them: "Cách sắp xếp quyết định hai thứ này", "The arrangement sets them";
     arrange_freely: "Xếp tự do", "Arrange freely";
     replace_this_picture: "Thay ảnh này", "Replace this picture";
     it_keeps_its_place: "Ảnh mới giữ nguyên chỗ, lớp và những gì vẽ trên đó", "It keeps its place, its layer and the notes on it";
-    from_a_file: "Từ file", "From a file";
-    from_the_clipboard: "Từ ảnh đã chép", "From the clipboard";
+    a_file: "Từ file", "From a file";
+    the_clipboard: "Từ ảnh đã chép", "From the clipboard";
     with_a_new_shot: "Chụp ảnh mới", "With a new shot";
     show_the_browser: "Mở trình duyệt lên", "Show the browser";
     nothing_recorded_yet: "Đồng hồ đứng yên, chưa quay gì cả", "The clock stands, and nothing is recorded yet";
@@ -296,6 +294,7 @@ words! {
     drag_them: "Kéo ô này tới chỗ bạn muốn", "Drag this to where you want them";
     back_to_where_they_were: "Về chỗ cũ", "Back to where they were";
     hide_the_keys: "Ẩn phím", "Hide the keys";
+    another_file: "Tạo file khác", "Make another file";
     another_folder: "Thư mục khác", "Another folder";
     show_in_the_folder: "Hiện trong thư mục", "Show in the folder";
     export_the_gif: "Xuất GIF", "Export the GIF";
@@ -303,7 +302,6 @@ words! {
     done_it: "Xong", "Done";
     pointer_short: "Con trỏ", "Pointer";
     drag_or_paste: "Kéo ảnh thả vào chat", "Drag it into a chat";
-    join: "Ghép", "Join";
     hide_this: "Ẩn thẻ này", "Hide this card";
     close_card: "Đóng thẻ", "Close the card";
     watch_and_trim: "Xem và cắt", "Watch and trim";
@@ -473,7 +471,6 @@ words! {
     set_up_this_bar: "Tùy chỉnh thanh này", "Set up this bar";
     upright: "Dựng đứng", "Upright";
     take_it_from_the_picture: "Lấy từ ảnh", "Take it from the picture";
-    take_one: "Chụp ngay", "Take one";
     see_through_it: "Nhìn xuyên qua", "See through";
     take_away: "Bỏ đi", "Take away";
     let_go_to_add: "Thả ra để thêm ảnh", "Let go to add the pictures";
@@ -654,10 +651,8 @@ words! {
     sound: "Âm thanh", "Sound";
     hide: "Che", "Hide";
     hidden: "Chỗ che", "Hidden";
-    marks: "Đánh dấu", "Marks";
     keys_and_clicks: "Phím, chuột", "Keys, clicks";
     click: "Bấm chuột", "Click";
-    cut_here: "Cắt tại đây", "Cut here";
     crop_the_video: "Cắt khung hình", "Crop the video";
     whole_picture: "Cả khung hình", "Whole picture";
     unreadable_hint: "File trong thư mục này bị thiếu hoặc hỏng", "A file in its folder is missing or broken";
@@ -787,6 +782,10 @@ impl Words {
     }
 
     #[must_use]
+    pub fn show_the_steps(self, count: usize) -> String {
+        say!(self, "Xem {count} bước đã ghi", "Show the {count} steps")
+    }
+
     pub fn save_the_changes(self, name: &str) -> String {
         say!(self, "Lưu thay đổi của {name}?", "Save the changes to {name}?")
     }
@@ -800,7 +799,11 @@ impl Words {
     }
 
     pub fn typeface_is_missing(self, name: &str, usual: &str) -> String {
-        say!(self, "Máy này không có {name}. Đang hiện bằng {usual}", "{name} is not on this computer. {usual} is shown in its place")
+        say!(
+            self,
+            "Máy này không có {name}. Đang hiện bằng {usual}",
+            "{name} is not on this computer. {usual} is shown in its place"
+        )
     }
 
     pub fn keep_under(self, limit: u64) -> String {
@@ -855,7 +858,7 @@ impl Words {
         say!(self, "{size}, trong thư mục {folder}", "{size}, in the folder {folder}")
     }
 
-    pub fn from_to(self, from: &str, to: &str) -> String {
+    pub fn between(self, from: &str, to: &str) -> String {
         say!(self, "{from} đến {to}", "{from} to {to}")
     }
 
@@ -878,12 +881,6 @@ impl Words {
     #[must_use]
     pub fn edit_title(self, name: &str) -> String {
         say!(self, "Chỉnh sửa: {name}", "Edit: {name}")
-    }
-
-    #[must_use]
-    pub fn exporting(self, part: f32) -> String {
-        let part = format!("{:.0}", part * 100.0);
-        say!(self, "Đang xuất, {part}%", "Exporting, {part}%")
     }
 
     /// What will be gone, when a recording is thrown away.
@@ -1127,11 +1124,6 @@ impl Words {
         let tenths = bytes.div_ceil(100_000);
         let (whole, tenth) = (tenths / 10, tenths % 10);
         say!(self, "Khoảng {whole},{tenth} MB", "About {whole}.{tenth} MB")
-    }
-
-    #[must_use]
-    pub fn quality(self, height: u32, fps: u32) -> String {
-        say!(self, "{height}p · {fps} hình/giây", "{height}p · {fps} frames a second")
     }
 
     #[must_use]

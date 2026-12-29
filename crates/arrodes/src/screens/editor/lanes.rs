@@ -138,7 +138,9 @@ impl EditorScreen {
             TimelineGrip::Whole => Grip::Whole,
         };
         let held = match self.hold {
-            Some(Hold::Block { chosen: held, grip: by, origin, from }) if held == chosen && by == grip => (origin, from),
+            Some(Hold::Block { chosen: held, grip: by, origin, from }) if held == chosen && by == grip => {
+                (origin, from)
+            }
             _ => {
                 let edit = self.film.as_ref().map(|film| &film.project.edit);
                 let Some(origin) = edit.and_then(|edit| Self::stretch_of(edit, chosen)) else { return };
@@ -409,8 +411,7 @@ impl EditorScreen {
                 .flex()
                 .child(along("earlier", Icon::ChevronLeft, words.earlier(), -by).disabled(sight.from == 0))
                 .child(
-                    along("later", Icon::ChevronRight, words.later(), by)
-                        .disabled(sight.from + sight.span >= length),
+                    along("later", Icon::ChevronRight, words.later(), by).disabled(sight.from + sight.span >= length),
                 ),
         )
     }
@@ -457,8 +458,7 @@ impl EditorScreen {
         row(Icon::Zoom, words.zoom(), self.blocks(edit, (Icon::Zoom, NoteTone::Info), zooms, cx));
         if film.has_camera {
             let faces = edit.faces.iter().enumerate().map(|(i, face)| {
-                let name =
-                    if face.shown { words.nine_places()[super::side::stands(face.middle)] } else { words.off() };
+                let name = if face.shown { words.nine_places()[super::side::stands(face.middle)] } else { words.off() };
                 (face.when, name.to_owned(), Chosen::Face(i))
             });
             let faces = self.blocks(edit, (Icon::VideoCamera, NoteTone::Success), faces, cx);
@@ -481,7 +481,10 @@ impl EditorScreen {
                 .gap(Look::of(cx).density.row_gap)
                 .child(hint(words.closer_at_clicks(), cx))
                 .child(
-                    Button::new("zoom-clicks", words.zoom_at_clicks()).icon(Icon::Click).tone(Tone::Ghost).on_click(make),
+                    Button::new("zoom-clicks", words.zoom_at_clicks())
+                        .icon(Icon::Click)
+                        .tone(Tone::Ghost)
+                        .on_click(make),
                 );
             rows.insert(1, TimelineRow::new(Icon::Zoom, words.zoom()).child(offer));
         }
@@ -524,7 +527,8 @@ impl EditorScreen {
         let count = levels.len() as u64;
         (0..count)
             .map(|i| {
-                let source = edit.source_at(self.sight.from + self.sight.span * i / count).map_or(0, |(_, source)| source);
+                let source =
+                    edit.source_at(self.sight.from + self.sight.span * i / count).map_or(0, |(_, source)| source);
                 let at = usize::try_from(source * count / recorded.max(1)).unwrap_or_default();
                 levels.get(at).copied().unwrap_or_default()
             })

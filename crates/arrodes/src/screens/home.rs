@@ -45,6 +45,8 @@ pub enum HomeEvent {
     Closed,
     /// The window for the steps, which records the first one at once.
     Steps,
+    /// The steps that were recorded before.
+    ShowSteps,
     /// The marks for a picture, the strip for a video, the folder for steps.
     Open(Kind, PathBuf),
     /// Several pictures on one sheet.
@@ -330,7 +332,11 @@ impl HomeScreen {
     /// What is chosen; there is no picture of a tab alone.
     fn source(&self, cx: &App) -> Source {
         let chosen = self.studio.read(cx).settings().source;
-        if self.place == Place::Picture && chosen == Source::Tab { Source::Monitor } else { chosen }
+        if self.place == Place::Picture && chosen == Source::Tab {
+            Source::Monitor
+        } else {
+            chosen
+        }
     }
 
     fn switch(id: &'static str, on: bool, field: Field, cx: &Context<'_, Self>) -> Switch {
@@ -358,12 +364,12 @@ impl HomeScreen {
             .tone(Tone::Ghost)
             .size(ButtonSize::Small)
             .on_click(act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Camera)));
-        let camera = div()
-            .flex()
-            .items_center()
-            .gap(look.density.inline_gap)
-            .child(gear)
-            .child(Self::switch("webcam", s.webcam, |s| &mut s.webcam, cx));
+        let camera = div().flex().items_center().gap(look.density.inline_gap).child(gear).child(Self::switch(
+            "webcam",
+            s.webcam,
+            |s| &mut s.webcam,
+            cx,
+        ));
         let name = self.camera.clone().unwrap_or_else(|| words.no_camera().to_owned());
         let rates = Segmented::new(
             "fps",
@@ -392,12 +398,14 @@ impl HomeScreen {
         let mut rows = vec![OptionRow::new(words.pressed_keys(), Self::switch("keys", s.keys, |s| &mut s.keys, cx))
             .icon(Icon::Keys)
             .detail(words.as_they_are_typed())];
-        if studio.can_point() {
+        if studio.can_click() {
             rows.push(
                 OptionRow::new(words.clicks_short(), Self::switch("clicks", s.clicks, |s| &mut s.clicks, cx))
                     .icon(Icon::Click)
                     .detail(words.a_ring_at_each()),
             );
+        }
+        if studio.can_point() {
             rows.push(
                 OptionRow::new(words.pointer_short(), Self::switch("pointer", s.pointer, |s| &mut s.pointer, cx))
                     .icon(Icon::Pointer)
@@ -425,9 +433,7 @@ impl HomeScreen {
         };
         let later = if tab { words.not_with_a_tab() } else { words.edit_first_hint() };
         let rows = [
-            OptionRow::new(words.quick_video(), way(false, "quick"))
-                .icon(Icon::Send)
-                .detail(words.quick_video_hint()),
+            OptionRow::new(words.quick_video(), way(false, "quick")).icon(Icon::Send).detail(words.quick_video_hint()),
             OptionRow::new(words.edit_first(), way(true, "edit-first")).icon(Icon::Cut).detail(later).disabled(tab),
         ];
         Self::section(words.what_you_get(), OptionList::new(rows), cx)
@@ -506,16 +512,16 @@ impl HomeScreen {
         content.push(self.sources(false, words, cx));
         content.push(Self::section(words.on_the_picture(), OptionList::new(rows), cx));
         let take = act(cx, |screen: &mut Self, _, cx| {
-            // what is seen as chosen is what is taken
+            // what is seen as chosen is what is taken: a tab that was chosen for a video is none for a picture
             let source = screen.source(cx);
-            screen.studio.update(cx, |studio, cx| studio.set_source(source, cx));
+            if source != screen.studio.read(cx).settings().source {
+                screen.studio.update(cx, |studio, cx| studio.set_source(source, cx));
+            }
             cx.emit(HomeEvent::Begin(Purpose::Picture));
         });
         let take = Button::new("begin", words.take_the_picture()).icon(Icon::Camera).tone(Tone::Accent).on_click(take);
-        let foot = WindowBar::bottom()
-            .child(hint(words.draw_right_there(), cx))
-            .end(self.keys(Deed::Picture, cx))
-            .end(take);
+        let foot =
+            WindowBar::bottom().child(hint(words.draw_right_there(), cx)).end(self.keys(Deed::Picture, cx)).end(take);
         Self::place(words.take_picture(), content, Some(foot), cx)
     }
 
@@ -537,13 +543,18 @@ impl HomeScreen {
             .into_any_element()
     }
 
-    fn steps(words: Words, cx: &Context<'_, Self>) -> AnyElement {
+    fn steps(&self, words: Words, cx: &Context<'_, Self>) -> AnyElement {
         let start = act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Steps));
-        let start = Button::new("begin", words.start_with_the_first())
-            .icon(Icon::Record)
-            .tone(Tone::Accent)
-            .on_click(start);
-        let offer = Self::offer(words.every_click_a_step(), words.a_picture_and_a_line(), [start], cx);
+        let start =
+            Button::new("begin", words.start_with_the_first()).icon(Icon::Record).tone(Tone::Accent).on_click(start);
+        // those of the last time are still there until they are cleared
+        let count = self.studio.read(cx).steps().all().len();
+        let there = (count > 0).then(|| {
+            let show = act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::ShowSteps));
+            Button::new("show", words.show_the_steps(count)).icon(Icon::Steps).tone(Tone::Secondary).on_click(show)
+        });
+        let buttons = std::iter::once(start).chain(there);
+        let offer = Self::offer(words.every_click_a_step(), words.a_picture_and_a_line(), buttons, cx);
         Self::place(words.record_steps(), [offer], None, cx)
     }
 
@@ -677,7 +688,7 @@ impl Render for HomeScreen {
         let content = match self.place {
             Place::Video => self.video(words, cx),
             Place::Picture => self.picture(words, cx),
-            Place::Steps => Self::steps(words, cx),
+            Place::Steps => self.steps(words, cx),
             Place::Moments => self.moments.clone().into_any_element(),
             Place::EditPicture => self.edit_picture(words, cx),
             Place::EditVideo => self.edit_video(words, cx),

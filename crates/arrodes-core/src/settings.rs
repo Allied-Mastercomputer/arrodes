@@ -78,12 +78,12 @@ impl KeysStyle {
         self.percent.map_or_else(|| self.size.factor(), |percent| f64::from(percent) / 100.0)
     }
 
-    /// The size after some steps, each a tenth of what it is now.
+    /// The size after some steps, each a tenth of the middle size.
     #[must_use]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "some hundred percent at most")]
     pub fn resized(self, steps: i32) -> u32 {
-        let percent = (self.factor() * 100.0 * 1.1_f64.powi(steps)).round() as u32;
-        percent.clamp(Self::PERCENT.0, Self::PERCENT.1)
+        let percent = (self.factor() * 100.0).round() as u32;
+        percent.saturating_add_signed(steps * 10).clamp(Self::PERCENT.0, Self::PERCENT.1)
     }
 }
 
@@ -633,7 +633,10 @@ mod tests {
         assert_eq!(hotkey_from(Held::default(), "f9").as_deref(), Some("F9"));
         assert_eq!(hotkey_from(Held { shift: true, ..Held::default() }, "a"), None);
         assert_eq!(hotkey_from(Held::default(), "f1").as_deref(), Some("F1"));
-        assert_eq!(hotkey_from(held, "pageup").map(|keys| hotkey_text(&keys)).as_deref(), Some("Ctrl + Shift + Page Up"));
+        assert_eq!(
+            hotkey_from(held, "pageup").map(|keys| hotkey_text(&keys)).as_deref(),
+            Some("Ctrl + Shift + Page Up")
+        );
         assert_eq!(hotkey_from(Held::default(), "space"), None, "it is needed to write");
         assert_eq!(hotkey_from(held, "tab"), None);
     }
@@ -641,7 +644,7 @@ mod tests {
     #[test]
     fn keys_grow_by_hand_and_stay_within_reason() {
         let style = KeysStyle { size: KeysSize::Large, ..KeysStyle::default() };
-        assert_eq!(style.resized(1), 165);
+        assert_eq!(style.resized(1), 160);
         let by_hand = |percent| KeysStyle { percent: Some(percent), ..style };
         assert!((by_hand(80).factor() - 0.8).abs() < 1e-9, "what was done by hand counts");
         assert_eq!((by_hand(290).resized(5), by_hand(55).resized(-5)), (300, 50));

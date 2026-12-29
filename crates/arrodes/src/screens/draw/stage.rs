@@ -421,7 +421,11 @@ impl Titled for DrawScreen {
     fn title(&self, cx: &App) -> String {
         // the dot tells of changes that are in no file yet
         let name = self.name(self.studio.read(cx).words());
-        if self.changed { format!("• {name}") } else { name }
+        if self.changed {
+            format!("• {name}")
+        } else {
+            name
+        }
     }
 
     fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {

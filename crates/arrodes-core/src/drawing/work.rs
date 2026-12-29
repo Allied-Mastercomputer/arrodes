@@ -137,7 +137,8 @@ impl Work {
             }
         };
         let marks = self.hand.sheet.items().iter().map(|item| {
-            let picture = if let Kind::Picture { picture, .. } = &item.mark.kind { Some(picture.clone()) } else { None };
+            let picture =
+                if let Kind::Picture { picture, .. } = &item.mark.kind { Some(picture.clone()) } else { None };
             StoredMark { mark: item.mark.clone(), picture: picture.map(&mut number) }
         });
         let marks = marks.collect();
@@ -521,7 +522,10 @@ mod tests {
         let back = Work::from_layers(&text, &pictures).unwrap();
         let marks = |work: &Work| work.hand.sheet.items().iter().map(|item| item.mark.clone()).collect::<Vec<_>>();
         assert_eq!((marks(&back), back.frame(), back.is_sheet()), (marks(&work), work.frame(), true));
-        assert!(!back.hand.sheet.can_undo() && back.hand.sheet.chosen().is_empty(), "opening is nothing to go back from");
+        assert!(
+            !back.hand.sheet.can_undo() && back.hand.sheet.chosen().is_empty(),
+            "opening is nothing to go back from"
+        );
         assert!(Work::from_layers(&text, &[]).is_none(), "a picture is missing");
         assert!(Work::from_layers(&text.replace("\"version\":1", "\"version\":99"), &pictures).is_none());
     }

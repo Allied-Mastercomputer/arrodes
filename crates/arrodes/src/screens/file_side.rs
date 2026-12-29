@@ -189,9 +189,8 @@ fn facts(choice: &Choice, words: Words) -> (String, String) {
     }
     let size = choice.size().map_or_else(|| words.does_not_fit().to_owned(), |bytes| words.about_size(bytes));
     let (width, height) = choice.picture();
-    let detail = choice.quality().map_or_else(
-        || words.too_long().to_owned(),
-        |quality| words.picture_facts(width, height, quality.fps),
-    );
+    let detail = choice
+        .quality()
+        .map_or_else(|| words.too_long().to_owned(), |quality| words.picture_facts(width, height, quality.fps));
     (size, detail)
 }

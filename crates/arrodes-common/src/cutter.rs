@@ -317,9 +317,8 @@ fn on_ground(part: &Bitmap, backing: Backing, size: (u32, u32), card: Rect) -> B
     const SHADOW: [(f64, f64); 3] = [(60.0, 0.05), (40.0, 0.06), (20.0, 0.08)];
     let mut picture = {
         let mut known = GROUND.lock().unwrap_or_else(PoisonError::into_inner);
-        let there = known.take().filter(|(colour, made)| {
-            *colour == backing.colour && (made.width(), made.height()) == size
-        });
+        let there =
+            known.take().filter(|(colour, made)| *colour == backing.colour && (made.width(), made.height()) == size);
         known.insert(there.unwrap_or_else(|| (backing.colour, ground(backing.colour, size)))).1.clone()
     };
     let round = backing.corners.clamp(0.0, 1.0) * card.height() / 2.0;
@@ -345,11 +344,8 @@ fn caption(caption: &Caption, frame: Rect, writer: &dyn Writer) -> Mark {
     let style = Style { colour: Colour(caption.colour), words, align: Align::Middle, ..Style::default() };
     let middle = Point::new(caption.middle.0 * frame.width(), caption.middle.1 * frame.height());
     let size = text_size(writer, &caption.text, &style);
-    let kind = Kind::Text {
-        look: TextLook::Rounded,
-        text: caption.text.clone(),
-        block: Block { middle, size, angle: 0.0 },
-    };
+    let kind =
+        Kind::Text { look: TextLook::Rounded, text: caption.text.clone(), block: Block { middle, size, angle: 0.0 } };
     Mark::new(kind, style)
 }
 

@@ -5,7 +5,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayWords, IN_TRAY};
+use arrodes_common::tray::{picture, Bar};
+use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayLine, TrayMenus, TrayState, IN_TRAY};
 use arrodes_core::settings::{Deed, Hotkeys};
 use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
 use ashpd::desktop::CreateSessionOptions;
@@ -16,8 +17,6 @@ use ksni::menu::StandardItem;
 use ksni::{Icon, MenuItem};
 
 use crate::portal::APP_ID;
-
-const ICON_SIDE: i32 = 32;
 
 /// The name of a deed for the portal, and what its dialog says of it.
 fn named(deed: Deed) -> (&'static str, &'static str) {
@@ -101,8 +100,10 @@ async fn listen(
 }
 
 struct Tray {
-    words: TrayWords,
-    recording: bool,
+    menus: TrayMenus,
+    state: TrayState,
+    /// How long the recording runs, as the first line of its menu.
+    title: String,
     calls: Sender<Call>,
 }
 
@@ -116,7 +117,7 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        vec![icon(self.recording)]
+        icon(self.state != TrayState::Waiting).into_iter().collect()
     }
 
     fn activate(&mut self, _: i32, _: i32) {
@@ -124,52 +125,40 @@ impl ksni::Tray for Tray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let entry = |label: &str, call: Call| {
-            MenuItem::from(StandardItem {
-                label: label.to_owned(),
-                activate: Box::new(move |tray: &mut Self| {
-                    let _ = tray.calls.send(call);
-                }),
-                ..Default::default()
-            })
-        };
-        vec![
-            entry(self.words.open, Call::Open),
-            entry(self.words.video, Call::Deed(Deed::Video)),
-            MenuItem::from(StandardItem {
-                label: self.words.pause.to_owned(),
-                enabled: self.recording,
-                activate: Box::new(|tray: &mut Self| {
-                    let _ = tray.calls.send(Call::Deed(Deed::Pause));
-                }),
+        let lines = if self.state == TrayState::Recording { &self.menus.recording } else { &self.menus.waiting };
+        let line = |line: &TrayLine| match line {
+            TrayLine::Between => MenuItem::Separator,
+            TrayLine::Title(text) => MenuItem::from(StandardItem {
+                label: if self.title.is_empty() { text.clone() } else { self.title.clone() },
+                enabled: false,
                 ..Default::default()
             }),
-            entry(self.words.picture, Call::Deed(Deed::Picture)),
-            entry(self.words.moments, Call::Deed(Deed::Replay)),
-            MenuItem::Separator,
-            entry(self.words.library, Call::Library),
-            entry(self.words.settings, Call::Settings),
-            MenuItem::Separator,
-            entry(self.words.quit, Call::Quit),
-        ]
+            // the desktop gives the shortcuts out itself, and may have given others than were asked for
+            TrayLine::Entry { text, call, .. } => {
+                let call = *call;
+                MenuItem::from(StandardItem {
+                    label: text.clone(),
+                    activate: Box::new(move |tray: &mut Self| {
+                        let _ = tray.calls.send(call);
+                    }),
+                    ..Default::default()
+                })
+            }
+        };
+        lines.iter().map(line).collect()
     }
 }
 
-/// A mirror: a ring on a clear ground, filled while a recording runs. The pixels are alpha, red, green, blue.
-#[allow(clippy::cast_precision_loss, reason = "an icon has a few dozen pixels a side")]
-fn icon(recording: bool) -> Icon {
-    let half = ICON_SIDE as f32 / 2.0;
-    let color = if recording { [217, 32, 39] } else { [205, 217, 229] };
-    let mut data = Vec::new();
-    for y in 0..ICON_SIDE {
-        for x in 0..ICON_SIDE {
-            let (dx, dy) = ((x as f32 + 0.5 - half) / (half * 0.72), (y as f32 + 0.5 - half) / (half * 0.94));
-            let far = dx.hypot(dy);
-            let inside = far <= 1.0 && (recording || far >= 0.72);
-            data.extend([if inside { 255 } else { 0 }, color[0], color[1], color[2]]);
-        }
-    }
-    Icon { width: ICON_SIDE, height: ICON_SIDE, data }
+/// The picture in the bar, whose pixels are alpha, red, green, blue. The bar of the desktop this app is made for is dark in both
+/// of its appearances.
+fn icon(recording: bool) -> Option<Icon> {
+    let picture = picture(recording, Bar::Dark).ok()?;
+    let (width, height) = (picture.width().cast_signed(), picture.height().cast_signed());
+    let data = picture.pixels().flat_map(|pixel| {
+        let [red, green, blue, alpha] = pixel.0;
+        [alpha, red, green, blue]
+    });
+    Some(Icon { width, height, data: data.collect() })
 }
 
 /// Hotkeys and tray of a Linux desktop.
@@ -179,14 +168,14 @@ pub struct LinuxShell {
     /// Ends the shortcuts that are bound now, when a new set takes their place or the app goes.
     bound: Option<oneshot::Sender<()>>,
     tray: Option<Handle<Tray>>,
-    recording: bool,
+    state: TrayState,
     first: FirstCopy,
 }
 
 impl LinuxShell {
     pub fn new(first: FirstCopy) -> PortResult<Self> {
         let (sender, calls) = mpsc::channel();
-        Ok(Self { sender, calls, bound: None, tray: None, recording: false, first })
+        Ok(Self { sender, calls, bound: None, tray: None, state: TrayState::default(), first })
     }
 }
 
@@ -215,12 +204,12 @@ impl Shell for LinuxShell {
         Vec::new()
     }
 
-    fn set_words(&mut self, words: TrayWords) -> PortResult<()> {
+    fn set_menus(&mut self, menus: TrayMenus) -> PortResult<()> {
         if let Some(tray) = &self.tray {
-            tray.update(|tray| tray.words = words);
+            tray.update(|tray| tray.menus = menus);
             return Ok(());
         }
-        let tray = Tray { words, recording: self.recording, calls: self.sender.clone() };
+        let tray = Tray { menus, state: self.state, title: String::new(), calls: self.sender.clone() };
         // GNOME shows it only with the extension for app indicators, which Ubuntu has on
         self.tray = Some(tray.spawn().map_err(|e| PortError::failed("tray", e))?);
         Ok(())
@@ -249,13 +238,18 @@ impl Shell for LinuxShell {
     /// No program can take a single key from all others under Wayland: Escape reaches the windows of the app only.
     fn hear_escape(&mut self, _: bool) {}
 
-    fn set_recording(&mut self, recording: bool) {
-        if self.recording == recording {
+    fn set_state(&mut self, state: TrayState) {
+        if std::mem::replace(&mut self.state, state) == state {
             return;
         }
-        self.recording = recording;
         if let Some(tray) = &self.tray {
-            tray.update(|tray| tray.recording = recording);
+            tray.update(|tray| tray.state = state);
+        }
+    }
+
+    fn tell_recorded(&mut self, title: &str) {
+        if let Some(tray) = &self.tray {
+            tray.update(|tray| title.clone_into(&mut tray.title));
         }
     }
 

@@ -8,10 +8,9 @@ use allied_gpui::{
 };
 use arrodes_core::drawing::hand::Hand;
 use arrodes_core::drawing::join::Way;
-use arrodes_core::drawing::mark::{
-    family_named, Align, Block, HideLook, Kind, Mark, ShapeLook, Sign, StressLook, GRAIN_ROOM,
-};
+use arrodes_core::drawing::mark::{family_named, Align, HideLook, Kind, Mark, ShapeLook, Sign, StressLook, GRAIN_ROOM};
 use arrodes_core::drawing::sheet::Id;
+use arrodes_core::reshape::Block;
 use gpui_kit::{
     div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
     StatefulInteractiveElement, Styled,
@@ -107,7 +106,9 @@ impl DrawScreen {
             .items_center()
             .justify_between()
             .child(div().text(&look.text.heading_16).child(called(&mark.kind, words)))
-            .child(Button::new("close-details", words.close()).icon_only(Icon::Close).tone(Tone::Ghost).on_click(close));
+            .child(
+                Button::new("close-details", words.close()).icon_only(Icon::Close).tone(Tone::Ghost).on_click(close),
+            );
         let mut rows = self.own_rows(id, mark, words, cx);
         rows.extend(Self::common_rows(mark, words, cx));
         rows.extend(self.place_rows(mark, words, cx));
@@ -131,7 +132,8 @@ impl DrawScreen {
             Kind::Text { .. } => self.text_rows(mark, words, cx),
             Kind::Shape { look, .. } => Self::shape_rows(*look, mark, words, cx),
             Kind::Hide { look, .. } if *look != HideLook::Black => {
-                let name = if *look == HideLook::Blocks { words.size_of_the_blocks() } else { words.strength_of_the_blur() };
+                let name =
+                    if *look == HideLook::Blocks { words.size_of_the_blocks() } else { words.strength_of_the_blur() };
                 let now = part(mark.style.grain, GRAIN_ROOM);
                 let set = |screen: &mut Self, to: f32, cx: &mut Context<'_, Self>| {
                     screen.restyle(|style| style.grain = value(to, GRAIN_ROOM), cx);
@@ -166,7 +168,8 @@ impl DrawScreen {
                 });
                 #[allow(clippy::cast_precision_loss, reason = "from 1 to 999")]
                 let field = NumberField::new("count", words.number(), *count as f32, (1.0, 999.0), set);
-                let row = div().flex().items_center().justify_between().child(hint(words.this_one_is(), cx)).child(field);
+                let row =
+                    div().flex().items_center().justify_between().child(hint(words.this_one_is(), cx)).child(field);
                 vec![section(words.counting(), row, cx).into_any_element()]
             }
             _ => Vec::new(),
@@ -220,7 +223,9 @@ impl DrawScreen {
             (Icon::TextAlignEnd, words.at_the_right()),
         ];
         let now = ALIGNS.iter().position(|align| *align == mark.style.align);
-        rows.push(section(words.align(), Segmented::icons("align-text", sides, now, align).fill(), cx).into_any_element());
+        rows.push(
+            section(words.align(), Segmented::icons("align-text", sides, now, align).fill(), cx).into_any_element(),
+        );
         rows
     }
 
@@ -244,7 +249,9 @@ impl DrawScreen {
         let mut rows = vec![section(words.fill_it(), filled, cx).into_any_element()];
         if matches!(shape, ShapeLook::Box | ShapeLook::Rounded) {
             let round = if shape == ShapeLook::Rounded { mark.style.corners } else { 0.0 };
-            let set = |screen: &mut Self, to: f32, cx: &mut Context<'_, Self>| screen.round_corners(value(to, (0.0, ROUNDEST)), cx);
+            let set = |screen: &mut Self, to: f32, cx: &mut Context<'_, Self>| {
+                screen.round_corners(value(to, (0.0, ROUNDEST)), cx);
+            };
             let now = part(round, (0.0, ROUNDEST));
             rows.push(Self::slide("round", words.rounded_corners(), format!("{round:.0} px"), now, set, cx));
         }
@@ -303,12 +310,18 @@ impl DrawScreen {
         let block = mark.block()?;
         if matches!(mark.kind, Kind::Picture { .. }) && self.work.is_sheet() && self.work.order().way != Way::Free {
             let free = act(cx, |screen: &mut Self, _, cx| screen.reorder(|order| order.way = Way::Free, cx));
-            let free = Button::new("free", words.arrange_freely()).icon(Icon::Hand).tone(Tone::Secondary).on_click(free);
+            let free =
+                Button::new("free", words.arrange_freely()).icon(Icon::Hand).tone(Tone::Secondary).on_click(free);
             let rows = div().flex().flex_col().gap(look.density.row_gap);
             let rows = rows.child(hint(words.the_arrangement_sets_them(), cx)).child(free);
             return Some(section(words.place_and_size(), rows, cx).into_any_element());
         }
-        let field = |id: &'static str, unit: &'static str, name: &'static str, now: f64, least: f32, set: fn(Block, f64) -> Block| {
+        let field = |id: &'static str,
+                     unit: &'static str,
+                     name: &'static str,
+                     now: f64,
+                     least: f32,
+                     set: fn(Block, f64) -> Block| {
             let set = change(cx, move |screen: &mut Self, to: &f32, _, cx| {
                 let to = f64::from(*to);
                 screen.change_block(|block| set(block, to), cx);
@@ -319,11 +332,11 @@ impl DrawScreen {
         };
         let corner = block.middle - block.size.to_vec2() / 2.0;
         let mut fields = vec![
-            field("from-left", "X", words.from_the_left(), corner.x, -FARTHEST, |block, to| {
+            field("from-left", "X", words.left_edge(), corner.x, -FARTHEST, |block, to| {
                 let middle = kurbo::Point::new(to + block.size.width / 2.0, block.middle.y);
                 Block { middle, ..block }
             }),
-            field("from-top", "Y", words.from_the_top(), corner.y, -FARTHEST, |block, to| {
+            field("from-top", "Y", words.top_edge(), corner.y, -FARTHEST, |block, to| {
                 let middle = kurbo::Point::new(block.middle.x, to + block.size.height / 2.0);
                 Block { middle, ..block }
             }),
@@ -381,8 +394,8 @@ impl DrawScreen {
             .flex_col()
             .gap(Look::of(cx).density.inline_gap)
             .child(hint(words.it_keeps_its_place(), cx))
-            .child(button("from-file", Icon::Folder, words.from_a_file(), From::File))
-            .child(button("from-clipboard", Icon::Copy, words.from_the_clipboard(), From::Clipboard))
+            .child(button("from-file", Icon::Folder, words.a_file(), From::File))
+            .child(button("from-clipboard", Icon::Copy, words.the_clipboard(), From::Clipboard))
             .child(button("from-shot", Icon::Camera, words.with_a_new_shot(), From::Shot));
         section(words.replace_this_picture(), rows, cx).into_any_element()
     }

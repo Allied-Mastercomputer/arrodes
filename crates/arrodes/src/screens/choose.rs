@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note,
-    NoteTone, ScreenNote, Segmented, SelectionFrame, Styling, Tone, WindowBar, WindowFrame, WindowStage,
+    Button, Chip, ChipGroup, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note, NoteTone,
+    ScreenNote, Segmented, SelectionFrame, Styling, Tone, WindowBar, WindowFrame, WindowStage,
 };
 use arrodes_core::area::Area;
 use arrodes_core::export::RATES;

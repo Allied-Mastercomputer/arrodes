@@ -275,12 +275,7 @@ impl PickScreen {
                     .tone(Tone::Danger)
                     .on_click(record),
             )
-            .action(
-                Button::new("part", words.only_a_part())
-                    .icon(Icon::Crop)
-                    .tone(Tone::Secondary)
-                    .on_click(part),
-            )
+            .action(Button::new("part", words.only_a_part()).icon(Icon::Crop).tone(Tone::Secondary).on_click(part))
     }
 
     /// The pixels around the pointer, enlarged, and where they are.

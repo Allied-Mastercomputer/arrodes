@@ -165,13 +165,8 @@ impl Render for ShortcutsScreen {
                     .child(left)
                     .child(right),
             )
-            .child(
-                WindowBar::bottom().child(hint(words.press_f1(), cx)).end(
-                    Button::new("change", words.change_shortcuts())
-                        .tone(Tone::Secondary)
-                        .icon(Icon::Keys)
-                        .on_click(change),
-                ),
-            )
+            .child(WindowBar::bottom().child(hint(words.press_f1(), cx)).end(
+                Button::new("change", words.change_shortcuts()).tone(Tone::Secondary).icon(Icon::Keys).on_click(change),
+            ))
     }
 }

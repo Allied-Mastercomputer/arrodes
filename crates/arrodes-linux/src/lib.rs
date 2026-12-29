@@ -19,7 +19,9 @@ mod replay;
 mod screen;
 mod shell;
 mod sound;
+mod source;
 mod speaker;
+mod stream;
 mod watch;
 mod window;
 mod x11;
@@ -123,6 +125,7 @@ pub fn system() -> System {
         arrodes_core::log::note(format_args!("GStreamer cannot start: {error}"));
     }
     replay::forget_old();
+    let (points, keys) = (portal::tells_pointer(), input::is_allowed());
     let writer = Arc::new(Pen::new("sans-serif", []));
     let (browsers, films, library) = (
         Arc::new(browsers::InstalledBrowsers),
@@ -133,13 +136,21 @@ pub fn system() -> System {
         capabilities: Capabilities {
             // Wayland shows no app the windows of another: the person picks one in the dialog of the portal instead
             window_capture: Support::Unavailable,
-            wide_regions: Support::Unavailable,
+            wide_regions: if portal::takes_several() { Support::Ready } else { Support::Unavailable },
             app_menus: Support::Unavailable,
             system_audio: Support::Ready,
             global_hotkeys: Support::Ready,
-            input_overlay: if input::is_allowed() { Support::Ready } else { Support::NeedsPermission },
-            // no program is told where the pointer is, nor can it keep its windows out of a recording
-            pointer_places: Support::Unavailable,
+            input_overlay: if keys { Support::Ready } else { Support::NeedsPermission },
+            // only a screen cast tells where the pointer is, and only the input devices when it is pressed
+            pointer_places: if points { Support::Ready } else { Support::Unavailable },
+            click_places: match (points, keys) {
+                (true, true) => Support::Ready,
+                (true, false) => Support::NeedsPermission,
+                (false, _) => Support::Unavailable,
+            },
+            // the pictures of the portal are without the pointer
+            pointer_pictures: Support::Unavailable,
+            // no program can keep its windows out of a recording
             own_windows: Support::Unavailable,
             tab_capture: Support::Ready,
             screen_drawing: Support::Unavailable,
@@ -148,7 +159,7 @@ pub fn system() -> System {
         cameras: Arc::new(camera::V4lCameras),
         clipboard: Arc::new(clip::SystemClipboard::default()),
         recorder: Arc::new(record::LinuxRecorder::new(writer.clone())),
-        writer,
+        writer: writer.clone(),
         microphone: Arc::new(sound::DefaultMicrophone),
         tabs: Arc::new(TabRecorder::new(browsers.clone(), films.clone(), library.clone())),
         browsers,
@@ -156,7 +167,7 @@ pub fn system() -> System {
         library,
         settings: Arc::new(SettingsFile),
         watcher: Arc::new(watch::DeviceWatcher),
-        files: Arc::new(files::Desktop),
+        files: Arc::new(files::Desktop { writer }),
         own_windows: own_windows(),
         speaker: Arc::new(speaker::SystemSpeaker),
     }

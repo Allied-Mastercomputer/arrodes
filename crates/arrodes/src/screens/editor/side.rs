@@ -1,8 +1,8 @@
 //! The panel at the right of the editor: what is chosen on the timeline, or else what holds for the whole video.
 
 use allied_gpui::{
-    Button, EmptyState, Field, Icon, Look, OptionList, OptionRow, PanelSide, PlacePicker, Segmented, SliderRow, Styling,
-    Swatches, Switch, Tone, WindowPanel,
+    Button, EmptyState, Field, Icon, Look, OptionList, OptionRow, PanelSide, PlacePicker, Segmented, SliderRow,
+    Styling, Swatches, Switch, Tone, WindowPanel,
 };
 use arrodes_core::camera::FaceShape;
 use arrodes_core::drawing::mark::Colour;
@@ -63,6 +63,9 @@ fn slid(value: f64, (least, most): (f64, f64)) -> f32 {
 fn unslid(part: f32, (least, most): (f64, f64)) -> f64 {
     least + f64::from(part) * (most - least)
 }
+
+/// So many colours stand in one line of the panel.
+const SHADES: usize = 8;
 
 impl EditorScreen {
     fn section(title: &'static str, content: impl IntoElement, cx: &Context<'_, Self>) -> AnyElement {
@@ -166,7 +169,10 @@ impl EditorScreen {
                 Group::Mouse => Self::mouse_group(edit, words, cx),
                 Group::Sound => self.sound_group(edit, plain, words, cx),
             };
-            (panel.child(Segmented::icons("about", names, place, groups).fill()).child(heading(group.name(words))), rows)
+            (
+                panel.child(Segmented::icons("about", names, place, groups).fill()).child(heading(group.name(words))),
+                rows,
+            )
         };
         panel.child(
             div()
@@ -176,6 +182,9 @@ impl EditorScreen {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                // room for the grip of a slider that stands at its end
+                .mx(-look.density.inline_gap)
+                .px(look.density.inline_gap)
                 .gap(look.density.region_gap)
                 .children(rows),
         )
@@ -214,11 +223,18 @@ impl EditorScreen {
                 (words.zoom(), rows)
             }
             Chosen::Face(i) => {
-                let mut rows = edit.faces.get(i).map_or_else(Vec::new, |face| {
-                    Self::face_rows(face, Some(i), edit.face_look.shape, words, cx)
-                });
+                let mut rows = edit
+                    .faces
+                    .get(i)
+                    .map_or_else(Vec::new, |face| Self::face_rows(face, Some(i), edit.face_look.shape, words, cx));
                 rows.push(Self::press("split-face", Icon::Cut, words.elsewhere_from_here(), Self::split_face, cx));
-                rows.push(Self::press("everywhere", Icon::Copy, words.use_for_the_whole(), Self::same_face_everywhere, cx));
+                rows.push(Self::press(
+                    "everywhere",
+                    Icon::Copy,
+                    words.use_for_the_whole(),
+                    Self::same_face_everywhere,
+                    cx,
+                ));
                 let shown = edit.faces.get(i).is_some_and(|face| face.shown);
                 let name = if shown { words.no_camera_here() } else { words.show_it_again() };
                 rows.push(Self::press("shown", Icon::VideoCamera, name, Self::flip_face, cx));
@@ -249,17 +265,16 @@ impl EditorScreen {
                     let Colour(new) = colours()[*to];
                     screen.change(|edit| edit.texts[i].colour = new, cx);
                 });
-                let shades = colours().into_iter().zip(words.colours());
+                let shades = colours().into_iter().zip(words.colours()).take(SHADES);
                 let shades = shades.map(|(of, name)| (name.into(), colour(of, 1.0))).collect();
-                let at = Caption::SIZES.iter().position(|size| {
-                    text.is_some_and(|text| (text.size - size).abs() < 1e-6)
-                });
+                let at =
+                    Caption::SIZES.iter().position(|size| text.is_some_and(|text| (text.size - size).abs() < 1e-6));
                 let sizes = [words.small(), words.medium(), words.large()].map(str::to_owned).to_vec();
                 let set = move |edit: &mut Edit, to: usize| edit.texts[i].size = Caption::SIZES[to];
                 let mut rows = Vec::new();
-                rows.extend(self.letters.as_ref().map(|letters| {
-                    Field::new(&letters.field, words.text()).into_any_element()
-                }));
+                rows.extend(
+                    self.letters.as_ref().map(|letters| Field::new(&letters.field, words.text()).into_any_element()),
+                );
                 rows.push(Self::section(words.colour(), Swatches::new(shades, known.unwrap_or(usize::MAX), paint), cx));
                 rows.push(Self::choice("text-size", words.size_of_it(), sizes, at, set, cx));
                 rows.push(hint(words.drag_the_text(), cx).into_any_element());
@@ -278,7 +293,14 @@ impl EditorScreen {
         if follows {
             let names = [words.the_mouse(), words.one_place()].map(str::to_owned).to_vec();
             let set = move |edit: &mut Edit, to: usize| edit.zooms[i].middle = (to == 1).then_some((0.5, 0.5));
-            rows.push(Self::choice("follow", words.follows(), names, Some(usize::from(zoom.middle.is_some())), set, cx));
+            rows.push(Self::choice(
+                "follow",
+                words.follows(),
+                names,
+                Some(usize::from(zoom.middle.is_some())),
+                set,
+                cx,
+            ));
         }
         if zoom.middle.is_some() || !follows {
             rows.push(hint(words.press_to_look_there(), cx).into_any_element());
@@ -319,7 +341,7 @@ impl EditorScreen {
             let Colour(new) = colours()[*to];
             screen.change(|edit| edit.backing = edit.backing.map(|backing| Backing { colour: new, ..backing }), cx);
         });
-        let shades = colours().into_iter().zip(words.colours());
+        let shades = colours().into_iter().zip(words.colours()).take(SHADES);
         let shades = shades.map(|(of, name)| (name.into(), colour(of, 1.0))).collect();
         let known = colours().iter().position(|colour| colour.0 == now.colour).unwrap_or(usize::MAX);
         rows.push(Self::section(words.colour(), Swatches::new(shades, known, paint), cx));
@@ -386,10 +408,22 @@ impl EditorScreen {
         let mut rows = Self::face_rows(face, None, edit.face_look.shape, words, cx);
         rows.push(
             OptionList::new([
-                Self::flag("mirrored", words.mirrored(), edit.face_look.mirrored, |edit, on| {
-                    edit.face_look.mirrored = on;
-                }, cx),
-                Self::flag("shrinks", words.smaller_while_near(), edit.face_shrinks, |edit, on| edit.face_shrinks = on, cx),
+                Self::flag(
+                    "mirrored",
+                    words.mirrored(),
+                    edit.face_look.mirrored,
+                    |edit, on| {
+                        edit.face_look.mirrored = on;
+                    },
+                    cx,
+                ),
+                Self::flag(
+                    "shrinks",
+                    words.smaller_while_near(),
+                    edit.face_shrinks,
+                    |edit, on| edit.face_shrinks = on,
+                    cx,
+                ),
             ])
             .into_any_element(),
         );
@@ -431,9 +465,16 @@ impl EditorScreen {
             ])
             .into_any_element(),
             Self::choice("keys-look", words.look(), looks, look, |edit, to| edit.keys_look = LOOKS[to], cx),
-            Self::choice("keys-size", words.keys_size(), sizes, size, |edit, to| {
-                (edit.keys_size, edit.keys_percent) = (SIZES[to], None);
-            }, cx),
+            Self::choice(
+                "keys-size",
+                words.keys_size(),
+                sizes,
+                size,
+                |edit, to| {
+                    (edit.keys_size, edit.keys_percent) = (SIZES[to], None);
+                },
+                cx,
+            ),
             Self::section(words.place(), PlacePicker::new("keys-place", stands, place), cx),
         ]
     }
@@ -451,7 +492,9 @@ impl EditorScreen {
             rows.push(Self::volume("system", name, edit.system, |edit, to| edit.system = to, cx));
         }
         if rows.is_empty() {
-            rows.push(EmptyState { title: words.no_sound().into(), hint: words.no_sound_hint().into() }.into_any_element());
+            rows.push(
+                EmptyState { title: words.no_sound().into(), hint: words.no_sound_hint().into() }.into_any_element(),
+            );
         }
         rows
     }
@@ -525,7 +568,11 @@ impl EditorScreen {
 
     fn chosen_face(&self) -> Option<usize> {
         let faces = &self.film.as_ref()?.project.edit.faces;
-        if let Some(Chosen::Face(i)) = self.chosen { Some(i).filter(|i| *i < faces.len()) } else { None }
+        if let Some(Chosen::Face(i)) = self.chosen {
+            Some(i).filter(|i| *i < faces.len())
+        } else {
+            None
+        }
     }
 
     /// From the red line on the face can stand elsewhere.

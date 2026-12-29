@@ -11,6 +11,7 @@ use arrodes_core::camera::{
 };
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::cue::Cue;
+use arrodes_core::export::ExportPlan;
 use arrodes_core::health::Health;
 use arrodes_core::port::{
     Browser, Browsers, Clipboard, Files, Films, Microphone, OwnWindows, Program, Recorder, Screen, Seen, Speaker,
@@ -365,6 +366,8 @@ pub fn system(asked: &Arc<Asked>) -> System {
             global_hotkeys: ready,
             input_overlay: ready,
             pointer_places: ready,
+            click_places: ready,
+            pointer_pictures: ready,
             own_windows: ready,
             tab_capture: ready,
             screen_drawing: ready,

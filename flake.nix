@@ -33,7 +33,7 @@
         libxcb
         openssl
         zstd
-        # recording, sound and finished videos; pipewire brings the source of the screen cast
+        # recording, sound and finished videos; the screen cast comes through pipewire
         gst_all_1.gstreamer
         gst_all_1.gst-plugins-base
         gst_all_1.gst-plugins-good

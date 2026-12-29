@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use allied_gpui::{
-    Badge, BadgeTone, Button, ChipGroup, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem,
-    MenuSeparator, NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar,
+    Badge, BadgeTone, Button, ChipGroup, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem, MenuSeparator,
+    NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar,
 };
 use arrodes_core::library::{Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -548,9 +548,8 @@ impl Render for LibraryScreen {
                 screen.copy(cx);
                 window.focus(&screen.focus, cx);
             });
-            let button = |id: &'static str, label: &'static str, icon, tone| {
-                Button::new(id, label).icon(icon).tone(tone)
-            };
+            let button =
+                |id: &'static str, label: &'static str, icon, tone| Button::new(id, label).icon(icon).tone(tone);
             // one file, or several pictures that come on one sheet
             let edit = if let [one] = chosen.as_slice() {
                 (one.kind != Kind::Steps).then(|| LibraryEdit::One(one.kind, one.path.clone()))
@@ -592,9 +591,7 @@ impl Render for LibraryScreen {
             shell.bg(look.color.surface_scrim).child(question)
         });
         place()
-            .child(
-                div().px(d.card_padding).pt(d.card_padding).text(&look.text.heading_20).child(words.library()),
-            )
+            .child(div().px(d.card_padding).pt(d.card_padding).text(&look.text.heading_20).child(words.library()))
             .child(top)
             .child(
                 div()

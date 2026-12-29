@@ -71,6 +71,10 @@ pub struct Machine {
     pub kept_out: AtomicBool,
     /// How long videos are; the usual length when zero.
     pub seconds: AtomicU64,
+    /// Where the pointer is on the desktop; somewhere in the middle when nobody says.
+    pub pointed: Mutex<Option<(i32, i32)>>,
+    /// How large every video is; 0 for as large as its file.
+    pub bytes: AtomicU64,
     /// What a recording has to say about itself in the end.
     pub problems: Mutex<Vec<String>>,
     /// The title bars the system draws, by the number of their window, and whether each is dark.
@@ -78,7 +82,7 @@ pub struct Machine {
     places: Mutex<HashMap<isize, Area>>,
     placed_last: Mutex<Option<Area>>,
     /// The window that was put over every other one last; whoever presses a window clears it.
-    pub on_top: Mutex<Option<isize>>,
+    pub on_top: Mutex<Vec<isize>>,
 }
 
 fn is(flag: &AtomicBool) -> bool {
@@ -132,6 +136,8 @@ impl Machine {
                 global_hotkeys: ready,
                 input_overlay: ready,
                 pointer_places: ready,
+                click_places: ready,
+                pointer_pictures: ready,
                 own_windows: ready,
                 tab_capture: ready,
                 screen_drawing: ready,
@@ -201,7 +207,7 @@ impl Screen for Parts {
     }
 
     fn pointer(&self) -> (i32, i32) {
-        (420, 300)
+        self.0.pointed.lock().unwrap().unwrap_or((420, 300))
     }
 
     fn front_title(&self) -> Option<String> {
@@ -412,6 +418,11 @@ impl TabRecording for Parts {
 
 /// Real files in the folders of a test, on a disk with as much room as the test wants.
 impl LibraryRepository for Parts {
+    fn copy_folder(&self, from: &Path, to: &Path) -> PortResult<()> {
+        self.0.note("copy a folder");
+        Folders.copy_folder(from, to)
+    }
+
     fn all(&self, folders: &[PathBuf]) -> Vec<Entry> {
         Folders.all(folders)
     }
@@ -442,7 +453,10 @@ impl LibraryRepository for Parts {
     }
 
     fn size(&self, path: &Path) -> u64 {
-        Folders.size(path)
+        match self.0.bytes.load(Ordering::Relaxed) {
+            bytes if bytes > 0 && path.extension().is_some_and(|kind| kind == "mp4") => bytes,
+            _ => Folders.size(path),
+        }
     }
 
     fn count(&self, folder: &Path) -> usize {
@@ -617,7 +631,7 @@ impl OwnWindows for Parts {
     }
 
     fn put_on_top(&self, window: isize) {
-        *self.0.on_top.lock().unwrap() = Some(window);
+        self.0.on_top.lock().unwrap().push(window);
     }
 }
 

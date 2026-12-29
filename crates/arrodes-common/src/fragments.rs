@@ -78,9 +78,9 @@ pub fn trim(path: &Path) -> std::io::Result<bool> {
 mod tests {
     use super::*;
 
-    fn part(name: &[u8; 4], inside: usize) -> Vec<u8> {
+    fn part(name: [u8; 4], inside: usize) -> Vec<u8> {
         let size = u32::try_from(inside + 8).unwrap();
-        [&size.to_be_bytes()[..], name, &vec![7; inside]].concat()
+        [&size.to_be_bytes()[..], &name, &vec![7; inside]].concat()
     }
 
     fn trimmed(name: &str, bytes: &[u8]) -> (bool, usize) {
@@ -94,8 +94,8 @@ mod tests {
 
     #[test]
     fn everything_behind_the_last_whole_piece_goes() {
-        let begin = [part(b"ftyp", 16), part(b"moov", 40)].concat();
-        let piece = [part(b"moof", 20), part(b"mdat", 100)].concat();
+        let begin = [part(*b"ftyp", 16), part(*b"moov", 40)].concat();
+        let piece = [part(*b"moof", 20), part(*b"mdat", 100)].concat();
         let two = [begin.clone(), piece.clone(), piece.clone()].concat();
         assert_eq!(trimmed("whole", &two), (true, two.len()), "a whole one is not touched");
         // cut off inside of the pictures, behind their description, inside of the description, and inside of a length
@@ -103,15 +103,15 @@ mod tests {
             let left = two.len() - cut;
             assert_eq!(trimmed("cut", &two[..left]), (true, begin.len() + piece.len()), "{cut} bytes are missing");
         }
-        let once = [part(b"ftyp", 16), part(b"mdat", 90), part(b"moov", 30)].concat();
+        let once = [part(*b"ftyp", 16), part(*b"mdat", 90), part(*b"moov", 30)].concat();
         assert_eq!(trimmed("once", &once), (true, once.len()), "one that was written at once");
     }
 
     #[test]
     fn without_a_beginning_or_pictures_there_is_nothing_to_see() {
-        let begin = [part(b"ftyp", 16), part(b"moov", 40)].concat();
+        let begin = [part(*b"ftyp", 16), part(*b"moov", 40)].concat();
         assert!(!trimmed("empty", &[]).0 && !trimmed("begin", &begin).0);
-        assert!(!trimmed("pictures", &[part(b"ftyp", 16), part(b"mdat", 90)].concat()).0);
+        assert!(!trimmed("pictures", &[part(*b"ftyp", 16), part(*b"mdat", 90)].concat()).0);
         assert!(!trimmed("other", b"no video at all, but words").0);
     }
 
@@ -119,8 +119,8 @@ mod tests {
     fn a_long_piece_tells_its_length_in_another_place() {
         let mut long = [&1_u32.to_be_bytes()[..], b"mdat", &36_u64.to_be_bytes()].concat();
         long.extend([7; 20]);
-        let video = [part(b"moov", 40), long].concat();
+        let video = [part(*b"moov", 40), long].concat();
         assert_eq!(trimmed("long", &video), (true, video.len()));
-        assert!(!trimmed("lies", &[&part(b"moov", 4)[..], &u32::MAX.to_be_bytes(), b"mdat"].concat()).0);
+        assert!(!trimmed("lies", &[&part(*b"moov", 4)[..], &u32::MAX.to_be_bytes(), b"mdat"].concat()).0);
     }
 }

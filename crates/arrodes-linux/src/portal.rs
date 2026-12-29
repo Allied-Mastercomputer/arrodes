@@ -3,14 +3,18 @@
 //! The order of the screen cast calls and what they need follows the Linux capture helper of `OpenScreen` (MIT, see
 //! THIRD-PARTY-NOTICES.md): sources are selected once, `Start` raises the dialog of the desktop and waits for a person, and
 //! the restore token of the answer spares that dialog the next time.
+//!
+//! The pointer is asked for apart from the picture only on desktops that are known to send it. One that lists it and never
+//! sends it would leave a video without any pointer.
 
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use arrodes_core::port::{PortError, PortResult};
 use ashpd::desktop::screencast::{
-    CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType, StartCastOptions,
+    CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType, StartCastOptions, Stream,
 };
 use ashpd::desktop::screenshot::Screenshot;
 use ashpd::desktop::CreateSessionOptions;
@@ -38,15 +42,43 @@ pub fn screenshot() -> PortResult<PathBuf> {
         .map_err(|e| PortError::failed("screenshot", e))
 }
 
+/// Whether the desktop is one whose screen casts are known to carry the pointer and to take several monitors at once.
+fn is_known() -> bool {
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    desktops.split(':').any(|desktop| ["GNOME", "KDE"].contains(&desktop))
+}
+
+/// Whether a region over several monitors can be recorded whole.
+pub fn takes_several() -> bool {
+    is_known()
+}
+
+/// Whether a screen cast tells where the pointer is.
+pub fn tells_pointer() -> bool {
+    static TOLD: OnceLock<bool> = OnceLock::new();
+    *TOLD.get_or_init(|| {
+        is_known()
+            && pollster::block_on(async { Screencast::new().await?.available_cursor_modes().await })
+                .is_ok_and(|modes| modes.contains(CursorMode::METADATA))
+    })
+}
+
+/// One monitor or window of a screen cast.
+#[derive(Debug, Clone, Copy)]
+pub struct Shared {
+    /// The number of its stream.
+    pub node: u32,
+    /// Where the monitor stands in the layout of the compositor, when it says.
+    pub position: Option<(i32, i32)>,
+}
+
 /// A running screen cast. It ends when this is dropped.
 pub struct Cast {
     session: Session<Screencast>,
-    /// The connection to `PipeWire`, which may only see the stream of this cast.
+    /// The connection to `PipeWire`, which may only see the streams of this cast.
     pub remote: OwnedFd,
-    /// The number of the stream.
-    pub node: u32,
-    /// Where the monitor of the stream stands, when the compositor says.
-    pub position: Option<(i32, i32)>,
+    /// What the person has chosen: at least one.
+    pub shared: Vec<Shared>,
 }
 
 impl Drop for Cast {
@@ -55,41 +87,47 @@ impl Drop for Cast {
     }
 }
 
-/// Where the token of the last choice is kept.
-fn token_file() -> PathBuf {
+/// Where the token of the last choice is kept: a choice of several monitors is no answer to the question for one.
+fn token_file(several: bool) -> PathBuf {
     let (settings, ..) = crate::folders();
-    settings.with_file_name("screencast-token")
+    settings.with_file_name(if several { "screencast-token-several" } else { "screencast-token" })
 }
 
-/// Asks for a screen cast of a monitor. The first time the desktop shows its dialog and this waits for the person.
-pub fn cast() -> PortResult<Cast> {
+/// Asks for a screen cast of a monitor or a window, or of `several` monitors at once. The first time the desktop shows its
+/// dialog and this waits for the person.
+pub fn cast(several: bool) -> PortResult<Cast> {
     let failed = |e: ashpd::Error| PortError::failed("screen capture", e);
-    let kept = std::fs::read_to_string(token_file()).ok();
-    let (session, remote, node, position, token) = pollster::block_on(async {
+    let token_file = token_file(several);
+    let kept = std::fs::read_to_string(&token_file).ok();
+    let pointer = if tells_pointer() { CursorMode::METADATA } else { CursorMode::EMBEDDED };
+    let kinds = if several { SourceType::MONITOR } else { SourceType::MONITOR | SourceType::WINDOW };
+    let (session, remote, shared, token) = pollster::block_on(async {
         let proxy = Screencast::new().await?;
         let session = proxy.create_session(CreateSessionOptions::default()).await?;
         let sources = SelectSourcesOptions::default()
-            // the pointer is part of the picture, as on the other systems
-            .set_cursor_mode(CursorMode::EMBEDDED)
-            .set_sources(SourceType::MONITOR | SourceType::WINDOW)
-            .set_multiple(false)
+            .set_cursor_mode(pointer)
+            .set_sources(kinds)
+            .set_multiple(several)
             .set_persist_mode(PersistMode::ExplicitlyRevoked)
             .set_restore_token(kept.as_deref());
         proxy.select_sources(&session, sources).await?.response()?;
         let streams = proxy.start(&session, None, StartCastOptions::default()).await?.response()?;
         let token = streams.restore_token().map(str::to_owned);
-        let stream = streams.streams().first().ok_or(ashpd::Error::NoResponse)?;
-        let (node, position) = (stream.pipe_wire_node_id(), stream.position());
+        let shared = |stream: &Stream| Shared { node: stream.pipe_wire_node_id(), position: stream.position() };
+        let shared: Vec<Shared> = streams.streams().iter().map(shared).collect();
+        if shared.is_empty() {
+            return Err(ashpd::Error::NoResponse);
+        }
         let remote = proxy.open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default()).await?;
-        Ok::<_, ashpd::Error>((session, remote, node, position, token))
+        Ok::<_, ashpd::Error>((session, remote, shared, token))
     })
     .map_err(failed)?;
     if let Some(token) = token {
-        let file = token_file();
-        let kept = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, token));
+        let folder = token_file.parent().map_or(Ok(()), std::fs::create_dir_all);
+        let kept = folder.and_then(|()| std::fs::write(&token_file, token));
         if let Err(error) = kept {
             arrodes_core::log::note(format_args!("the choice of the screen is not kept: {error}"));
         }
     }
-    Ok(Cast { session, remote, node, position })
+    Ok(Cast { session, remote, shared })
 }

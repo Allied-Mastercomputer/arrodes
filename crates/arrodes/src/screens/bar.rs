@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use allied_gpui::{
-    Button, ChipGroup, Countdown, Field, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone,
-    Question, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarSeparator, ToolbarStatus,
+    Button, ChipGroup, Countdown, Field, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone, Question,
+    ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarSeparator, ToolbarStatus,
 };
 use arrodes_core::area::Area;
 use arrodes_core::camera::CameraState;
@@ -386,11 +386,7 @@ impl RecordBar {
         let cancel = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::throw_recording_away));
         Toolbar::new()
             .framed()
-            .child(ToolbarStatus {
-                live: false,
-                value: clock(0).into(),
-                detail: words.choose_tab_in_browser().into(),
-            })
+            .child(ToolbarStatus { live: false, value: clock(0).into(), detail: words.choose_tab_in_browser().into() })
             .child(ToolbarSeparator)
             .child(ToolButton::new("browser", Icon::Window, words.show_the_browser(), show))
             .child(Button::new("cancel", words.cancel()).icon(Icon::Close).tone(Tone::Secondary).on_click(cancel))
@@ -489,7 +485,7 @@ impl RecordBar {
         }
         let mut extras: Vec<(&'static str, Icon, &'static str, bool, Flag)> =
             vec![("sound-item", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound)];
-        if !studio.records_tab() && studio.can_point() {
+        if !studio.records_tab() && studio.can_click() {
             extras.push(("clicks-item", Icon::Click, words.clicks_short(), settings.clicks, |s| &mut s.clicks));
         }
         menu = menu.child(MenuTitle(words.also_in_the_video().into())).children(extras.into_iter().map(
@@ -650,7 +646,7 @@ impl Render for RecordBar {
             "microphone" => true,
             "webcam" => !tab || laid,
             "sound" => !runs,
-            "clicks" => !runs && !tab && studio.can_point(),
+            "clicks" => !runs && !tab && studio.can_click(),
             "halo" => runs && !tab && studio.can_halo(),
             _ => !tab,
         };
@@ -707,8 +703,7 @@ impl Render for RecordBar {
                 (false, true) => time.clone(),
                 (false, false) => format!("{} {time}", words.stop()),
             };
-            let stop =
-                Button::new("stop", label).icon(Icon::Stop).tone(Tone::Danger).on_click(stop);
+            let stop = Button::new("stop", label).icon(Icon::Stop).tone(Tone::Danger).on_click(stop);
             if session.is_paused() {
                 // what is recorded stands still, and that is what counts now
                 let status = ToolbarStatus { live: false, value: time.into(), detail: words.paused().into() };
@@ -759,12 +754,7 @@ impl Render for RecordBar {
             let hurry = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::start_recording));
             Toolbar::new()
                 .framed()
-                .child(
-                    Button::new("now", words.start_now())
-                        .icon(Icon::Record)
-                        .tone(Tone::Danger)
-                        .on_click(hurry),
-                )
+                .child(Button::new("now", words.start_now()).icon(Icon::Record).tone(Tone::Danger).on_click(hurry))
                 .child(ToolButton::new("give-up", Icon::Close, words.stop_countdown(), stop))
         } else {
             let start = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::start_recording));
@@ -777,12 +767,7 @@ impl Render for RecordBar {
                 .child(ToolbarSeparator)
                 .children((!tab).then(|| Self::rates(settings.fps, cx)))
                 .children((!tab).then_some(ToolbarSeparator))
-                .child(
-                    Button::new("start", words.begin())
-                        .icon(Icon::Record)
-                        .tone(Tone::Danger)
-                        .on_click(start),
-                )
+                .child(Button::new("start", words.begin()).icon(Icon::Record).tone(Tone::Danger).on_click(start))
                 .child(ToolButton::new("cancel", Icon::Close, words.cancel(), stop))
         };
         let extra = match self.asked.filter(|_| recorded.is_some()) {

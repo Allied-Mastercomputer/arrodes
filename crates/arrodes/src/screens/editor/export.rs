@@ -48,9 +48,11 @@ impl EditorScreen {
         let studio = self.studio.read(cx);
         let settings = studio.settings();
         let length = arrodes_core::project::time(self.length());
-        let mut choice =
-            Choice::new(length, Self::kept(film), settings.limit(), settings.fit_limit, film.project.fps);
+        let mut choice = Choice::new(length, Self::kept(film), settings.limit(), settings.fit_limit, film.project.fps);
         choice.cap_rate(film.project.fps);
+        // parts that were cut out take their share with them, and so does what is outside of the frame
+        let kept = u128::from(self.length()) * 1000 / u128::from(film.project.length.max(1));
+        choice.weighs(u64::try_from(u128::from(film.bytes) * kept / 1000).unwrap_or(u64::MAX));
         Some(choice)
     }
 
@@ -79,7 +81,7 @@ impl EditorScreen {
         cx.notify();
     }
 
-    pub(super) fn export_head(&self, words: Words, cx: &Context<'_, Self>) -> WindowBar {
+    pub(super) fn export_head(words: Words, cx: &Context<'_, Self>) -> WindowBar {
         let back = act(cx, |screen: &mut Self, _, cx| screen.leave_export(cx));
         let back = Button::new("back", words.back_to_editing()).icon(Icon::ArrowLeft).tone(Tone::Ghost).on_click(back);
         WindowBar::top().child(back)
@@ -108,9 +110,7 @@ impl EditorScreen {
         let export = self.studio.read(cx).exporting(&self.folder).cloned();
         let rows = export.map_or_else(|| self.before(choice, words, cx), |export: Export| making(&export, words, cx));
         let column = div().flex().flex_col().flex_1().min_h_0().gap(look.density.section_gap).children(rows);
-        WindowPanel::new(PanelSide::End)
-            .child(div().text(&look.text.heading_16).child(words.the_file()))
-            .child(column)
+        WindowPanel::new(PanelSide::End).child(div().text(&look.text.heading_16).child(words.the_file())).child(column)
     }
 
     /// The choices, where the file goes, and the button that makes it.
@@ -132,7 +132,6 @@ impl EditorScreen {
             Button::new("make", name)
                 .icon(Icon::Download)
                 .tone(Tone::Accent)
-                .wide()
                 .disabled(choice.plan().is_none() || studio.is_exporting())
                 .on_click(begin)
                 .into_any_element(),

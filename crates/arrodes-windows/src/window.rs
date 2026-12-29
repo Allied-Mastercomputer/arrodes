@@ -14,10 +14,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
     PostMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE, SM_REMOTESESSION,
-    SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_LBUTTONUP, WM_SYSCOMMAND,
-    WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE,
+    SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WM_LBUTTONUP, WM_SYSCOMMAND, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// A place left of and above the window: -1, -1 as the two halves of the number.
@@ -244,11 +245,8 @@ impl OwnWindows for AppWindows {
     fn stand_bare(&self, window: isize) {
         let window = HWND(window as *mut _);
         #[allow(clippy::cast_possible_wrap, reason = "the style bits are the lower 32")]
-        let (frame, plain, tool) = (
-            (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME).0 as isize,
-            WS_POPUP.0 as isize,
-            WS_EX_TOOLWINDOW.0 as isize,
-        );
+        let (frame, plain, tool) =
+            ((WS_CAPTION | WS_SYSMENU | WS_THICKFRAME).0 as isize, WS_POPUP.0 as isize, WS_EX_TOOLWINDOW.0 as isize);
         // SAFETY: the calls change style bits of a window of this process; a wrong handle makes them fail.
         unsafe {
             // a real window keeps its title bar

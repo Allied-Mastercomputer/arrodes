@@ -259,7 +259,7 @@ mod tests {
         let marks = [1000, 1010, 1020, 5000];
         assert_eq!(stacks(&marks, 100), [0..3, 3..4]);
         assert_eq!(stacks(&marks, 5), [0..1, 1..2, 2..3, 3..4]);
-        assert!(stacks(&[], 5).is_empty());
+        assert_eq!(stacks(&[], 5), []);
         assert_eq!(parting(&marks[..3], 0.01, 10_000), Some(10.0));
         assert_eq!(parting(&[7, 7], 0.01, 10_000), None);
     }

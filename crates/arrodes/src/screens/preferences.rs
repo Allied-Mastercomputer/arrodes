@@ -15,7 +15,7 @@ use arrodes_core::settings::{
     Settings,
 };
 use gpui_kit::{
-    div, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    div, AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window, WindowAppearance,
 };
 
@@ -424,14 +424,17 @@ impl PreferencesScreen {
             .detail(words.count_before_hint()),
         ];
         // what needs to know where the pointer is is offered only where the system tells it
-        let points = self.studio.read(cx).can_point().then(|| {
-            [
-                Self::flag("pointer", words.pointer(), s.pointer, |s, v| s.pointer = v, cx),
+        let studio = self.studio.read(cx);
+        let points = [
+            studio.can_point().then(|| Self::flag("pointer", words.pointer(), s.pointer, |s, v| s.pointer = v, cx)),
+            studio.can_click().then(|| {
                 Self::flag("clicks", words.clicks_short(), s.clicks, |s, v| s.clicks = v, cx)
-                    .detail(words.clicks_hint()),
-                Self::flag("halo", words.halo(), s.halo, |s, v| s.halo = v, cx).detail(words.halo_hint()),
-            ]
-        });
+                    .detail(words.clicks_hint())
+            }),
+            studio
+                .can_halo()
+                .then(|| Self::flag("halo", words.halo(), s.halo, |s, v| s.halo = v, cx).detail(words.halo_hint())),
+        ];
         let keys = Self::flag("keys", words.pressed_keys(), s.keys, |s, v| s.keys = v, cx)
             .detail(words.keys_off_for_passwords());
         let shown = points.into_iter().flatten().chain([keys]);

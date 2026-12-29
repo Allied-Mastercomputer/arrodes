@@ -36,7 +36,10 @@ pub enum Ask {
     /// Why it did not begin.
     NotStarted(String),
     /// What was recorded for so many seconds is to go, and with `again` a new recording takes its place.
-    Loss { again: bool, seconds: u64 },
+    Loss {
+        again: bool,
+        seconds: u64,
+    },
 }
 
 /// Whether it goes on; the safe answer is no.

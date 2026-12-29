@@ -37,6 +37,13 @@ https://github.com/getopenscreen/openscreen
 
 MIT License. Copyright (c) 2025 Siddharth Vaddem. Copyright (c) 2025-2026 OpenScreen contributors.
 
+## pipewire-rs
+
+`crates/arrodes-linux/src/stream.rs` follows its example `streams` for the calls that open a stream.
+https://gitlab.freedesktop.org/pipewire/pipewire-rs
+
+MIT License. Copyright The pipewire-rs Contributors.
+
 ## cap-camera (Cap)
 
 `crates/arrodes-linux/src/camera.rs` is ported from the crate `cap-camera`. https://github.com/CapSoftware/Cap

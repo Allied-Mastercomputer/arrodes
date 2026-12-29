@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use arrodes_core::library::{by_age, clean_name, file_name, is_unfinished, kind_of_file, Entry, Kind, STEPS_FILE, UNFINISHED};
+use arrodes_core::library::{
+    by_age, clean_name, file_name, is_unfinished, kind_of_file, Entry, Kind, STEPS_FILE, UNFINISHED,
+};
 use arrodes_core::port::{PortError, PortResult};
 use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;

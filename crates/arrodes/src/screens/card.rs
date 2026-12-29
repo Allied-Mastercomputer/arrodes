@@ -34,6 +34,7 @@ const PATIENCE: u32 = 25;
 /// How long a card tells what did not work.
 const NOTICE: Duration = Duration::from_secs(15);
 
+#[allow(clippy::large_enum_variant, reason = "one is told at a time, and never kept")]
 pub enum CardEvent {
     /// The card has its place, and its picture belongs here; in pixels of the desktop.
     Stands(Area),

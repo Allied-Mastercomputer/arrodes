@@ -30,7 +30,7 @@ impl MomentsScreen {
             .flex_col()
             .gap(look.density.row_gap)
             .child(div().text(&look.text.label_13_strong).child(title))
-            .child(content)
+            .child(div().flex().child(content))
             .into_any_element()
     }
 
@@ -42,7 +42,11 @@ impl MomentsScreen {
             return words.keeping_is_off().to_owned();
         }
         let kept = studio.kept().unwrap_or(seconds);
-        if kept < seconds { words.kept_so_far(kept) } else { words.keeping_moments(seconds) }
+        if kept < seconds {
+            words.kept_so_far(kept)
+        } else {
+            words.keeping_moments(seconds)
+        }
     }
 }
 

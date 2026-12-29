@@ -1,8 +1,7 @@
 //! The tools and bars around the drawing.
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, Icon, Look, Segmented, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator,
-    WindowBar,
+    Button, Chip, ChipGroup, Icon, Look, Segmented, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator, WindowBar,
 };
 use arrodes_core::drawing::hand::{Catching, PenTool, Tool};
 use arrodes_core::drawing::work::Work;

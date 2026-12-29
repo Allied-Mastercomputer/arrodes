@@ -5,10 +5,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use arrodes_common::mixer::keys_picture;
 use allied_gpui::{
     Icon, Look, MarkHandles, NoteTone, NumberField, ScreenNote, ToolButton, Toolbar, ToolbarGrip, ToolbarSeparator,
 };
+use arrodes_common::mixer::keys_picture;
 use arrodes_core::area::Area;
 use arrodes_core::gesture::Grip;
 use arrodes_core::port::{Monitor, POLL};
@@ -41,7 +41,8 @@ impl Held {
     /// How the keys are shown when the pointer has gone to `to`: elsewhere, or larger or smaller around their middle.
     fn pulled(&self, to: (i32, i32), video: Area) -> KeysStyle {
         let half = |long: u32| f64::from(long) / 2.0;
-        let middle = (f64::from(self.area.left) + half(self.area.width), f64::from(self.area.top) + half(self.area.height));
+        let middle =
+            (f64::from(self.area.left) + half(self.area.width), f64::from(self.area.top) + half(self.area.height));
         let share = |at: f64, start: i32, whole: u32| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "thousandths")]
             let share = ((at - f64::from(start)) * 1000.0 / f64::from(whole.max(1))).round().clamp(0.0, 1000.0) as u32;
@@ -106,7 +107,20 @@ impl KeysScreen {
         });
         let front = stay_in_front(window, &system, cx);
         let floating = Floating::new(&system, monitor);
-        Self { studio, monitor, shown: None, made: None, floating, held: None, wanted: None, near: false, bounds: Rc::default(), rolled: 0.0, _turn: turn, _front: front }
+        Self {
+            studio,
+            monitor,
+            shown: None,
+            made: None,
+            floating,
+            held: None,
+            wanted: None,
+            near: false,
+            bounds: Rc::default(),
+            rolled: 0.0,
+            _turn: turn,
+            _front: front,
+        }
     }
 
     /// Where the keys stand on the desktop, without what is shown around them while they are pointed at.
@@ -114,11 +128,7 @@ impl KeysScreen {
         let window = self.floating.placed()?;
         let keys = on_desktop(&self.monitor, self.bounds.get());
         let corner = on_desktop(&self.monitor, Bounds::default());
-        Some(Area {
-            left: window.left + keys.left - corner.left,
-            top: window.top + keys.top - corner.top,
-            ..keys
-        })
+        Some(Area { left: window.left + keys.left - corner.left, top: window.top + keys.top - corner.top, ..keys })
     }
 
     fn press(&mut self, grip: Grip, cx: &mut Context<'_, Self>) {
@@ -275,11 +285,12 @@ impl Render for KeysScreen {
             })
             .moving(self.held.is_some())
         });
-        let held = self.held.is_some_and(|held| held.grip == Grip::Inside);
+        let moves = self.held.is_some_and(|held| held.grip == Grip::Inside);
         let keys = div()
+            .debug_selector(|| "the pressed keys".into())
             .relative()
             .flex_none()
-            .cursor(if held { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
+            .cursor(if moves { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
             .on_mouse_down(MouseButton::Left, hold)
             .on_scroll(wheel)
             .child(measure.absolute().top_0().left_0().size_full())
@@ -312,7 +323,8 @@ impl Render for KeysScreen {
             })
             .child(everywhere(follow))
             .child(everywhere(let_go));
-        let content = if down < 150 { content.child(keys).children(tools) } else { content.children(tools).child(keys) };
+        let content =
+            if down < 150 { content.child(keys).children(tools) } else { content.children(tools).child(keys) };
         #[allow(clippy::cast_possible_truncation, reason = "a few dozen pixels")]
         let margin = (MARGIN * self.monitor.scale) as i32;
         let monitor = self.monitor;

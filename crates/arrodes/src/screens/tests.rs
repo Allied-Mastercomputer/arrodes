@@ -29,8 +29,8 @@ use gpui_kit::{
 use super::draw::DrawEvent;
 use super::place::View;
 use super::{
-    bar, camera, card, choose, done, draw, editor, face, home, library, live, moments, pick, pin, preferences,
-    shortcuts, steps, thumbs, welcome,
+    bar, camera, card, choose, done, draw, editor, face, home, live, pick, pin, preferences, shortcuts, steps, thumbs,
+    welcome,
 };
 use crate::studio::tests::{places, system, Asked, PretendShell};
 use crate::studio::{Picking, Purpose, Studio};
@@ -169,7 +169,10 @@ fn work() -> Work {
             text: "Out of its card".into(),
             block: block_at((420.0, 540.0).into(), text_size(&writer, "Out of its card", &Style::default())),
         },
-        Kind::Sign { sign: Sign::Number(1), block: block_at((1000.0, 390.0).into(), sign_size(Style::default().words)) },
+        Kind::Sign {
+            sign: Sign::Number(1),
+            block: block_at((1000.0, 390.0).into(), sign_size(Style::default().words)),
+        },
     ];
     for kind in marks {
         sheet.add(Mark::new(kind, Style::default()));
@@ -199,8 +202,6 @@ fn draw_all(album: &mut Album) {
     let look = album.cx.update(|cx| Look::of(cx));
     let part = &look.part;
     // as large as the desk opens them
-    let home = part.window_dialog_height + look.density.control_sm + look.density.row_gap;
-    let home = size(part.window_dialog_width, home);
     let around = look.density.card_padding;
     let dialog = size(part.dialog_width + around + around, part.window_page_height);
     let page_size = size(part.window_page_width, part.window_page_height);
@@ -210,8 +211,19 @@ fn draw_all(album: &mut Album) {
     let system = album.cx.update(|cx| studio.read(cx).system().clone());
     let small = album.cx.new(|_| thumbs::Thumbs::new(system));
 
-    let s = studio.clone();
-    album.take("01-home", home, |window, cx| cx.new(|cx| home::HomeScreen::new(s, window, cx)));
+    let places = [
+        (home::Place::Video, "01-home"),
+        (home::Place::Picture, "01-home-picture"),
+        (home::Place::Steps, "01-home-steps"),
+        (home::Place::Moments, "09-moments"),
+        (home::Place::EditPicture, "01-home-edit-picture"),
+        (home::Place::EditVideo, "01-home-edit-video"),
+        (home::Place::Library, "10-library"),
+    ];
+    for (place, name) in places {
+        let (s, t) = (studio.clone(), small.clone());
+        album.take(name, page_size, |window, cx| cx.new(|cx| home::HomeScreen::new(s, t, place, window, cx)));
+    }
     for (name, source, at) in [("02-pick", Source::Region, (420, 300)), ("12-monitors", Source::Monitor, (420, 300))] {
         let other = Monitor { id: 2, area: Area { left: 1280, ..DESKTOP }, primary: false, ..MONITOR };
         let picking = Picking {
@@ -308,7 +320,7 @@ fn draw_all(album: &mut Album) {
         Event { at: 58_000, what: Happening::Mark },
     ];
     std::fs::write(folder.join(EVENTS), Event::write_all(&events)).unwrap();
-    let names = ["camera", "keys", "none", "sound", "hide", "zoom", "part", "export", "crop"];
+    let names = ["camera", "keys", "none", "sound", "hide", "zoom", "part", "export", "crop", "text"];
     for (page, name) in names.into_iter().enumerate() {
         let (s, folder) = (studio.clone(), folder.clone());
         let build = |window: &mut Window, cx: &mut App| cx.new(|cx| editor::EditorScreen::new(s, folder, window, cx));
@@ -339,10 +351,6 @@ fn draw_all(album: &mut Album) {
         let told = cx.new(|_| told);
         cx.new(|cx| card::NoticeCard::new(s, told, MONITOR, window, cx))
     });
-    let s = studio.clone();
-    album.take("09-moments", dialog, |_, cx| cx.new(|cx| moments::MomentsScreen::new(s, cx)));
-    let (s, t) = (studio.clone(), small);
-    album.take("10-library", page_size, |window, cx| cx.new(|cx| library::LibraryScreen::new(s, t, window, cx)));
     let pages = [
         (preferences::Page::Recording, "11-settings"),
         (preferences::Page::General, "11-settings-general"),
@@ -352,8 +360,14 @@ fn draw_all(album: &mut Album) {
         (preferences::Page::Files, "11-settings-files"),
     ];
     for (page, name) in pages {
-        let s = studio.clone();
-        album.take(name, page_size, |window, cx| cx.new(|cx| preferences::PreferencesScreen::new(s, page, window, cx)));
+        let (s, t) = (studio.clone(), small.clone());
+        album.take(name, page_size, |window, cx| {
+            cx.new(|cx| {
+                let mut screen = home::HomeScreen::new(s, t, home::Place::Settings, window, cx);
+                screen.settings(page, cx);
+                screen
+            })
+        });
     }
     let s = studio.clone();
     album.take("04-video-card", page_size, |window, cx| {
@@ -494,7 +508,7 @@ fn marks_stay_while_the_region_moves_and_shift_chooses_several(cx: &mut TestAppC
     }
     let left = |work: &Work| work.hand.sheet.items().iter().map(|item| item.mark.bounds().x0).collect::<Vec<_>>();
     // beside the marks it is the region, on the line of one it is the mark
-    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape v");
     drag(cx, (800.0, 500.0), (820.0, 500.0));
     cx.simulate_keystrokes("ctrl-c");
     let first = copied(&told);
@@ -586,7 +600,8 @@ fn marks_are_not_dropped_by_one_press(cx: &mut TestAppContext) {
     let (told, cx) = marking(cx);
     cx.simulate_keystrokes("a");
     drag(cx, (400.0, 300.0), (600.0, 400.0));
-    cx.simulate_keystrokes("escape escape");
+    // the mark is let go of, then the tool that stays in hand, and then it is said what would be lost
+    cx.simulate_keystrokes("escape escape escape");
     assert!(told.borrow().is_empty());
     cx.simulate_keystrokes("escape");
     assert_eq!(told.borrow().len(), 1);

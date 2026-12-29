@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrodes_core::bitmap::Bitmap;
 use gstreamer as gst;
@@ -191,6 +191,36 @@ pub fn about(path: &Path) -> Result<(Duration, u32, u32, bool), Fault> {
     Ok((length, video.width(), video.height(), !found.audio_streams().is_empty()))
 }
 
+/// When each picture of an MP4 is seen, in their order. They are not decoded, so it is about as quick as reading the file;
+/// after `patience` it is given up.
+pub fn times(path: &Path, patience: Duration) -> Result<Option<Vec<Duration>>, Fault> {
+    let begun = Instant::now();
+    let read =
+        Line::new("filesrc name=file ! qtdemux name=demux demux.video_0 ! queue ! appsink name=video sync=false")?;
+    read.at("file", path)?;
+    let sink = read.sink("video")?;
+    read.state(gst::State::Playing)?;
+    let mut times = Vec::new();
+    loop {
+        let left = patience.saturating_sub(begun.elapsed());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        // a file that is no MP4 ends with an error and never brings a picture
+        if let Some(sample) = sink.try_pull_sample(clock(left.min(Duration::from_millis(200)))) {
+            let time = sample.buffer().and_then(gst::BufferRef::pts);
+            times.extend(time.map(|time| Duration::from_nanos(time.nseconds())));
+        } else if sink.is_eos() {
+            break;
+        } else if let Some(fault) = read.fault() {
+            return Err(fault);
+        }
+    }
+    // some encoders write them in another order than they are seen in
+    times.sort_unstable();
+    Ok(Some(times))
+}
+
 /// Hands every sample of `from` to `to`, its times moved by `offset` nanoseconds; `end` follows the latest end.
 fn pass_on(from: &gst_app::AppSink, to: gst_app::AppSrc, offset: u64, end: Arc<AtomicU64>) {
     let callbacks = gst_app::AppSinkCallbacks::builder().new_sample(move |sink| {
@@ -218,6 +248,12 @@ fn pass_on(from: &gst_app::AppSink, to: gst_app::AppSrc, offset: u64, end: Arc<A
 /// Copies videos of the same format one after the other into one plain MP4, without encoding them again. One that was
 /// cut off is copied up to where it ends. Tells how long the copy is.
 pub fn copy(parts: &[&Path], to: &Path) -> Result<Duration, Fault> {
+    // a file that was cut off can end in the middle of a picture; one that is whole is not touched
+    for part in parts {
+        if let Err(error) = arrodes_common::fragments::trim(part) {
+            arrodes_core::log::note(format_args!("{} is taken as it is: {error}", part.display()));
+        }
+    }
     let known: Vec<(PathBuf, bool)> =
         parts.iter().filter_map(|part| about(part).ok().map(|(.., sound)| (part.to_path_buf(), sound))).collect();
     if known.is_empty() {

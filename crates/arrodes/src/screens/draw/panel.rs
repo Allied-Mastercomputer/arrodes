@@ -1,8 +1,8 @@
 //! The panel at the right of the drawing: the sheet with its pictures, and the marks as layers.
 
 use allied_gpui::{
-    Button, ChipGroup, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow,
-    PanelSide, Segmented, Styling, Switch, Tone, WindowPanel,
+    Button, ChipGroup, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow, PanelSide,
+    Segmented, Styling, Switch, Tone, WindowPanel,
 };
 use arrodes_core::drawing::align::Edge;
 use arrodes_core::drawing::hand::Tool;
@@ -103,7 +103,11 @@ fn way_name(way: Way, words: Words) -> &'static str {
     }
 }
 
-pub(super) fn section(title: &'static str, content: impl IntoElement, cx: &Context<'_, DrawScreen>) -> impl IntoElement {
+pub(super) fn section(
+    title: &'static str,
+    content: impl IntoElement,
+    cx: &Context<'_, DrawScreen>,
+) -> impl IntoElement {
     let look = Look::of(cx);
     div()
         .flex()
@@ -259,15 +263,9 @@ impl DrawScreen {
                             .on_click(more),
                     ),
                 )
-                .child(
-                    div().flex().child(
-                        Button::new("add", words.add_picture())
-                            .icon(Icon::Plus)
-                            .tone(Tone::Secondary)
-                            .wide()
-                            .on_click(add),
-                    ),
-                ),
+                .child(div().flex().child(
+                    Button::new("add", words.add_picture()).icon(Icon::Plus).tone(Tone::Secondary).wide().on_click(add),
+                )),
         )
     }
 

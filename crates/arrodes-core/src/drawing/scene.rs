@@ -457,7 +457,10 @@ mod tests {
         shape.style.inside = Some(inside);
         assert!(is_at(&shape, Point::new(200.0, 150.0), 3.0));
         let made = paints(&shape, &Squares);
-        assert!(matches!(&made[..], [Paint::Surface { colour, .. }, Paint::Line { .. }] if *colour == inside), "{made:?}");
+        assert!(
+            matches!(&made[..], [Paint::Surface { colour, .. }, Paint::Line { .. }] if *colour == inside),
+            "{made:?}"
+        );
     }
 
     #[test]

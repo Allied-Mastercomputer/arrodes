@@ -194,6 +194,7 @@ pub struct Cut {
 /// What is done with the parts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a switch of its own")]
 pub struct Edit {
     pub clips: Vec<Clip>,
     pub zooms: Vec<Zoom>,
@@ -507,7 +508,9 @@ mod tests {
         assert!(edit.zoom_at(1500, (0.5, 0.5)).0 < 1.5);
         assert!((edit.face_share(3000) - 1.0).abs() < 1e-9);
         edit.face_shrinks = true;
-        assert!((edit.face_share(3000) - Backing::SMALLER_FACE).abs() < 1e-9 && (edit.face_share(8000) - 1.0).abs() < 1e-9);
+        assert!(
+            (edit.face_share(3000) - Backing::SMALLER_FACE).abs() < 1e-9 && (edit.face_share(8000) - 1.0).abs() < 1e-9
+        );
         let older = r#"{"when":{"from":0,"to":9},"scale":2.0,"middle":null}"#;
         assert_eq!(serde_json::from_str::<Zoom>(older).unwrap().way, Zoom::WAY);
     }
@@ -517,9 +520,14 @@ mod tests {
         let folder = Path::new("videos/lesson");
         let recorded = Project::new(640, 360, 30, 1000);
         assert_eq!(recorded.screen(folder), folder.join(SCREEN));
-        assert!(!recorded.to_text().contains("source\": \"") && Project::from_text(&recorded.to_text()) == Some(recorded));
+        assert!(
+            !recorded.to_text().contains("source\": \"") && Project::from_text(&recorded.to_text()) == Some(recorded)
+        );
         let video = Project::of_video("elsewhere/lesson.mp4".into(), (640, 360), 30, 1000);
-        assert_eq!((video.screen(folder), video.system(folder)), ("elsewhere/lesson.mp4".into(), "elsewhere/lesson.mp4".into()));
+        assert_eq!(
+            (video.screen(folder), video.system(folder)),
+            ("elsewhere/lesson.mp4".into(), "elsewhere/lesson.mp4".into())
+        );
         assert!(!video.edit.keys && Project::from_text(&video.to_text()) == Some(video));
     }
 

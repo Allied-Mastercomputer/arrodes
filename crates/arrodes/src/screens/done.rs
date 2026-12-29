@@ -9,7 +9,7 @@ use allied_gpui::{
     WindowStage,
 };
 use arrodes_core::export::{Choice, Cut, ExportPlan, Format, RATES};
-use arrodes_core::project::{millis, Project, Stretch};
+use arrodes_core::project::{millis, time, Project, Stretch};
 use arrodes_core::timeline::{catch, Caught};
 use gpui_kit::{
     canvas, div, img, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, IntoElement,
@@ -117,7 +117,13 @@ impl DoneScreen {
                         }
                         screen.choice = Some(choice);
                         screen.strip = pictures.iter().map(to_image).collect();
-                        screen.player.update(cx, |player, cx| player.open((film.width, film.height), fps, film.length, cx));
+                        // the studio tells this, and the player asks it for its first picture
+                        let player = screen.player.clone();
+                        cx.defer(move |cx| {
+                            player.update(cx, |player, cx| {
+                                player.open((film.width, film.height), fps, film.length, cx);
+                            });
+                        });
                     } else {
                         screen.unreadable = true;
                     }
@@ -202,10 +208,10 @@ impl DoneScreen {
             clippy::cast_precision_loss,
             reason = "milliseconds of a video"
         )]
-        let reach = (f32::from(Look::of(cx).density.inset) / f32::from(self.lane.size.width).max(1.0) * length as f32)
-            as u64;
+        let reach =
+            (f32::from(Look::of(cx).density.inset) / f32::from(self.lane.size.width).max(1.0) * length as f32) as u64;
         let held = catch(millis(moved), &near, if to.free { 0 } else { reach });
-        let at = Duration::from_millis(held.at);
+        let at = time(held.at);
         self.set_choice(&|choice| if start { choice.cut_from(at) } else { choice.cut_to(at) }, cx);
         self.guide = Some(held);
     }
@@ -235,13 +241,13 @@ impl DoneScreen {
             .marks(self.studio.read(cx).marked_in(&self.path).iter().map(|at| to_step(*at, fps)))
             .on_end(let_go);
         if let Some(guide) = self.guide {
-            strip = strip.guide(to_step(Duration::from_millis(guide.at), fps), exact(guide.at), guide.caught);
+            strip = strip.guide(to_step(time(guide.at), fps), exact(guide.at), guide.caught);
         }
         let screen = cx.weak_entity();
         let measure = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
             let _ = screen.update(cx, |screen: &mut Self, _| screen.lane = bounds);
         };
-        let kept = words.from_to(&exact(millis(cut.from)), &exact(millis(cut.to)));
+        let kept = words.between(&exact(millis(cut.from)), &exact(millis(cut.to)));
         div()
             .flex()
             .flex_col()
@@ -270,10 +276,15 @@ impl DoneScreen {
     fn side(&self, choice: &Choice, cx: &Context<'_, Self>) -> WindowPanel {
         let (look, studio) = (Look::of(cx), self.studio.read(cx));
         let words = studio.words();
-        let rows = studio.exporting(&self.path).map_or_else(
-            || file_side(choice, Self::set_choice, words, cx),
-            |export| making(export, words, cx),
-        );
+        let export = studio.exporting(&self.path);
+        let mut rows =
+            export.map_or_else(|| file_side(choice, Self::set_choice, words, cx), |export| making(export, words, cx));
+        if matches!(export, Some(Export::Done { .. })) {
+            // the choices are still there, for one of another size or kind
+            let again = act(cx, |screen: &mut Self, _, cx| screen.studio.update(cx, Studio::forget_export));
+            let button = Button::new("another-file", words.another_file()).icon(Icon::RotateCcw).tone(Tone::Ghost);
+            rows.push(button.on_click(again).into_any_element());
+        }
         WindowPanel::new(PanelSide::End)
             .child(div().text(&look.text.heading_16).child(words.the_file()))
             .child(div().flex().flex_col().gap(look.density.section_gap).children(rows))
@@ -374,20 +385,14 @@ impl Render for DoneScreen {
         let title = title_bar(self, window, cx);
         let body = self.choice.map(|choice| {
             let film = div().flex().flex_col().flex_1().min_w_0().child(WindowStage::new(self.player.clone()));
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(film.child(self.strip(&choice, cx)))
-                .child(self.side(&choice, cx))
+            div().flex().flex_1().min_h_0().child(film.child(self.strip(&choice, cx))).child(self.side(&choice, cx))
         });
         let waiting = if self.unreadable { words.unreadable_video() } else { words.reading_video() };
         WindowFrame::new()
             .children(title)
             .map(|frame| match body {
                 Some(body) => frame.child(body),
-                None => frame
-                    .child(div().flex().flex_1().items_center().justify_center().child(hint(waiting, cx))),
+                None => frame.child(div().flex().flex_1().items_center().justify_center().child(hint(waiting, cx))),
             })
             .child(self.foot(cx))
     }
