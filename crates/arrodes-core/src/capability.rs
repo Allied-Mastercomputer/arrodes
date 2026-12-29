@@ -28,8 +28,12 @@ pub struct Capabilities {
     pub global_hotkeys: Support,
     /// Key presses and clicks made in other applications.
     pub input_overlay: Support,
-    /// Where the pointer is and where it is pressed in other applications: clicks in a video, and a zoom that follows.
+    /// Where the pointer is while it is recorded: a ring around it in the video, and a zoom that follows.
     pub pointer_places: Support,
+    /// Where the pointer is pressed in other applications: clicks in a video.
+    pub click_places: Support,
+    /// The pointer can be in a picture of the screen or be left out.
+    pub pointer_pictures: Support,
     /// Windows of the app can be put anywhere and kept out of a recording: the bar, the face and drawing on the screen.
     pub own_windows: Support,
     /// A single tab of a browser.

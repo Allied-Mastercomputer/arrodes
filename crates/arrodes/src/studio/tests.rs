@@ -365,6 +365,8 @@ pub fn system(asked: &Arc<Asked>) -> System {
             global_hotkeys: ready,
             input_overlay: ready,
             pointer_places: ready,
+            click_places: ready,
+            pointer_pictures: ready,
             own_windows: ready,
             tab_capture: ready,
             screen_drawing: ready,

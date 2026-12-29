@@ -1,6 +1,6 @@
-//! Records a monitor or a window that the person picks in the dialog of the desktop. The frames of `PipeWire` go to one
-//! thread, which draws keys and the webcam into the newest one at a steady rate and hands it to the encoder with a time
-//! of its own.
+//! Records what the person picks in the dialog of the desktop: a monitor, a window, or several monitors for a region that
+//! lies over them. One thread takes the newest picture at a steady rate, draws clicks, keys and the webcam into it and hands
+//! it to the encoder with a time of its own.
 //!
 //! Stamping the frames here, and not taking the times of the portal, avoids the faults others report with its streams:
 //! a time that stands still or is zero after a pause, and a still screen that sends no frames. A pause keeps the
@@ -9,7 +9,6 @@
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write as _;
-use std::os::fd::{AsFd, IntoRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use arrodes_common::mixer::{Heard as Seen, Mixer, Stamp};
 use arrodes_common::Folders;
-use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::camera::Face;
 use arrodes_core::drawing::scene::Writer;
@@ -35,12 +33,10 @@ use gstreamer_app as gst_app;
 
 use crate::input::{Heard, Input};
 use crate::media::{self, Fault, Line};
-use crate::portal::{self, Cast};
 use crate::replay::Rolling;
-use crate::sound;
+use crate::source::{is_wide, Source};
+use crate::{input, portal, sound};
 
-/// How long the first picture may take once the person has chosen.
-const FIRST: Duration = Duration::from_secs(5);
 /// A still screen is written again after so long: oftener would only keep the machine busy.
 const STILL: Duration = Duration::from_millis(100);
 /// How often the disk is looked at.
@@ -98,6 +94,8 @@ struct Shared {
     marks: Mutex<Vec<Duration>>,
     /// Where what happens is written, for a recording that is edited.
     events: Mutex<Option<File>>,
+    /// Where the pointer is in the newest picture; `None` when it is not over it, or nobody tells.
+    pointer: Mutex<Option<(i32, i32)>>,
 }
 
 impl Shared {
@@ -141,83 +139,6 @@ impl Shared {
             }
         }
     }
-}
-
-/// The stream of the portal, from which the newest frame is taken.
-struct Source {
-    line: Line,
-    newest: Arc<Mutex<Option<Bitmap>>>,
-    /// How many frames have come: a still screen sends none.
-    frames: Arc<AtomicU64>,
-    /// Held, not read: the stream lasts as long as the session of the portal.
-    _cast: Cast,
-}
-
-impl Source {
-    fn open(cast: Cast) -> Result<Self, Fault> {
-        let fd = cast.remote.as_fd().try_clone_to_owned().map_err(Fault::of)?.into_raw_fd();
-        let line = Line::new(&format!(
-            "pipewiresrc fd={fd} path={} do-timestamp=true always-copy=true ! videoconvert ! video/x-raw,format=BGRx ! appsink name=frames max-buffers=1 drop=true sync=false",
-            cast.node
-        ))?;
-        let newest = Arc::<Mutex<Option<Bitmap>>>::default();
-        let keep = newest.clone();
-        let frames = Arc::<AtomicU64>::default();
-        let came = frames.clone();
-        let callbacks = gst_app::AppSinkCallbacks::builder().new_sample(move |sink| {
-            let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-            if let Some(frame) = media::picture(&sample) {
-                *lock(&keep) = Some(frame);
-                came.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(gst::FlowSuccess::Ok)
-        });
-        line.sink("frames")?.set_callbacks(callbacks.build());
-        line.state(gst::State::Playing)?;
-        Ok(Self { line, newest, frames, _cast: cast })
-    }
-
-    fn first(&self) -> Result<(u32, u32), Fault> {
-        let begun = Instant::now();
-        while begun.elapsed() < FIRST {
-            if let Some(frame) = lock(&self.newest).as_ref() {
-                return Ok((frame.width(), frame.height()));
-            }
-            if let Some(fault) = self.line.fault() {
-                return Err(fault);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Err(Fault::of("the desktop sent no picture"))
-    }
-
-    /// Whether the desktop has ended the cast, as when the person stops sharing.
-    fn is_over(&self) -> bool {
-        self.line.0.bus().and_then(|bus| bus.pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos])).is_some()
-    }
-}
-
-/// Which part of a frame is the video. A region is given in desktop pixels of the monitor of the plan.
-fn part_of(plan: &RecordPlan, frame: (u32, u32)) -> Option<Area> {
-    let whole = Area { left: 0, top: 0, width: frame.0, height: frame.1 };
-    let monitor = plan.monitor.area;
-    if plan.area == monitor || plan.app.is_some() {
-        return Some(whole.even());
-    }
-    let along = |at: i64, shown: u32, long: u32| at * i64::from(shown) / i64::from(long.max(1));
-    let left = along(i64::from(plan.area.left - monitor.left), frame.0, monitor.width);
-    let top = along(i64::from(plan.area.top - monitor.top), frame.1, monitor.height);
-    let width = along(i64::from(plan.area.width), frame.0, monitor.width);
-    let height = along(i64::from(plan.area.height), frame.1, monitor.height);
-    Area {
-        left: i32::try_from(left).ok()?,
-        top: i32::try_from(top).ok()?,
-        width: u32::try_from(width).ok()?,
-        height: u32::try_from(height).ok()?,
-    }
-    .within(whole)
-    .map(Area::even)
-    .filter(|part| part.width > 0 && part.height > 0)
 }
 
 /// Where the encoded video goes.
@@ -451,11 +372,12 @@ struct Drawer {
     face_file: Option<FaceFile>,
     shared: Arc<Shared>,
     problems: Problems,
-    part: Area,
     size: (u32, u32),
     fps: u32,
     /// What the picture written last was made of, and when.
     written: Option<(u64, Stamp, Instant)>,
+    /// The place of the pointer that was written down last.
+    noted: Option<(i32, i32)>,
 }
 
 impl Drawer {
@@ -496,18 +418,25 @@ impl Drawer {
             if self.shared.paused.load(Ordering::Relaxed) {
                 continue;
             }
-            let seen = (self.source.frames.load(Ordering::Relaxed), lock(&self.shared.mixer).stamp(extras));
+            let seen = (self.source.changes(), lock(&self.shared.mixer).stamp(extras));
             let still = self.written.is_some_and(|(frames, stamp, at)| (frames, stamp) == seen && at.elapsed() < STILL);
             // the camera of a recording that is edited moves in a file of its own, over a screen that may stand still
             if still && (self.folder.is_none() || lock(&self.shared.face).is_none()) {
                 continue;
             }
-            let Some(mut frame) = self.frame() else { continue };
-            self.written = Some((seen.0, seen.1, Instant::now()));
-            // the parts that are edited afterwards have nothing laid over them
-            if self.folder.is_none() {
-                // Wayland tells no place of the pointer, so no click has one
-                lock(&self.shared.mixer).mix(&mut frame, extras, |_| None);
+            let Some((mut frame, pointer)) = self.source.picture() else { continue };
+            *lock(&self.shared.pointer) = pointer;
+            {
+                let mut mixer = lock(&self.shared.mixer);
+                if let Some(place) = pointer {
+                    mixer.point(place);
+                }
+                self.written = Some((seen.0, mixer.stamp(extras), Instant::now()));
+                // the parts that are edited afterwards have nothing laid over them
+                if self.folder.is_none() {
+                    // places are those of the video already; a pointer that has left it has no ring
+                    mixer.mix(&mut frame, extras, |place| pointer.map(|_| place));
+                }
             }
             self.shared.due.fetch_add(1, Ordering::Relaxed);
             // the encoder is more than a few frames behind: the queue will drop one
@@ -527,6 +456,10 @@ impl Drawer {
             };
             push(&self.sink.video, frame.into_bgra(), time, beat)?;
             self.shared.time.store(time.nseconds(), Ordering::Relaxed);
+            if let Some((x, y)) = pointer.filter(|_| self.noted != pointer) {
+                self.noted = pointer;
+                self.shared.happened(Happening::Pointer { x, y });
+            }
             self.keep_face(time);
             last = time;
         }
@@ -535,25 +468,6 @@ impl Drawer {
             self.problems.note(format!("the camera's video is not complete: {fault}"));
         }
         Ok(Duration::from_nanos(last.nseconds()))
-    }
-
-    /// The wanted part of the newest frame, in the size of the video. A window that changed its size is drawn as large as
-    /// it fits, in the middle.
-    fn frame(&self) -> Option<Bitmap> {
-        let newest = lock(&self.source.newest);
-        let frame = newest.as_ref()?;
-        if (frame.width(), frame.height()) == (self.size.0, self.size.1) {
-            return Some(frame.clone());
-        }
-        let part = self.part.within(frame.bounds()).and_then(|part| frame.crop(part))?;
-        if (part.width(), part.height()) == self.size {
-            return Some(part);
-        }
-        let part = part.fitted(self.size.0, self.size.1);
-        let mut picture = Bitmap::filled(self.size.0, self.size.1, [0, 0, 0, 255]);
-        let middle = |all: u32, one: u32| (all.saturating_sub(one) / 2).cast_signed();
-        picture.put(&part, middle(self.size.0, part.width()), middle(self.size.1, part.height()));
-        Some(picture)
     }
 
     /// Writes the camera of a recording that is edited into its own file, begun with its first picture.
@@ -581,21 +495,41 @@ impl Drawer {
     }
 }
 
-/// Hands the keys that are pressed to the video and to its list of what was done.
+/// Hands the keys and the mouse buttons that are pressed to the video and to its list of what was done.
 fn listen(shared: Arc<Shared>) -> PortResult<Input> {
     let typed = Mutex::new(Typed::default());
+    // whether the button that is let go was pressed over the video
+    let held = AtomicBool::new(false);
     Input::listen(move |event| {
-        // nothing typed during a pause or while keys are not wanted may show up later: it may be a password
-        if shared.paused.load(Ordering::Relaxed) || !lock(&shared.extras).keys {
+        if shared.paused.load(Ordering::Relaxed) {
             return;
         }
-        if let Heard::Keys { press, .. } = event {
-            if lock(&shared.mixer).takes(&press) {
-                let mut typed = lock(&typed);
-                typed.press(&press, Instant::now());
-                shared.happened(Happening::Keys { shown: typed.shown().to_owned() });
+        let wanted = *lock(&shared.extras);
+        match event {
+            // nothing typed during a pause or while keys are not wanted may show up later: it may be a password
+            Heard::Keys { .. } if !wanted.keys => {}
+            Heard::Keys { press, .. } => {
+                if lock(&shared.mixer).takes(&press) {
+                    let mut typed = lock(&typed);
+                    typed.press(&press, Instant::now());
+                    shared.happened(Happening::Keys { shown: typed.shown().to_owned() });
+                }
+                lock(&shared.mixer).hear(Seen::Keys(press));
             }
-            lock(&shared.mixer).hear(Seen::Keys(press));
+            Heard::Down => {
+                // the devices tell no place: it is the one of the pointer in the newest picture
+                let place = *lock(&shared.pointer);
+                held.store(place.is_some(), Ordering::Relaxed);
+                if let Some((x, y)) = place {
+                    lock(&shared.mixer).hear(Seen::Down((x, y)));
+                    shared.happened(Happening::Press { x, y });
+                }
+            }
+            Heard::Up if !held.swap(false, Ordering::Relaxed) => {}
+            Heard::Up => {
+                lock(&shared.mixer).hear(Seen::Up);
+                shared.happened(Happening::Release);
+            }
         }
     })
 }
@@ -615,17 +549,10 @@ pub struct Capture {
 impl Capture {
     fn start(plan: &RecordPlan, writer: Arc<dyn Writer>, target: &Target<'_>) -> PortResult<Self> {
         let failed = |e: Fault| PortError::failed("screen capture", e);
-        let cast = portal::cast()?;
-        let expected = (plan.monitor.area.left, plan.monitor.area.top);
-        let elsewhere = cast.position.is_some_and(|at| (at == (0, 0)) != (expected == (0, 0)));
-        let source = Source::open(cast).map_err(failed)?;
-        let frame = source.first().map_err(failed)?;
-        let part = part_of(plan, frame).ok_or(PortError::EmptyArea)?;
-        let size = (part.width, part.height);
         let problems = Problems::default();
-        if elsewhere && plan.area != plan.monitor.area {
-            problems.note("another screen was chosen than the one of the region");
-        }
+        let cast = portal::cast(is_wide(plan))?;
+        let source = Source::open(cast, plan, |problem| problems.note(problem)).map_err(failed)?;
+        let size = source.size;
         let shared = Arc::new(Shared {
             extras: Mutex::new(plan.extras),
             paused: AtomicBool::new(false),
@@ -644,6 +571,7 @@ impl Capture {
             face: Mutex::default(),
             marks: Mutex::default(),
             events: Mutex::default(),
+            pointer: Mutex::default(),
         });
         let folder = match target {
             Target::Folder(folder, _) => Some(folder.to_path_buf()),
@@ -663,10 +591,10 @@ impl Capture {
             face_file: None,
             shared: shared.clone(),
             problems: problems.clone(),
-            part,
             size,
             fps: plan.fps,
             written: None,
+            noted: None,
         };
         arrodes_core::log::note(format_args!("begin {} x {}, {} fps, {:?}", size.0, size.1, plan.fps, plan.extras));
         let drawer = Some(std::thread::spawn(move || drawer.run()));
@@ -675,10 +603,14 @@ impl Capture {
         Ok(capture)
     }
 
-    /// Listens to the keys for as long as they are shown, and not a moment longer. Without the right to, the recording goes
-    /// on and the person is told.
+    /// Listens to keys and clicks for as long as something of them is wanted, and not a moment longer. A recording that is
+    /// edited afterwards always wants the clicks. Without the right to, the recording goes on; the person is told when keys
+    /// were asked for, and clicks are not offered then.
     fn follow_input(&mut self) {
-        if !lock(&self.shared.extras).keys {
+        let extras = *lock(&self.shared.extras);
+        let clicks = extras.clicks || lock(&self.shared.events).is_some();
+        let clicks = clicks && portal::tells_pointer() && (self.input.is_some() || input::is_allowed());
+        if !extras.keys && !clicks {
             self.input = None;
         } else if self.input.is_none() {
             match listen(self.shared.clone()) {

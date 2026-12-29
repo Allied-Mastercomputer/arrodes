@@ -138,6 +138,13 @@ fn monitors_of(outputs: &[Output]) -> Vec<Monitor> {
     monitors
 }
 
+/// The monitor at a place of the layout of the compositor, where a screen cast says it stands.
+pub fn monitor_at(place: (i32, i32)) -> Option<Monitor> {
+    let all = outputs()?;
+    let name = all.iter().find(|output| output.place == place)?.name;
+    monitors_of(&all).into_iter().find(|monitor| monitor.id == u64::from(name))
+}
+
 impl Screen for Desktop {
     fn monitors(&self) -> Vec<Monitor> {
         monitors_of(&outputs().unwrap_or_default())

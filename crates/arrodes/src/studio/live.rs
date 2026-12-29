@@ -423,23 +423,32 @@ impl Studio {
             && self.recording.browser.is_none()
     }
 
-    /// Whether the system tells where the pointer is and where it is pressed: what shows it or its clicks is offered then.
+    /// Whether the pointer can be in a picture or be left out.
     #[must_use]
     pub fn can_point(&self) -> bool {
+        self.system.capabilities.pointer_pictures.is_ready()
+    }
+
+    /// Whether clicks can be shown in a video.
+    #[must_use]
+    pub fn can_click(&self) -> bool {
+        self.system.capabilities.click_places.is_ready()
+    }
+
+    /// Whether a ring can go along with the pointer in a video.
+    #[must_use]
+    pub fn can_halo(&self) -> bool {
         self.system.capabilities.pointer_places.is_ready()
     }
 
-    /// Whether the system tells where the pointer is, and lets a window go along with it.
-    #[must_use]
-    pub fn can_halo(&self) -> bool {
-        let can = &self.system.capabilities;
-        can.pointer_places.is_ready() && can.own_windows.is_ready()
-    }
-
-    /// Whether a ring goes along with the pointer over the screen.
+    /// Whether the ring goes along with the pointer over the screen too. Without a window for it, only the video has it.
     #[must_use]
     pub fn shows_halo(&self) -> bool {
-        self.can_halo() && self.settings.halo && self.recording.plan.is_some() && self.recording.browser.is_none()
+        self.can_halo()
+            && self.system.capabilities.own_windows.is_ready()
+            && self.settings.halo
+            && self.recording.plan.is_some()
+            && self.recording.browser.is_none()
     }
 
     /// The keys that are in the video now.

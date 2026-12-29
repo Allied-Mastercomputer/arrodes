@@ -412,7 +412,7 @@ pub(crate) fn make_face(camera: &Bitmap, place: Area, look: FaceLook, scale: f64
 }
 
 /// Lays one picture over another. Its colours are multiplied by how much they cover.
-pub(crate) fn lay(under: &mut Bitmap, over: &Bitmap, left: i32, top: i32) {
+pub fn lay(under: &mut Bitmap, over: &Bitmap, left: i32, top: i32) {
     let area = Area { left, top, width: over.width(), height: over.height() };
     let Some(seen) = area.within(under.bounds()) else { return };
     let (wide, from_wide) = (under.width() as usize, over.width() as usize);

@@ -189,8 +189,10 @@ impl HomeScreen {
             screen.set(|settings| settings.delay = delay, cx);
         });
         let mut chips = vec![Self::chip(Icon::Keys, words.keys(), s.keys, |s| &mut s.keys, cx)];
-        if self.studio.read(cx).can_point() {
+        if self.studio.read(cx).can_click() {
             chips.push(Self::chip(Icon::Click, words.clicks_short(), s.clicks, |s| &mut s.clicks, cx));
+        }
+        if self.studio.read(cx).can_point() {
             chips.push(Self::chip(Icon::Pointer, words.pointer_short(), s.pointer, |s| &mut s.pointer, cx));
         }
         chips.push(Chip::new("count", words.count_down(), s.delay > 0, count).icon(Icon::Timer));

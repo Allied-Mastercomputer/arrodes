@@ -112,6 +112,8 @@ pub fn system() -> System {
             global_hotkeys: Support::Ready,
             input_overlay: Support::Ready,
             pointer_places: Support::Ready,
+            click_places: Support::Ready,
+            pointer_pictures: Support::Ready,
             own_windows: Support::Ready,
             tab_capture: Support::Ready,
             screen_drawing: Support::Ready,

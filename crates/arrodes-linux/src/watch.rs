@@ -21,6 +21,7 @@ impl Watcher for DeviceWatcher {
                 tell(Action::Shortcut(press.text));
             }
             Heard::Keys { .. } => tell(Action::Typing),
+            Heard::Up => {}
         })?;
         Ok(Box::new(input))
     }
