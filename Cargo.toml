@@ -42,6 +42,16 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 
+# For trying a change on a real machine: only what changed is compiled again, and nothing is optimised across crates.
+[profile.trial]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+incremental = true
+opt-level = 1
+strip = false
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

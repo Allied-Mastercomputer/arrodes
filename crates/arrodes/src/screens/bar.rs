@@ -609,8 +609,9 @@ impl RecordBar {
     }
 }
 
-/// Where the bar goes: under the area, else above it, else at the lower edge of its monitor.
-fn beside(area: Area, bar: Area, monitor: Area, gap: i32) -> Area {
+/// Where the bar goes: under the area, else above it, else at the lower edge of its monitor. The pressed keys stay free, so that both
+/// can be reached.
+fn beside(area: Area, bar: Area, monitor: Area, gap: i32, keys: Option<Area>) -> Area {
     let (width, height) = (bar.width.cast_signed(), bar.height.cast_signed());
     let bottom = monitor.top.saturating_add_unsigned(monitor.height);
     let right = monitor.left.saturating_add_unsigned(monitor.width);
@@ -625,7 +626,11 @@ fn beside(area: Area, bar: Area, monitor: Area, gap: i32) -> Area {
     } else {
         bottom - gap - height
     };
-    Area { left: left.clamp(monitor.left, (right - width).max(monitor.left)), top, ..bar }
+    let bar = Area { left: left.clamp(monitor.left, (right - width).max(monitor.left)), top, ..bar };
+    let Some(keys) = keys.filter(|keys| bar.within(*keys).is_some()) else { return bar };
+    let above = keys.top - gap - height;
+    let top = if above >= monitor.top { above } else { keys.top.saturating_add_unsigned(keys.height) + gap };
+    Area { top, ..bar }
 }
 
 impl Render for RecordBar {
@@ -801,19 +806,32 @@ impl Render for RecordBar {
             .children(extra)
             .children(shape)
             .child(bar);
-        self.floating.hold(content, move |content, _| beside(area, content, monitor.area, gap))
+        let keys = studio.shows_keys().then(|| super::keys::room_of(area, &monitor, settings.keys_style()));
+        self.floating.hold(content, move |content, _| beside(area, content, monitor.area, gap, keys))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use arrodes_core::settings::KeysStyle;
+
     use super::*;
 
     const MONITOR: Area = Area { left: 0, top: 0, width: 1920, height: 1080 };
     const BAR: Area = Area { left: 0, top: 0, width: 600, height: 80 };
 
     fn top(area: Area) -> i32 {
-        beside(area, BAR, MONITOR, 16).top
+        beside(area, BAR, MONITOR, 16, None).top
+    }
+
+    #[test]
+    fn the_bar_leaves_the_pressed_keys_free() {
+        let monitor = Monitor { id: 1, area: MONITOR, scale: 1.25, primary: true };
+        for at in [None, Some((500, 950)), Some((500, 20))] {
+            let keys = crate::screens::keys::room_of(MONITOR, &monitor, KeysStyle { at, ..KeysStyle::default() });
+            let bar = beside(MONITOR, BAR, MONITOR, 16, Some(keys));
+            assert!(bar.within(keys).is_none() && bar.within(MONITOR) == Some(bar), "{at:?}: {bar:?} and {keys:?}");
+        }
     }
 
     #[test]

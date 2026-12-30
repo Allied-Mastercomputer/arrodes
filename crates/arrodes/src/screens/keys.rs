@@ -27,6 +27,30 @@ use crate::words::Words;
 /// How far the keys stand from the edges of the video, at a scale of 100 %.
 const MARGIN: f32 = 36.0;
 
+/// About the room the keys take at a scale of 100 %, with their tools above them.
+const ROOM: (f32, f32) = (360.0, 160.0);
+/// The part of it that lies below the middle of the keys.
+const BELOW: f32 = 45.0;
+
+/// Where the keys and their tools stand over the video, for what else has to be reached beside them.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "some hundred pixels")]
+pub fn room_of(video: Area, monitor: &Monitor, style: KeysStyle) -> Area {
+    let scaled = |length: f32| (length * monitor.scale) as i32;
+    let (width, height) = (scaled(ROOM.0), scaled(ROOM.1));
+    let (across, down) = (video.width.cast_signed(), video.height.cast_signed());
+    let part = |thousandths: u32, whole: i32| (i64::from(thousandths) * i64::from(whole) / 1000) as i32;
+    let edge = scaled(MARGIN) + width / 2;
+    let low = down - scaled(MARGIN) - scaled(BELOW);
+    let (x, y) = match (style.at, style.place) {
+        (Some((x, y)), _) => (part(x, across), part(y, down)),
+        (None, KeysPlace::Center) => (across / 2, low),
+        (None, KeysPlace::Left) => (edge, low),
+        (None, KeysPlace::Right) => (across - edge, low),
+    };
+    let top = video.top + y + scaled(BELOW) - height;
+    Area { left: video.left + x - width / 2, top, width: width.cast_unsigned(), height: height.cast_unsigned() }
+}
+
 /// The keys while the pointer has hold of them.
 #[derive(Debug, Clone, Copy)]
 struct Held {

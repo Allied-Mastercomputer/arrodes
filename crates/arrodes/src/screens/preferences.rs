@@ -650,11 +650,10 @@ impl PreferencesScreen {
             .justify_between()
             .child(div().text(&look.text.label_13_strong).child(words.in_any_app()))
             .child(Button::new("as-at-first", words.as_at_first()).tone(Tone::Link).on_click(first));
-        vec![
-            hint(words.click_hotkey(), cx).into_any_element(),
-            div().children(self.print_screen(words, cx)).into_any_element(),
-            div().flex().flex_col().flex_none().gap(d.row_gap).child(title).child(rows).into_any_element(),
-        ]
+        let mut parts = vec![hint(words.click_hotkey(), cx).into_any_element()];
+        parts.extend(self.print_screen(words, cx).map(IntoElement::into_any_element));
+        parts.push(div().flex().flex_col().flex_none().gap(d.row_gap).child(title).child(rows).into_any_element());
+        parts
     }
 
     /// Who has Print Screen, once a hotkey needs it: the system until the person takes the key, then this app until it is given back.

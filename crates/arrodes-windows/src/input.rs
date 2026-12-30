@@ -13,9 +13,9 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyNameTextW, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VIRTUAL_KEY, VK_BACK, VK_CAPITAL,
-    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PACKET, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
-    VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyNameTextW, GetKeyState, GetKeyboardLayout, MapVirtualKeyW, ToUnicodeEx, MAPVK_VK_TO_VSC,
+    VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PACKET,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PostThreadMessageW, SetWindowsHookExW,
@@ -204,7 +204,14 @@ fn name_of(key: &KBDLLHOOKSTRUCT) -> String {
         return letter.map_or_default(String::from);
     }
     let extended = u32::from(key.flags.contains(LLKHF_EXTENDED));
-    let place = (key.scanCode << 16) | (extended << 24);
+    // programs that send keys often leave out where the key is
+    let code = if key.scanCode == 0 {
+        // SAFETY: the call only looks the key up.
+        unsafe { MapVirtualKeyW(key.vkCode, MAPVK_VK_TO_VSC) }
+    } else {
+        key.scanCode
+    };
+    let place = (code << 16) | (extended << 24);
     let mut name = [0_u16; 32];
     // SAFETY: the buffer is passed as a slice with its length.
     let length = unsafe { GetKeyNameTextW(place.cast_signed(), &mut name) };
