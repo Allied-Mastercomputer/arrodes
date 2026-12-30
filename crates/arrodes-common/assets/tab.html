@@ -117,22 +117,43 @@ const wait = async () => {
 };
 wait();
 
-// Lays a drawing over the pictures of the tab. Nothing here waits for a timer: those are slowed down while the page is not seen.
+// Gives the recorder pictures of one size, with a drawing laid over them. The browser changes the size of a tab when it shows its bar
+// over the page, or when the window is pulled, and a video has one size from its first picture on: with another one the rest of it
+// cannot be read. Nothing here waits for a timer alone: those are slowed down while the page is not seen.
+const STEADY = 500;
 const painter = (first, sized) => {
   let from = new MediaStreamTrackProcessor({ track: first }).readable.getReader();
   const made = new MediaStreamTrackGenerator({ kind: "video" });
   const to = made.writable.getWriter();
   const canvas = new OffscreenCanvas(1, 1), pen = canvas.getContext("2d", { alpha: false });
   let drawing = null, face = null, last = null, came = 0, size = "", sent = -1, shift = 0, work = Promise.resolve();
+  let whole = null, changed = 0, timer = 0, found;
+  const ready = new Promise((done) => { found = done });
+  // the size is that of the tab once it stood still for a moment; both sides are even, as the video wants them
+  const settle = () => next(async () => {
+    if (whole || !last || performance.now() - changed < STEADY - 50) return;
+    whole = { width: Math.max(2, last.displayWidth & ~1), height: Math.max(2, last.displayHeight & ~1) };
+    canvas.width = whole.width;
+    canvas.height = whole.height;
+    sized(whole.width + " " + whole.height);
+    found(whole);
+    await put(last, last.timestamp + shift);
+  });
   const put = async (frame, at) => {
+    if (!whole) return;
     const timestamp = Math.max(sent + 1, Math.round(at));
+    const { width, height } = whole, wide = frame.displayWidth, high = frame.displayHeight;
     let out;
-    if (drawing || face) {
-      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-        canvas.width = frame.displayWidth;
-        canvas.height = frame.displayHeight;
+    if (drawing || face || wide !== width || high !== height) {
+      // an odd row is left out; anything else is drawn as large as it fits
+      const odd = wide - width >= 0 && wide - width < 2 && high - height >= 0 && high - height < 2;
+      const scale = odd ? 1 : Math.min(width / wide, height / high);
+      const left = odd ? 0 : Math.round((width - wide * scale) / 2), top = odd ? 0 : Math.round((height - high * scale) / 2);
+      if (left || top) {
+        pen.fillStyle = "#000";
+        pen.fillRect(0, 0, width, height);
       }
-      pen.drawImage(frame, 0, 0, canvas.width, canvas.height);
+      pen.drawImage(frame, left, top, wide * scale, high * scale);
       if (face) pen.drawImage(face.picture, face.left, face.top);
       if (drawing) pen.drawImage(drawing, 0, 0, canvas.width, canvas.height);
       out = new VideoFrame(canvas, { timestamp });
@@ -161,11 +182,15 @@ const painter = (first, sized) => {
         // the times of another tab begin anew, and the video goes on
         if (value.timestamp + shift <= sent) shift = sent + Math.round((here - came) * 1000) - value.timestamp;
         came = here;
-        // it changes when the browser shows a bar over the page
         const now = value.displayWidth + " " + value.displayHeight;
-        if (now !== size) sized(size = now);
+        if (now !== size && !whole) {
+          (size = now, changed = here);
+          clearTimeout(timer);
+          timer = setTimeout(settle, STEADY);
+        }
         await put(value, value.timestamp + shift);
       });
+      if (!whole) settle();
     }
     await next(() => { last?.close(); last = null; return to.close() });
   };
@@ -178,7 +203,7 @@ const painter = (first, sized) => {
   };
   // a tab that moves shows the new face with its next picture
   const show = (now) => next(() => { face?.picture.close(); face = now }).then(() => performance.now() - came > 30 && again());
-  return { made, show, change, draw: (picture) => next(() => { drawing?.close(); drawing = picture }).then(again) };
+  return { made, ready, show, change, draw: (picture) => next(() => { drawing?.close(); drawing = picture }).then(again) };
 };
 
 const pick = async () => {
@@ -269,7 +294,8 @@ const record = async (tab) => {
   const { width = 0, height = 0 } = track.getSettings();
   const recorder = new MediaRecorder(stream, { mimeType: KIND, videoBitsPerSecond: 9_000_000 });
   // one piece after the other, so none overtakes another on its way
-  let sent = post("begun", [width, height, paint ? "draws" : "plain", KIND].join(" "));
+  const whole = (await paint?.ready) ?? { width, height };
+  let sent = post("begun", [whole.width, whole.height, paint ? "draws" : "plain", KIND].join(" "));
   recorder.ondataavailable = ({ data }) => {
     if (data.size) {
       sent = sent.then(() => post("piece", data)).then((answer) => {
@@ -322,6 +348,7 @@ const record = async (tab) => {
     before.getTracks().forEach((track) => track.stop());
   };
   recorder.start(1000);
+  if (track.readyState === "ended") end();
   // the pictures wait for no answer about the microphone: the voice joins them when it is allowed
   if ({microphone}) speak();
 
