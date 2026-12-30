@@ -33,6 +33,18 @@ impl Pace {
     }
 }
 
+/// How long the system may wait between two pictures of a screen that is drawn `refresh` times a second. It counts from the picture
+/// before and refuses one that comes a hair early, so the time ends in the middle between two refreshes and never on one.
+#[must_use]
+pub fn between(fps: u32, refresh: u32) -> Duration {
+    let (fps, refresh) = (fps.max(1), refresh.max(1));
+    let every = (refresh + fps / 2) / fps;
+    // only a screen that fits evenly has all its extra pictures left out here; for the others the pace of the video chooses
+    let even = every > 0 && (every * fps).abs_diff(refresh) <= every;
+    let halves = if even { every * 2 - 1 } else { 1 };
+    Duration::from_secs(1) * halves / (2 * refresh.max(fps))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +61,18 @@ mod tests {
             due
         })
         .count()
+    }
+
+    #[test]
+    fn the_system_is_never_asked_to_wait_for_exactly_one_refresh() {
+        for (fps, refresh, kept) in
+            [(30, 60, 2), (30, 59, 2), (60, 60, 1), (24, 144, 6), (30, 144, 1), (60, 165, 1), (30, 30, 1)]
+        {
+            let one = Duration::from_secs(1) / refresh;
+            let wait = between(fps, refresh);
+            assert!(wait > one * (kept - 1) + one / 4 && wait < one * kept - one / 4, "{fps} of {refresh}: {wait:?}");
+        }
+        assert!(between(30, 0) <= Duration::from_secs(1) / 30);
     }
 
     #[test]

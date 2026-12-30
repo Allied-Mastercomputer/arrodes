@@ -15,7 +15,7 @@ use arrodes_core::camera::Face;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::health::Health;
 use arrodes_core::library::UNFINISHED;
-use arrodes_core::pace::Pace;
+use arrodes_core::pace::{between, Pace};
 use arrodes_core::paint::flip_rows;
 use arrodes_core::pieces::{pieces, Piece};
 use arrodes_core::port::{Extras, Host, PortError, PortResult, RecordPlan, Recorder, Replay, Report, Screen, Take};
@@ -599,7 +599,11 @@ impl Handler {
         if is_minimised(app) {
             return Ok(());
         }
-        let part = app.part.in_window((frame.width(), frame.height()));
+        let mut part = app.part.in_window((frame.width(), frame.height()));
+        // a video has even sides: the odd row of a window is left out, where it would cost far more to draw all of it smaller
+        if part.width.wrapping_sub(self.area.width) <= 1 && part.height.wrapping_sub(self.area.height) <= 1 {
+            (part.width, part.height) = (self.area.width, self.area.height);
+        }
         let (left, top) = (part.left.unsigned_abs(), part.top.unsigned_abs());
         if part.width == 0 || part.height == 0 {
             return Ok(());
@@ -1004,16 +1008,19 @@ fn end(lines: &[Arc<Mutex<Line>>], problems: &Problems) {
 /// Asks Windows for the pictures of the app, or of the monitor that is named.
 fn connect(app: Option<Host>, flags: Flags, fps: u32) -> PortResult<Control> {
     if let Some(app) = app {
-        return begin(windows_capture::window::Window::from_raw_hwnd(handle(app).0), fps, menus(), flags);
+        let window = windows_capture::window::Window::from_raw_hwnd(handle(app).0);
+        let refresh = window.monitor().map_or(0, |monitor| monitor.refresh_rate().unwrap_or(0));
+        return begin(window, (fps, refresh), menus(), flags);
     }
     let Some((_, piece)) = flags.piece else { return Err(PortError::EmptyArea) };
     let monitor = windows_capture::monitor::Monitor::from_raw_hmonitor(piece.monitor.id as *mut _);
-    begin(monitor, fps, SecondaryWindowSettings::Default, flags)
+    let refresh = monitor.refresh_rate().unwrap_or(0);
+    begin(monitor, (fps, refresh), SecondaryWindowSettings::Default, flags)
 }
 
 fn begin<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     item: T,
-    fps: u32,
+    (fps, refresh): (u32, u32),
     others: SecondaryWindowSettings,
     flags: Flags,
 ) -> PortResult<Control> {
@@ -1022,7 +1029,7 @@ fn begin<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
         CursorCaptureSettings::WithCursor,
         border(),
         others,
-        pace(fps),
+        pace(fps, refresh),
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
         flags,
@@ -1060,11 +1067,9 @@ fn border() -> DrawBorderSettings {
     }
 }
 
-fn pace(fps: u32) -> MinimumUpdateIntervalSettings {
+fn pace(fps: u32, refresh: u32) -> MinimumUpdateIntervalSettings {
     if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
-        // half of it: a picture that comes a little early would be refused, and the next one is a whole refresh away; the pace
-        // of the video is kept later
-        MinimumUpdateIntervalSettings::Custom(Duration::from_secs(1) / (2 * fps.max(1)))
+        MinimumUpdateIntervalSettings::Custom(between(fps, refresh))
     } else {
         MinimumUpdateIntervalSettings::Default
     }
