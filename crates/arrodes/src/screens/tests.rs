@@ -276,6 +276,24 @@ fn draw_all(album: &mut Album) {
             screen
         })
     });
+    for (name, size, count) in [("03-files", workshop, 3_u64), ("03-files-many", page_size, 9)] {
+        let s = studio.clone();
+        album.take(name, size, move |window, cx| {
+            cx.new(|cx| {
+                let mut screen = crate::screens::files::FilesScreen::new(s, cx);
+                for number in 1..=count {
+                    let file = (number % 3 == 1).then(|| format!("Error on ordering {number}.png").into());
+                    let (work, unsaved) = (Box::new(work()), number % 3 == 2);
+                    screen.add(
+                        crate::screens::files::NewFile::Picture { number, work, file, join: false, unsaved },
+                        window,
+                        cx,
+                    );
+                }
+                screen
+            })
+        });
+    }
     let s = studio.clone();
     album.take("04-card", page_size, |window, cx| {
         let writer = s.read(cx).system().writer.clone();

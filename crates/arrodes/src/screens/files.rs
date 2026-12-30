@@ -390,6 +390,22 @@ impl FilesScreen {
         })
     }
 
+    /// The names of all files. Pictures that were taken in the same minute are told apart by a number.
+    fn names(&self, words: Words, cx: &App) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for opened in &self.files {
+            let name = opened.view.name(words, cx);
+            let mut free = name.clone();
+            let mut number = 2;
+            while names.contains(&free) {
+                free = format!("{name} ({number})");
+                number += 1;
+            }
+            names.push(free);
+        }
+        names
+    }
+
     fn unfold(&mut self, what: Unfolded, cx: &mut Context<'_, Self>) {
         self.open = (self.open != Some(what)).then_some(what);
         cx.notify();
@@ -397,8 +413,8 @@ impl FilesScreen {
 
     fn strip(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let tabs = self.files.iter().map(|opened| {
-            let tab = FileTab::new(opened.view.name(words, cx), opened.view.icon()).changed(opened.view.is_changed(cx));
+        let tabs = self.files.iter().zip(self.names(words, cx)).map(|(opened, name)| {
+            let tab = FileTab::new(name, opened.view.icon()).changed(opened.view.is_changed(cx));
             match &opened.view {
                 View::Video(screen) => match self.state(screen, cx) {
                     Some((note, tone)) => tab.note(note, tone),
@@ -499,11 +515,10 @@ impl FilesScreen {
     }
 
     fn every_file(&self, words: Words, cx: &Context<'_, Self>) -> Menu {
-        let items = self.files.iter().enumerate().map(|(index, opened)| {
+        let items = self.files.iter().zip(self.names(words, cx)).enumerate().map(|(index, (opened, name))| {
             let turn = act(cx, move |files: &mut Self, _, cx| files.turn_to(index, cx));
-            let item = MenuItem::new(("file", index), opened.view.name(words, cx), turn)
-                .icon(opened.view.icon())
-                .checked(index == self.chosen);
+            let item =
+                MenuItem::new(("file", index), name, turn).icon(opened.view.icon()).checked(index == self.chosen);
             let state = match &opened.view {
                 View::Video(screen) => self.state(screen, cx).map(|(note, _)| note),
                 View::Picture(..) => opened.view.is_changed(cx).then(|| words.not_saved().to_owned()),
@@ -594,15 +609,16 @@ impl FilesScreen {
             return None;
         }
         let look = Look::of(cx);
-        let unsaved = self.files.iter().enumerate().filter(|(_, opened)| opened.view.is_changed(cx));
+        let unsaved = self.files.iter().zip(self.names(words, cx)).enumerate();
+        let unsaved = unsaved.filter(|(_, (opened, _))| opened.view.is_changed(cx));
         let rows: Vec<OptionRow> = unsaved
-            .map(|(index, opened)| {
+            .map(|(index, (_, name))| {
                 let turn = act(cx, move |files: &mut Self, _, cx| {
                     files.asks = false;
                     files.turn_to(index, cx);
                 });
                 let see = Button::new(("look-at", index), words.look_at_it()).tone(Tone::Ghost).size(ButtonSize::Small);
-                OptionRow::new(opened.view.name(words, cx), see.on_click(turn)).icon(Icon::Image)
+                OptionRow::new(name, see.on_click(turn)).icon(Icon::Image)
             })
             .collect();
         let count = rows.len();
