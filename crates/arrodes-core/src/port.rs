@@ -455,6 +455,9 @@ pub trait OwnWindows: Send + Sync {
     fn stand_bare(&self, _window: isize) {}
     /// Puts the window over every other one, where it stands. It does not take the keyboard.
     fn put_on_top(&self, window: isize);
+    /// Lets a window that was just opened be seen in front of the ordinary ones, also while the person works in another program. It
+    /// does not stay above them, and does not take the keyboard.
+    fn bring_forward(&self, _window: isize) {}
 }
 
 /// Everything a system provides, handed to the app once at the start.

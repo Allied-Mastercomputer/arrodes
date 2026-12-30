@@ -226,6 +226,18 @@ pub fn masked(picture: &mut Bitmap, other: &Bitmap, place: Affine, shape: &BezPa
     }
 }
 
+/// Puts a picture as it is with its corner at `corner`, and only shows what lies inside of `shape`. Far quicker than `masked`, which
+/// works out every pixel from those around it.
+pub fn shown_in(picture: &mut Bitmap, other: &Bitmap, corner: (u32, u32), shape: &BezPath) {
+    let mask = Mask::new(picture.width(), picture.height()).zip(trace(shape));
+    if let Some((mut mask, shape)) = mask {
+        mask.fill_path(&shape, FillRule::Winding, true, Transform::identity());
+        let place = Affine::translate((f64::from(corner.0), f64::from(corner.1)))
+            * Affine::scale_non_uniform(f64::from(other.width()), f64::from(other.height()));
+        put_with(picture, other, place, 1.0, Some(&mask), FilterQuality::Nearest);
+    }
+}
+
 /// Paints everything into the picture, the first below all others.
 pub fn paint(picture: &mut Bitmap, paints: &[Paint]) {
     let (width, height) = (picture.width(), picture.height());

@@ -70,7 +70,7 @@ mod tests {
         {
             let one = Duration::from_secs(1) / refresh;
             let wait = between(fps, refresh);
-            assert!(wait > one * (kept - 1) + one / 4 && wait < one * kept - one / 4, "{fps} of {refresh}: {wait:?}");
+            assert!(wait > one * (kept - 1) + one / 4 && wait + one / 4 < one * kept, "{fps} of {refresh}: {wait:?}");
         }
         assert!(between(30, 0) <= Duration::from_secs(1) / 30);
     }

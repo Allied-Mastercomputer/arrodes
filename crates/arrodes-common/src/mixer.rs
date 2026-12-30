@@ -16,7 +16,7 @@ use arrodes_core::settings::{KeysLook, KeysPlace, KeysStyle};
 use arrodes_core::typed::{Press, Typed};
 use kurbo::{Affine, Circle, Point, Rect, RoundedRect, Shape, Size};
 
-use crate::easel::{masked, paint};
+use crate::easel::{paint, shown_in};
 
 /// How many seconds keys stay after the press.
 const KEYS_STAY: u64 = 2;
@@ -387,16 +387,13 @@ pub(crate) fn make_face(camera: &Bitmap, place: Area, look: FaceLook, scale: f64
         });
         paint(&mut picture, &layers.collect::<Vec<_>>());
     }
-    // it fills the place: what does not fit is cut off at both sides
-    let (across, down) = (f64::from(camera.width()), f64::from(camera.height()));
-    let fill = (width / across).max(height / down);
-    let turn = |back: bool| if back { -1.0 } else { 1.0 };
+    // this is done for every picture of the camera while something is recorded, so it has to be quick
+    let mut seen = camera.filling(place.width, place.height);
     // upside down is turned by half, which also swaps the sides
-    let (x, y) = (turn(look.mirrored != look.upside_down), turn(look.upside_down));
-    let stands = Affine::translate(rect.center().to_vec2())
-        * Affine::scale_non_uniform(x * across * fill, y * down * fill)
-        * Affine::translate((-0.5, -0.5));
-    masked(&mut picture, camera, stands, &shape);
+    seen.turn_over(look.mirrored != look.upside_down, look.upside_down);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few pixels")]
+    let corner = (edge as u32, edge as u32);
+    shown_in(&mut picture, &seen, corner, &shape);
     if look.border {
         let line = Paint::Line {
             path: shape,

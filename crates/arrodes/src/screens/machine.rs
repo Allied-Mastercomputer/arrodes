@@ -83,6 +83,8 @@ pub struct Machine {
     placed_last: Mutex<Option<Area>>,
     /// The window that was put over every other one last; whoever presses a window clears it.
     pub on_top: Mutex<Vec<isize>>,
+    /// The windows that were brought in front of the ordinary ones, in that order.
+    pub forward: Mutex<Vec<isize>>,
 }
 
 fn is(flag: &AtomicBool) -> bool {
@@ -628,6 +630,10 @@ impl OwnWindows for Parts {
 
     fn shade_title_bar(&self, window: isize, dark: bool) {
         self.0.bars.lock().unwrap().insert(window, dark);
+    }
+
+    fn bring_forward(&self, window: isize) {
+        self.0.forward.lock().unwrap().push(window);
     }
 
     fn put_on_top(&self, window: isize) {

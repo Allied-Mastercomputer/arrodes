@@ -52,6 +52,19 @@ opt-level = 1
 strip = false
 debug = "line-tables-only"
 
+# what works on pictures has to be as fast as in the release, or a recording is not the same
+[profile.trial.package."*"]
+opt-level = 3
+
+[profile.trial.package.arrodes-core]
+opt-level = 3
+
+[profile.trial.package.arrodes-common]
+opt-level = 3
+
+[profile.trial.package.arrodes-windows]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

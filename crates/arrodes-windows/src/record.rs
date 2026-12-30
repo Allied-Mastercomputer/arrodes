@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -253,6 +253,7 @@ impl Counts {
 /// Everything a frame passes through.
 struct Pipeline {
     plan: RecordPlan,
+    arrived: Arc<Letters>,
     /// Lays the face, the drawing, the keys and the clicks over the picture. In a recording that is edited afterwards nothing is laid
     /// over it.
     mixer: Mixer,
@@ -295,15 +296,31 @@ impl Pipeline {
         ticks(begun.elapsed().saturating_sub(self.skipped))
     }
 
-    fn frame(&mut self, pixels: Vec<u8>) -> Result<(), Error> {
-        // also in a pause: what the screen shows then is what the video goes on with
-        self.counts.came += 1;
-        (self.screen, self.fresh) = (Some(pixels), true);
+    /// Takes over the pictures that came since the last time. Also in a pause: what the screen shows then is what the video goes on
+    /// with.
+    fn collect(&mut self) {
+        let arrived = std::mem::take(&mut *lock(&self.arrived.lie));
+        for Arrived { piece, pixels } in arrived {
+            self.counts.came += 1;
+            if let Some((number, piece)) = piece {
+                self.part(number, &piece, pixels);
+            } else {
+                (self.screen, self.fresh) = (Some(pixels), true);
+            }
+        }
+    }
+
+    /// Collects what came, and draws it when it is time.
+    fn go_on(&mut self) -> Result<(), Error> {
+        self.collect();
+        if self.broken || !self.may_begin() {
+            return Ok(());
+        }
         self.draw_when_due().inspect_err(|_| self.broken = true)
     }
 
     /// The part of the picture that one of several monitors shows.
-    fn part(&mut self, number: usize, piece: &Piece, pixels: Vec<u8>) -> Result<(), Error> {
+    fn part(&mut self, number: usize, piece: &Piece, pixels: Vec<u8>) {
         let area = self.plan.area;
         let known = self.screen.take().and_then(|pixels| Bitmap::new(area.width, area.height, pixels));
         let mut whole = known.unwrap_or_else(|| Bitmap::filled(area.width, area.height, [0, 0, 0, 255]));
@@ -311,12 +328,7 @@ impl Pipeline {
             whole.put(&part, piece.at.0, piece.at.1);
         }
         self.missing.retain(|other| *other != number);
-        self.counts.came += 1;
         (self.screen, self.fresh) = (Some(whole.into_bgra()), true);
-        if self.may_begin() {
-            self.draw_when_due().inspect_err(|_| self.broken = true)?;
-        }
-        Ok(())
     }
 
     /// Whether every monitor has sent its part, or was waited for long enough.
@@ -541,6 +553,23 @@ impl Pipeline {
 type Shared = Arc<Mutex<Pipeline>>;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
+/// A picture on its way to the pipeline, whole or the piece of one monitor.
+struct Arrived {
+    piece: Option<(usize, Piece)>,
+    pixels: Vec<u8>,
+}
+
+/// The newest picture of each monitor. Windows has one picture at a time for whoever records, and gives the next one to nobody while
+/// that is held: it is laid down here at once, however busy the pipeline is with the one before.
+#[derive(Default)]
+struct Letters {
+    lie: Mutex<Vec<Arrived>>,
+    /// Wakes the one who draws.
+    came: Condvar,
+    /// The file cannot be written any more, so no more pictures are wanted.
+    over: AtomicBool,
+}
+
 /// What a capture is told when it begins.
 #[derive(Clone)]
 struct Flags {
@@ -552,7 +581,7 @@ struct Flags {
 
 /// Receives the frames of Windows and hands them to the pipeline.
 struct Handler {
-    pipeline: Shared,
+    arrived: Arc<Letters>,
     area: Area,
     piece: Option<(usize, Piece)>,
     app: Option<Host>,
@@ -565,14 +594,17 @@ impl GraphicsCaptureApiHandler for Handler {
 
     fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
         let Flags { pipeline, ground, piece } = context.flags;
-        let (area, app) = {
-            let plan = &lock(&pipeline).plan;
-            (plan.area, plan.app)
+        let (area, app, arrived) = {
+            let pipeline = lock(&pipeline);
+            (pipeline.plan.area, pipeline.plan.app, pipeline.arrived.clone())
         };
-        Ok(Self { pipeline, area, piece, app, ground })
+        Ok(Self { arrived, area, piece, app, ground })
     }
 
     fn on_frame_arrived(&mut self, frame: &mut Frame<'_>, _: InternalCaptureControl) -> Result<(), Self::Error> {
+        if self.arrived.over.load(Ordering::Relaxed) {
+            return Err("the video cannot be written any more".into());
+        }
         if let Some(app) = self.app {
             return self.app_frame(app, frame);
         }
@@ -582,17 +614,21 @@ impl GraphicsCaptureApiHandler for Handler {
         let part = frame.buffer_crop(left, top, left + seen.width, top + seen.height)?;
         let mut spare = Vec::new();
         let pixels = part.as_nopadding_buffer(&mut spare).to_vec();
-        let mut pipeline = lock(&self.pipeline);
-        if (seen.width, seen.height) == (self.area.width, self.area.height) {
-            pipeline.frame(pixels)?;
-        } else {
-            pipeline.part(*number, piece, pixels)?;
-        }
+        let whole = (seen.width, seen.height) == (self.area.width, self.area.height);
+        self.arrive((!whole).then_some((*number, *piece)), pixels);
         Ok(())
     }
 }
 
 impl Handler {
+    /// Lays a picture down for the one who draws, and goes back to Windows for the next.
+    fn arrive(&self, piece: Option<(usize, Piece)>, pixels: Vec<u8>) {
+        let mut lie = lock(&self.arrived.lie);
+        lie.retain(|other| other.piece.map(|(number, _)| number) != piece.map(|(number, _)| number));
+        lie.push(Arrived { piece, pixels });
+        self.arrived.came.notify_one();
+    }
+
     /// Takes the wanted part out of the picture of a window. The video keeps its size: a part that has another one by now is
     /// drawn as large as it fits, in the middle.
     fn app_frame(&self, app: Host, frame: &mut Frame<'_>) -> Result<(), Failure> {
@@ -629,7 +665,7 @@ impl Handler {
             let desktop = Area { left: window.left + part.left, top: window.top + part.top, ..part };
             *lock(&self.ground) = Ground { desktop, picture: shown };
         }
-        lock(&self.pipeline).frame(pixels)?;
+        self.arrive(None, pixels);
         Ok(())
     }
 }
@@ -765,18 +801,19 @@ struct Beat {
 }
 
 impl Beat {
-    fn start(pipeline: Weak<Mutex<Pipeline>>, fps: u32) -> Self {
+    fn start(pipeline: Weak<Mutex<Pipeline>>, arrived: Arc<Letters>, fps: u32) -> Self {
         // twice as often as pictures are due, so that none waits for long
         let every = Duration::from_secs(1) / (fps.max(1) * 2);
         let over = Arc::new(AtomicBool::new(false));
         let ended = over.clone();
         let work = std::thread::spawn(move || {
             while !ended.load(Ordering::Relaxed) {
-                std::thread::sleep(every);
+                // a new picture is drawn at once; the rest, such as the time of the keys and the camera, is looked after in between
+                drop(arrived.came.wait_timeout_while(lock(&arrived.lie), every, |lie| lie.is_empty()));
                 let Some(shared) = pipeline.upgrade() else { return };
-                let mut pipeline = lock(&shared);
-                if pipeline.may_begin() && !pipeline.broken && pipeline.draw_when_due().is_err() {
-                    pipeline.broken = true;
+                // the fault itself is remembered in the pipeline, and told at its end
+                if lock(&shared).go_on().is_err() {
+                    arrived.over.store(true, Ordering::Relaxed);
                 }
             }
         });
@@ -845,6 +882,7 @@ impl Capture {
         let (extras, fps, chosen) = (plan.extras, plan.fps, plan.microphone.clone());
         let pipeline: Shared = Arc::new(Mutex::new(Pipeline {
             plan,
+            arrived: Arc::default(),
             mixer,
             ground: ground.clone(),
             tracks: None,
@@ -899,7 +937,8 @@ impl Capture {
             },
             move |problem| failed.note(problem),
         );
-        let beat = Some(Beat::start(Arc::downgrade(&pipeline), fps));
+        let arrived = lock(&pipeline).arrived.clone();
+        let beat = Some(Beat::start(Arc::downgrade(&pipeline), arrived, fps));
         let mut capture = Self { lines, rate, pipeline, app, beat, sound: Some(sound), input: None, problems, health };
         capture.follow_input();
         Ok(capture)

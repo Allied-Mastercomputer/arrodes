@@ -119,12 +119,18 @@ impl Bitmap {
             let end = (u64::from(i + 1) * u64::from(from)).div_ceil(u64::from(to)).max(start + 1);
             (u32::try_from(start).unwrap_or(0), u32::try_from(end).unwrap_or(from).min(from))
         };
+        // worked out once for all rows: a division for every pixel takes longer than all the rest
+        let columns: Vec<_> = (0..width).map(|x| span(x, self.width, width)).collect();
         let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
         for y in 0..height {
             let (top, bottom) = span(y, self.height, height);
-            for x in 0..width {
-                let (left, right) = span(x, self.width, width);
-                bgra.extend(self.average(left, top, right, bottom));
+            let mut known = (0, Share::of(1));
+            for &(left, right) in &columns {
+                let count = right.saturating_sub(left) * bottom.saturating_sub(top);
+                if known.0 != count {
+                    known = (count, Share::of(count));
+                }
+                bgra.extend(self.average(left, top, right, bottom, known.1));
             }
         }
         Self { width, height, bgra }
@@ -166,6 +172,37 @@ impl Bitmap {
         Self { width, height, bgra }
     }
 
+    /// The picture at exactly this size with its proportions kept: what does not fit is cut off at both sides.
+    #[must_use]
+    pub fn filling(&self, width: u32, height: u32) -> Self {
+        let (wide, high) = (u64::from(self.width), u64::from(self.height));
+        let (width, height) = (width.max(1), height.max(1));
+        let (across, down) = (u64::from(width), u64::from(height));
+        let part = |length: u64| u32::try_from(length).unwrap_or(u32::MAX).max(1);
+        let (kept_wide, kept_high) = if wide * down > high * across {
+            (part(high * across / down), self.height)
+        } else {
+            (self.width, part(wide * down / across))
+        };
+        let (left, top) = ((self.width - kept_wide) / 2, (self.height - kept_high) / 2);
+        let area = Area { left: left.cast_signed(), top: top.cast_signed(), width: kept_wide, height: kept_high };
+        self.crop(area).map_or_else(|| self.stretched(width, height), |part| part.stretched(width, height))
+    }
+
+    /// Swaps left and right, or top and bottom, or both.
+    pub fn turn_over(&mut self, sides: bool, rows: bool) {
+        let row = self.width as usize * 4;
+        if row == 0 {
+            return;
+        }
+        if sides {
+            self.bgra.chunks_exact_mut(row).for_each(|row| row.as_chunks_mut::<4>().0.reverse());
+        }
+        if rows {
+            crate::paint::flip_rows(&mut self.bgra, self.width);
+        }
+    }
+
     /// The size that fits into `width` × `height` with the same proportions, never larger than the picture.
     #[must_use]
     pub fn fitted(&self, width: u32, height: u32) -> Self {
@@ -173,7 +210,7 @@ impl Bitmap {
         self.scaled(w, h)
     }
 
-    fn average(&self, left: u32, top: u32, right: u32, bottom: u32) -> [u8; 4] {
+    fn average(&self, left: u32, top: u32, right: u32, bottom: u32, share: Share) -> [u8; 4] {
         let mut sum = [0_u64; 4];
         for y in top..bottom {
             for pixel in self.row(y, left, right.saturating_sub(left)).as_chunks::<4>().0 {
@@ -182,8 +219,7 @@ impl Bitmap {
                 }
             }
         }
-        let count = (u64::from(right.saturating_sub(left)) * u64::from(bottom.saturating_sub(top))).max(1);
-        sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX))
+        sum.map(|total| u8::try_from(share.take(total)).unwrap_or(u8::MAX))
     }
 
     /// Fills a part with one colour.
@@ -213,7 +249,7 @@ impl Bitmap {
         for y in (top..top + area.height).step_by(step) {
             for x in (left..left + area.width).step_by(step) {
                 let (right, bottom) = ((x + block).min(left + area.width), (y + block).min(top + area.height));
-                let mut color = self.average(x, y, right, bottom);
+                let mut color = self.average(x, y, right, bottom, Share::of((right - x) * (bottom - y)));
                 color[3] = 255;
                 self.picture().fill(
                     x.cast_signed(),
@@ -303,9 +339,56 @@ impl Packed {
     }
 }
 
+/// Divides many sums of so many colours by their count, with a product where that is exact.
+#[derive(Debug, Clone, Copy)]
+struct Share {
+    count: u64,
+    /// The count turned around, times 2 to the 32.
+    part: Option<u64>,
+}
+
+impl Share {
+    fn of(count: u32) -> Self {
+        let count = u64::from(count.max(1));
+        // what is rounded up grows with the sum, which is 255 times the count at most
+        Self { count, part: (count < 4096).then(|| (1 << 32) / count + 1) }
+    }
+
+    fn take(self, total: u64) -> u64 {
+        self.part.map_or_else(|| total / self.count, |part| (total * part) >> 32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_share_is_the_same_as_a_division() {
+        for count in (1..5000).step_by(7).chain([2, 3, 4095, 4096]) {
+            let share = Share::of(count);
+            let count = u64::from(count);
+            for total in [0, 1, count - 1, count, count + 1, count * 127, count * 128 - 1, count * 255 - 1, count * 255]
+            {
+                assert_eq!(share.take(total), total / count, "{total} by {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_fills_a_place_from_its_middle_and_is_turned_over() {
+        // black, then white, then black: only the middle fits into a square
+        let mut wide = Bitmap::filled(30, 10, [0, 0, 0, 255]);
+        wide.cover(Area { left: 10, top: 0, width: 10, height: 10 }, [255, 255, 255, 255]);
+        for size in [4, 25] {
+            assert_eq!(wide.filling(size, size), Bitmap::filled(size, size, [255, 255, 255, 255]));
+        }
+        let mut two = Bitmap::new(2, 2, [[1; 4], [2; 4], [3; 4], [4; 4]].concat()).unwrap();
+        two.turn_over(true, false);
+        assert_eq!(two.bgra().as_chunks::<4>().0, [[2; 4], [1; 4], [4; 4], [3; 4]]);
+        two.turn_over(true, true);
+        assert_eq!(two.bgra().as_chunks::<4>().0, [[3; 4], [4; 4], [1; 4], [2; 4]]);
+    }
 
     #[test]
     fn a_blur_stays_in_its_part_and_mixes_what_is_there() {

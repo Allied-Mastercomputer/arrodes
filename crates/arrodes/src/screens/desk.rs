@@ -338,6 +338,17 @@ impl Desk {
         self.open(slot, options, cx, move |window, cx| {
             let view = build(window, cx);
             tend(&view, window, cx);
+            // it is the answer to what the person did, and is seen although they are in another program by now
+            let own_windows = desk.read_with(cx, |desk, cx| desk.studio.read(cx).system().own_windows.clone());
+            if let Some((own_windows, number)) = own_windows.ok().zip(number(window)) {
+                let shown = cx.background_executor().timer(DRAWN);
+                cx.foreground_executor()
+                    .spawn(async move {
+                        shown.await;
+                        own_windows.bring_forward(number);
+                    })
+                    .detach();
+            }
             if has_no_bar(window) {
                 let _ = desk.update(cx, |desk, cx| {
                     desk.own_bars = true;
@@ -443,7 +454,14 @@ impl Desk {
     /// Whether the window was there.
     fn raise(&mut self, slot: Slot, cx: &mut Context<'_, Self>) -> bool {
         let Some(window) = self.windows.get(&slot).copied() else { return false };
-        let raised = cx.update_window(window, |_, window, _| window.activate_window()).is_ok();
+        let own_windows = self.studio.read(cx).system().own_windows.clone();
+        let raised = cx.update_window(window, |_, window, _| {
+            window.activate_window();
+            if let Some(number) = number(window) {
+                own_windows.bring_forward(number);
+            }
+        });
+        let raised = raised.is_ok();
         if !raised {
             self.windows.remove(&slot);
         }

@@ -14,11 +14,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
     PostMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SC_MOVE,
-    SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WM_LBUTTONUP, WM_SYSCOMMAND, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA,
+    SC_MOVE, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_LBUTTONUP, WM_SYSCOMMAND, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// A place left of and above the window: -1, -1 as the two halves of the number.
@@ -254,6 +254,16 @@ impl OwnWindows for AppWindows {
                 let now = GetWindowLongPtrW(window, GWL_STYLE);
                 SetWindowLongPtrW(window, GWL_STYLE, (now & !frame) | plain);
             }
+        }
+    }
+
+    fn bring_forward(&self, window: isize) {
+        let how = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        for band in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            // Windows keeps the window of the program that is used above one that only asks to be the first. Through the band of those
+            // that stay on top and back again it lands above all ordinary ones.
+            // SAFETY: a wrong handle only makes the call fail.
+            let _ = unsafe { SetWindowPos(HWND(window as *mut _), Some(band), 0, 0, 0, 0, how) };
         }
     }
 

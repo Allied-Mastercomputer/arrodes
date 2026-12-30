@@ -130,7 +130,9 @@ impl Render for AppScreen {
                 let state = div().absolute().right(inset).bottom(inset).child(Badge::new(state).small());
                 let room = match picture {
                     Some(picture) => {
-                        room.child(img(picture).size_full().object_fit(ObjectFit::Contain).rounded_t(corner))
+                        // out of the flow, so that a picture of another shape does not make the room higher
+                        let picture = img(picture).absolute().top_0().left_0().size_full();
+                        room.overflow_hidden().child(picture.object_fit(ObjectFit::Contain).rounded_t(corner))
                     }
                     None => room.child(MediaPlaceholder(Icon::Window)),
                 };
