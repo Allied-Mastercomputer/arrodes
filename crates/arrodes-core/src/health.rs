@@ -13,6 +13,7 @@ const LOOK: Duration = Duration::from_secs(4);
 
 /// What is known of a running recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a fault of its own")]
 pub struct Health {
     /// Pictures that were due.
     pub due: u64,
@@ -24,6 +25,8 @@ pub struct Health {
     pub free: Option<u64>,
     /// The recorded app is minimised: Windows sends no pictures of it, and the video holds the last one.
     pub hidden: bool,
+    /// The person works in a program with more rights, whose keys and clicks the system passes to nobody.
+    pub unheard: bool,
     /// The person has not chosen a tab in the browser yet.
     pub choosing: bool,
     /// How large the pictures of the recorded tab are, when something can be drawn over them.

@@ -109,7 +109,7 @@ impl Render for AppScreen {
         let label = if hidden { words.show_the_app() } else { words.hide_the_app() };
         let tab = studio.tab_window();
         let (title, detail) = if let Some(window) = &tab {
-            (words.tab_named(&window.title), words.behind_others(studio.tab_browser().unwrap_or_default()))
+            (words.tab_named(&window.title), words.recorded_behind_others(studio.tab_browser().unwrap_or_default()))
         } else {
             let title = self.title.clone().unwrap_or_else(|| words.recorded_app().to_owned());
             (title, detail.to_owned())

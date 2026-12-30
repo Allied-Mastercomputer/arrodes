@@ -19,6 +19,7 @@ mod player;
 mod raw;
 mod record;
 mod replay;
+mod rights;
 mod screen;
 mod shell;
 mod sound;

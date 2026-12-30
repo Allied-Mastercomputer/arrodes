@@ -563,6 +563,7 @@ impl RecordBar {
         let warning = studio.warning().map(|warning| match warning {
             Warning::TooSlow => (Icon::Alert, words.too_slow(), words.too_slow_hint()),
             Warning::DiskScarce => (Icon::Disk, words.disk_is_scarce(), words.disk_is_scarce_hint()),
+            Warning::Unheard => (Icon::Keys, words.keys_not_heard(), words.keys_not_heard_hint()),
             Warning::AppHidden => (Icon::Window, words.app_is_hidden(), words.app_is_hidden_hint()),
         });
         notes.extend(

@@ -507,6 +507,22 @@ fn one_app_is_recorded_and_not_the_place_where_it_stands(cx: &mut TestAppContext
     assert_eq!(user.studio.read_with(user.cx, |studio, _| studio.warning()), Some(Warning::AppHidden));
 }
 
+/// The keys of a program with more rights are not in the video, and the person hears of it while it can be helped.
+#[gpui_kit::test]
+fn keys_that_cannot_be_heard_are_told_of(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-unheard", cx, nothing_wrong);
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    let warning = |user: &mut User<'_>| user.studio.read_with(user.cx, |studio, _| studio.warning());
+    *user.machine.health.lock().unwrap() = Health { unheard: true, ..Health::default() };
+    user.waits(1);
+    assert_eq!(warning(&mut user), Some(Warning::Unheard));
+    *user.machine.health.lock().unwrap() = Health::default();
+    user.waits(1);
+    assert_eq!(warning(&mut user), None, "back in an ordinary program");
+}
+
 /// Pulling an edge of the frame before the start leaves a part of the app.
 #[gpui_kit::test]
 fn a_part_of_an_app_is_chosen_with_the_frame(cx: &mut TestAppContext) {

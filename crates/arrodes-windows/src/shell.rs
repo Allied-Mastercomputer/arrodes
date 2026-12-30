@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use arrodes_common::tray::{self, Bar};
-use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayLine, TrayMenus, TrayState, IN_TRAY};
+use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayLine, TrayMenus, TrayState, IN_TRAY, POLL};
 use arrodes_core::settings::{Deed, Held, Hotkeys};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -243,7 +243,7 @@ impl Shell for WindowsShell {
                 return Some(Call::Open);
             }
         }
-        self.first.was_called().then_some(Call::Open)
+        self.first.call()
     }
 }
 
@@ -295,34 +295,98 @@ fn bar() -> Bar {
     }
 }
 
-/// Held by the one running copy of the app. A second copy calls the first one and ends.
-pub struct FirstCopy(HANDLE);
+/// A name that no other version has, so that a copy can ask whether the one that runs is like itself.
+const VERSION: &str = concat!("Local\\Arrodes.Version.", env!("CARGO_PKG_VERSION"));
 
-impl FirstCopy {
-    /// `None` when the app runs already; that copy has been called to the front.
-    #[must_use]
-    pub fn claim() -> Option<Self> {
-        // SAFETY: the name is alive for the call; the handle is closed here or when the guard goes.
+/// So long another version has to end when it is asked to. It asks the person first when something would be lost by it.
+const PARTING: Duration = Duration::from_secs(8);
+
+/// An event of Windows with a name, which every copy of the app can find.
+struct Named(HANDLE);
+
+impl Named {
+    /// The event, and whether another copy had it before.
+    fn make(name: &str) -> Option<(Self, bool)> {
+        let name = HSTRING::from(name);
+        // SAFETY: the name is alive for the call; the handle is closed when its owner goes.
         unsafe {
-            let event = CreateEventW(None, false, false, w!("Local\\Arrodes.Open")).ok()?;
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                let _ = SetEvent(event);
-                let _ = CloseHandle(event);
-                return None;
-            }
-            Some(Self(event))
+            let event = Self(CreateEventW(None, false, false, &name).ok()?);
+            Some((event, GetLastError() == ERROR_ALREADY_EXISTS))
         }
     }
 
-    fn was_called(&self) -> bool {
-        // SAFETY: the handle is open as long as the guard lives; a wait of 0 returns at once.
+    fn is_there(name: &str) -> bool {
+        Self::make(name).is_some_and(|(_, before)| before)
+    }
+
+    fn set(&self) {
+        // SAFETY: the handle is open as long as its owner lives.
+        let _ = unsafe { SetEvent(self.0) };
+    }
+
+    fn was_set(&self) -> bool {
+        // SAFETY: the handle is open as long as its owner lives; a wait of 0 returns at once.
         unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
     }
 }
 
-impl Drop for FirstCopy {
+impl Drop for Named {
     fn drop(&mut self) {
-        // SAFETY: the guard owns the handle.
+        // SAFETY: the owner goes, and nobody else has this handle.
         let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Held by the one running copy of the app. A second copy calls the first one and ends; one of another version takes its place.
+pub struct FirstCopy {
+    opened: Named,
+    replaced: Named,
+    _version: Option<Named>,
+}
+
+impl FirstCopy {
+    const OPEN: &str = "Local\\Arrodes.Open";
+    const REPLACE: &str = "Local\\Arrodes.Replace";
+
+    /// `None` when the app runs already; that copy has been called to the front.
+    #[must_use]
+    pub fn claim() -> Option<Self> {
+        if let Some(first) = Self::first() {
+            return Some(first);
+        }
+        // a version from before this was known hears nothing, and is only called
+        if !Named::is_there(VERSION) && Named::is_there(Self::REPLACE) {
+            if let Some((replace, _)) = Named::make(Self::REPLACE) {
+                replace.set();
+            }
+            let asked = Instant::now();
+            while asked.elapsed() < PARTING {
+                std::thread::sleep(POLL);
+                if let Some(first) = Self::first() {
+                    return Some(first);
+                }
+            }
+        }
+        if let Some((open, _)) = Named::make(Self::OPEN) {
+            open.set();
+        }
+        None
+    }
+
+    fn first() -> Option<Self> {
+        let (opened, before) = Named::make(Self::OPEN)?;
+        if before {
+            return None;
+        }
+        let (replaced, _) = Named::make(Self::REPLACE)?;
+        Some(Self { opened, replaced, _version: Named::make(VERSION).map(|(version, _)| version) })
+    }
+
+    /// What another copy that was started asks of this one.
+    fn call(&self) -> Option<Call> {
+        if self.replaced.was_set() {
+            return Some(Call::Quit);
+        }
+        self.opened.was_set().then_some(Call::Open)
     }
 }

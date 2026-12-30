@@ -46,6 +46,7 @@ use crate::input::{self, Input};
 use crate::media::{self, Layout};
 use crate::raw::Tracks;
 use crate::replay::Rolling;
+use crate::rights::front_is_out_of_reach;
 use crate::screen::{frame_of, process_of, Desktop};
 use crate::sound::{Sound, ASLEEP};
 use crate::transcoder::Transcoder;
@@ -1149,7 +1150,8 @@ impl WindowsRecorder {
             Ok(capture) => {
                 let sight = Arc::<Mutex<Sight>>::default();
                 look_after(Arc::downgrade(&capture.health), writing.clone(), app, sight.clone());
-                Ok(Box::new(WindowsTake { capture, app, sight, writing, path, raw, _awake: Awake::hold() }))
+                let scale = plan.monitor.scale;
+                Ok(Box::new(WindowsTake { capture, app, sight, writing, path, raw, scale, _awake: Awake::hold() }))
             }
             Err(error) => {
                 let _ = std::fs::remove_file(&writing);
@@ -1203,11 +1205,15 @@ struct Sight {
 /// hangs must not hold up a picture or the interface.
 fn look_after(health: Weak<Mutex<Health>>, file: PathBuf, app: Option<Host>, sight: Arc<Mutex<Sight>>) {
     std::thread::spawn(move || {
-        let mut disk_seen: Option<Instant> = None;
+        let (mut disk_seen, mut unheard): (Option<Instant>, bool) = (None, false);
         while let Some(health) = health.upgrade() {
             if let Some(app) = app {
                 let unseen = follow_sight(app, &mut lock(&sight));
                 lock(&health).hidden = unseen;
+            }
+            if std::mem::replace(&mut unheard, front_is_out_of_reach()) != unheard {
+                tracing::info!(unheard, "another program came to the front; one with more rights is not heard");
+                lock(&health).unheard = unheard;
             }
             if disk_seen.is_none_or(|seen| seen.elapsed() >= DISK) {
                 disk_seen = Some(Instant::now());
@@ -1268,16 +1274,27 @@ struct WindowsTake {
     path: PathBuf,
     /// The parts are edited afterwards.
     raw: bool,
+    /// How large everything is drawn on the monitor.
+    scale: f32,
     _awake: Awake,
 }
 
 /// The folder of a recording that is edited afterwards, with its project written; else the video itself.
-fn made(path: PathBuf, raw: bool, (width, height, fps): (u32, u32, u32), length: Duration) -> PortResult<PathBuf> {
+fn made(
+    path: PathBuf,
+    raw: bool,
+    (width, height, fps): (u32, u32, u32),
+    scale: f32,
+    length: Duration,
+) -> PortResult<PathBuf> {
     if !raw {
         return Ok(path);
     }
     let folder = path.parent().map_or_default(Path::to_owned);
-    let project = Project::new(width, height, fps, arrodes_core::project::millis(length));
+    let project = Project {
+        scale: Some(f64::from(scale)),
+        ..Project::new(width, height, fps, arrodes_core::project::millis(length))
+    };
     let text = serde_json::to_string_pretty(&project).map_err(|e| PortError::failed("project", e))?;
     std::fs::write(Project::file(&folder), text).map_err(|e| PortError::failed("project", e))?;
     Ok(folder)
@@ -1345,7 +1362,7 @@ impl Take for WindowsTake {
     }
 
     fn finish(self: Box<Self>) -> PortResult<Report> {
-        let Self { capture, sight, writing, path, raw, .. } = *self;
+        let Self { capture, sight, writing, path, raw, scale, .. } = *self;
         let about = {
             let plan = &lock(&capture.pipeline).plan;
             // the highest there was: it can be changed while it records
@@ -1381,7 +1398,7 @@ impl Take for WindowsTake {
             for part in parts {
                 let _ = std::fs::remove_file(part);
             }
-            return Ok(Report { path: made(path, raw, about, length)?, length, marks, problems });
+            return Ok(Report { path: made(path, raw, about, scale, length)?, length, marks, problems });
         }
         match (media::copy(&[&writing], &path), &fault) {
             (Ok(_), _) => {
@@ -1397,7 +1414,7 @@ impl Take for WindowsTake {
             (Err(_), Some(fault)) => return Err(PortError::failed("video file", fault)),
         }
         problems.extend(fault.map(|fault| format!("the video ends early: {fault}")));
-        Ok(Report { path: made(path, raw, about, length)?, length, marks, problems })
+        Ok(Report { path: made(path, raw, about, scale, length)?, length, marks, problems })
     }
 }
 

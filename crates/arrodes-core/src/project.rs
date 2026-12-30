@@ -259,6 +259,9 @@ pub struct Project {
     pub fps: u32,
     /// Milliseconds.
     pub length: u64,
+    /// How large the system drew everything where it was recorded: 1.25 for 125%. `None` when nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
     /// A video was made of it, so its parts may go.
     #[serde(default)]
     pub exported: bool,
@@ -275,7 +278,16 @@ impl Project {
     #[must_use]
     pub fn new(width: u32, height: u32, fps: u32, length: u64) -> Self {
         let clips = vec![Clip { source: Stretch { from: 0, to: length }, speed: 1.0 }];
-        Self { width, height, fps, length, exported: false, source: None, edit: Edit { clips, ..Edit::default() } }
+        Self {
+            width,
+            height,
+            fps,
+            length,
+            scale: None,
+            exported: false,
+            source: None,
+            edit: Edit { clips, ..Edit::default() },
+        }
     }
 
     /// For a finished video. Keys and clicks are in its picture already, or nobody knows of them.

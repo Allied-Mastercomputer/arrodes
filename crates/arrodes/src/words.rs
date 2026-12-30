@@ -215,6 +215,7 @@ words! {
     disk_is_full: "Ổ đĩa sắp đầy nên không quay được. Hãy xóa bớt file rồi thử lại", "The disk is almost full, so nothing can be recorded. Make room and try again";
     stopped_for_disk: "Ổ đĩa sắp đầy nên đã dừng quay. Phần đã quay vẫn được giữ", "The disk is almost full, so the recording was ended. What was recorded is kept";
     too_slow: "Máy này chạy không kịp", "This computer is too slow";
+    keys_not_heard: "App này không cho đọc phím và chuột", "Keys and clicks here cannot be shown";
     app_is_hidden: "App đang thu nhỏ, video giữ hình cuối", "The app is minimised; the video holds its last picture";
     disk_is_scarce: "Ổ đĩa sắp đầy", "The disk is nearly full";
     recording_ended: "Quay đã tự dừng, phần đã quay vẫn được giữ", "The recording ended by itself; what was recorded is kept";
@@ -586,6 +587,7 @@ words! {
     choose_tab_in_browser: "Chọn tab trong trình duyệt", "Choose the tab in the browser";
     too_slow_hint: "Thiếu một số hình. Tắt bớt app khác", "Some frames are missing. Close other apps";
     disk_is_scarce_hint: "Sẽ tự dừng kịp lúc và giữ lại video", "Stops by itself in time and keeps the video";
+    keys_not_heard_hint: "App đang chạy bằng quyền quản trị. Hình vẫn quay bình thường", "This app runs as administrator. The picture is recorded as usual";
     app_is_hidden_hint: "Mở lại app, hoặc bấm Ẩn app để quay tiếp", "Bring it back, or hide it with the button";
     camera_lost: "Mất camera", "Camera lost";
     still_recording: "Vẫn đang quay màn hình", "Still recording the screen";
@@ -990,8 +992,8 @@ impl Words {
     }
 
     #[must_use]
-    pub fn behind_others(self, browser: &str) -> String {
-        say!(self, "Trong {browser}, sau các tab hay app khác", "In {browser}, behind other tabs or apps")
+    pub fn recorded_behind_others(self, browser: &str) -> String {
+        say!(self, "Trong {browser}. Sang tab hay app khác vẫn quay", "In {browser}, also while you are elsewhere")
     }
 
     #[must_use]

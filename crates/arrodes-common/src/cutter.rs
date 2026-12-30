@@ -181,6 +181,13 @@ pub struct MadeFace(Option<(Recipe, Laid)>);
 /// The number of the camera's picture, the place, the look and the scale.
 type Recipe = (i64, Area, FaceLook, f64);
 
+/// How large the marks of the app are in a video of this height, of which this much of the recording is seen: as large as they were
+/// while it was recorded, or fit for the height when nobody knows how large everything was drawn there.
+fn mark_scale(drawn: Option<f64>, height: u32, kept: u32) -> f64 {
+    let height = f64::from(height);
+    drawn.map_or(height / 1080.0, |drawn| drawn * height / f64::from(kept.max(1))).max(0.4)
+}
+
 /// One picture. `screen` and `camera` are those of the moment `at` of the recording, in milliseconds; the size is that of
 /// [`finished_size`].
 #[must_use]
@@ -188,7 +195,7 @@ pub fn compose(
     screen: &Bitmap,
     camera: Option<Seen<'_>>,
     events: &Events,
-    edit: &Edit,
+    (edit, drawn): (&Edit, Option<f64>),
     at: u64,
     size: (u32, u32),
     writer: &dyn Writer,
@@ -233,8 +240,7 @@ pub fn compose(
         Point::new(card.x0 + f64::from(x - kept.left) * across, card.y0 + f64::from(y - kept.top) * down)
     };
     // marks keep their size when the picture comes nearer
-    let marks = f64::from(size.1) / 1080.0;
-    let marks = marks.max(0.4);
+    let marks = mark_scale(drawn, size.1, kept.height);
     if let Some(pointer) = events.place_at(at).filter(|_| edit.halo) {
         draw_halo(&mut picture, place(pointer), marks);
     }
@@ -381,8 +387,16 @@ mod tests {
     }
 
     #[test]
+    fn marks_are_as_large_as_they_were_while_it_was_recorded() {
+        assert_eq!(mark_scale(Some(1.25), 1080, 1080), 1.25, "in full size");
+        assert_eq!(mark_scale(Some(1.25), 720, 1080), 1.25 * 720.0 / 1080.0, "smaller with the whole video");
+        assert_eq!(mark_scale(None, 1080, 720), 1.0, "a video from anywhere");
+        assert_eq!(mark_scale(Some(1.0), 100, 1080), 0.4, "never too small to be read");
+    }
+
+    #[test]
     fn without_changes_it_is_the_recording() {
-        let picture = compose(&screen(), None, &Events::default(), &Edit::default(), 5, (400, 200), &Mute);
+        let picture = compose(&screen(), None, &Events::default(), (&Edit::default(), None), 5, (400, 200), &Mute);
         assert_eq!(picture, screen());
     }
 
@@ -391,10 +405,10 @@ mod tests {
         let events = Events::new((0..200).map(|i| at(i * 20, Happening::Pointer { x: 390, y: 100 })));
         let zoom = Zoom::new(ALWAYS, 2.0);
         let edit = Edit { zooms: vec![zoom], ..Edit::default() };
-        let picture = compose(&screen(), None, &events, &edit, 3000, (400, 200), &Mute);
+        let picture = compose(&screen(), None, &events, (&edit, None), 3000, (400, 200), &Mute);
         assert!(pixel(&picture, 5, 100) > 250, "only the right half is seen");
         // a recording without places stays in the middle
-        let still = compose(&screen(), None, &Events::default(), &edit, 3000, (400, 200), &Mute);
+        let still = compose(&screen(), None, &Events::default(), (&edit, None), 3000, (400, 200), &Mute);
         assert!(pixel(&still, 5, 100) < 5 && pixel(&still, 395, 100) > 250);
     }
 
@@ -402,13 +416,13 @@ mod tests {
     fn a_recording_on_a_ground_leaves_room_and_fills_the_video_when_it_is_near() {
         let backing = Backing { colour: [0, 0, 200], padding: 0.1, corners: 0.2 };
         let mut edit = Edit { backing: Some(backing), ..Edit::default() };
-        let far = compose(&screen(), None, &Events::default(), &edit, 5, (400, 200), &Mute);
+        let far = compose(&screen(), None, &Events::default(), (&edit, None), 5, (400, 200), &Mute);
         assert_eq!((far.width(), far.height()), (400, 200), "the video keeps its size");
         assert!(pixel(&far, 5, 100) > 190, "the ground at the side");
         assert!(pixel(&far, 100, 100) < 5 && pixel(&far, 300, 100) > 250, "the recording in the middle");
         assert!(pixel(&far, 41, 21) > 20, "its corner is round");
         edit.zooms = vec![Zoom::new(ALWAYS, 2.0)];
-        let near = compose(&screen(), None, &Events::default(), &edit, 3000, (400, 200), &Mute);
+        let near = compose(&screen(), None, &Events::default(), (&edit, None), 3000, (400, 200), &Mute);
         assert!(pixel(&near, 5, 100) < 5, "nothing of the ground is left");
     }
 
@@ -422,7 +436,7 @@ mod tests {
             colour: [255, 255, 255],
         };
         let edit = Edit { texts: vec![text("here"), text("  ")], ..Edit::default() };
-        let picture = |at| compose(&screen(), None, &Events::default(), &edit, at, (400, 200), &Mute);
+        let picture = |at| compose(&screen(), None, &Events::default(), (&edit, None), at, (400, 200), &Mute);
         assert!(pixel(&picture(500), 100, 100) > 250 && pixel(&picture(1500), 100, 100) < 5);
     }
 
@@ -438,7 +452,7 @@ mod tests {
             height: 1.0,
         };
         let edit = Edit { veils: vec![veil], ..Edit::default() };
-        let picture = compose(&screen(), None, &Events::default(), &edit, 5, (400, 200), &Mute);
+        let picture = compose(&screen(), None, &Events::default(), (&edit, None), 5, (400, 200), &Mute);
         assert!((60..200).contains(&pixel(&picture, 199, 100)), "both sides are mixed");
         assert_eq!(pixel(&picture, 20, 100), 0);
     }
@@ -448,7 +462,7 @@ mod tests {
         let cut = Some(Cut { left: 0.5, top: 0.0, width: 0.5, height: 1.0 });
         let edit = Edit { cut, ..Edit::default() };
         assert_eq!(finished_size((400, 200), &edit, 1080), (200, 200));
-        let picture = compose(&screen(), None, &Events::default(), &edit, 5, (200, 200), &Mute);
+        let picture = compose(&screen(), None, &Events::default(), (&edit, None), 5, (200, 200), &Mute);
         assert!(pixel(&picture, 3, 100) > 250);
     }
 
@@ -461,7 +475,7 @@ mod tests {
         let mut made = MadeFace::default();
         let mut picture = |at, camera: &Bitmap, number| {
             let seen = Seen { picture: camera, number, made: &mut made };
-            compose(&screen(), Some(seen), &Events::default(), &edit, at, (400, 200), &Mute)
+            compose(&screen(), Some(seen), &Events::default(), (&edit, None), at, (400, 200), &Mute)
         };
         assert_eq!(pixel(&picture(500, &camera, 1), 100, 100), 200);
         assert_eq!(pixel(&picture(2000, &camera, 1), 100, 100), 0);

@@ -10,16 +10,25 @@ part gets its number and its date.
 
 Known faults: #2
 
+## [0.3.10] - 2026-12-30
+
+### Fixed
+- The bar says so when the program in front runs as administrator: Windows keeps its keys and clicks from the video
+- Pressed keys, clicks and the camera's frame are as large in an edited video as they were while it was recorded
+- A version that is started takes the place of another one that runs, which asks first when a recording would be lost.
+  Versions up to 0.3.9 do not know this yet and have to be quit once
+- The preview of a recorded tab no longer claims that the tab is behind others
+
 ## [0.3.9] - 2026-12-30
 
 ### Fixed
-- The screen does not zoom in and back for a moment when a region is asked for, and all monitors turn dark together
-- Cards, the bar and the other small windows are seen only once they stand in their place, and do not flash up in a corner first
-- The frame of a region that reaches over two monitors is shown on both
+- The screen does not zoom in and back for a moment when a region is asked for, and all monitors turn dark together ([301a8c4](https://github.com/Allied-Mastercomputer/arrodes/commit/301a8c4))
+- Cards, the bar and the other small windows are seen only once they stand in their place, and do not flash up in a corner first ([301a8c4](https://github.com/Allied-Mastercomputer/arrodes/commit/301a8c4))
+- The frame of a region that reaches over two monitors is shown on both ([301a8c4](https://github.com/Allied-Mastercomputer/arrodes/commit/301a8c4))
 
 ### Added
 - A log a fault can be found with: a file for each day, kept for two weeks, with the time, the place in the code and the
-  size of every window. "Open the log folder" in the menu of the tray leads there; `README.md` says how to read it
+  size of every window. "Open the log folder" in the menu of the tray leads there; `README.md` says how to read it ([301a8c4](https://github.com/Allied-Mastercomputer/arrodes/commit/301a8c4))
 
 ## [0.3.8] - 2026-12-30
 
@@ -140,7 +149,8 @@ Known faults: #2
 
 The first version.
 
-[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/75d22dc...main
+[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/301a8c4...main
+[0.3.9]: https://github.com/Allied-Mastercomputer/arrodes/compare/012778f...301a8c4
 [0.3.8]: https://github.com/Allied-Mastercomputer/arrodes/compare/7e7d1af...75d22dc
 [0.3.7]: https://github.com/Allied-Mastercomputer/arrodes/compare/eb31fcd...7e7d1af
 [0.3.6]: https://github.com/Allied-Mastercomputer/arrodes/compare/b1f18a6...eb31fcd

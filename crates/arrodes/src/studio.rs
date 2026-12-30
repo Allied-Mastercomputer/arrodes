@@ -212,6 +212,8 @@ pub struct Places {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Warning {
     TooSlow,
+    /// Keys and clicks of the program in front do not reach the app.
+    Unheard,
     DiskScarce,
     AppHidden,
 }
@@ -2004,6 +2006,7 @@ impl Studio {
         let warning = match disk {
             Disk::Scarce => Some(Warning::DiskScarce),
             _ if health.hidden => Some(Warning::AppHidden),
+            _ if health.unheard && (self.settings.keys || self.settings.clicks) => Some(Warning::Unheard),
             _ => slow.then_some(Warning::TooSlow),
         };
         if std::mem::replace(&mut self.recording.warning, warning) != warning {

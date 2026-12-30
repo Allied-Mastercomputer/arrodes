@@ -312,7 +312,7 @@ impl Parts {
         };
         let camera = camera.map(|(number, picture)| Seen { picture, number, made: &mut self.face });
         let Some((_, screen)) = self.screen.at(at)? else { return Ok(None) };
-        Ok(Some(compose(screen, camera, &self.events, &project.edit, source, size, writer)))
+        Ok(Some(compose(screen, camera, &self.events, (&project.edit, project.scale), source, size, writer)))
     }
 }
 
