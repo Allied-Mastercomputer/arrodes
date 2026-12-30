@@ -1,14 +1,14 @@
 # Changelog
 
-What each version changed for the person who uses it. The newest stands first. What is still wrong is in the
-[open issues](https://github.com/Allied-Mastercomputer/arrodes/issues?q=is%3Aissue+is%3Aopen+label%3Abug).
+What each version changed for the person who uses it. The newest stands first. What is still wrong is one list in
+[issue 2](https://github.com/Allied-Mastercomputer/arrodes/issues/2).
 
-A change is written here in the commit that makes it, under "Unreleased", with the issue it closes. When the version is raised, that
+A change is written here in the commit that makes it, under "Unreleased". When the version is raised, that
 part gets its number and its date.
 
 ## [Unreleased]
 
-Known faults: #3, #4, #5, #6, #7, #8
+Known faults: #2
 
 ## [0.3.8] - 2026-12-30
 
