@@ -17,7 +17,7 @@ use crate::health::Health;
 use crate::part::Part;
 use crate::project::Project;
 use crate::repository::{LibraryRepository, SettingsRepository};
-use crate::settings::{Appearance, Deed, Hotkeys, KeysLook, KeysPlace, KeysStyle};
+use crate::settings::{Appearance, Deed, Held, Hotkeys, KeysLook, KeysPlace, KeysStyle};
 use crate::steps::Action;
 
 /// Why the system could not do what was asked.
@@ -382,6 +382,23 @@ pub trait Shell {
     /// Lets go of the hotkeys while a new one is being typed, and takes them again. A system that holds them back keeps the
     /// keys from every window, the one of the app too. Where windows get such keys all the same, there is nothing to do.
     fn rest_hotkeys(&mut self, _rest: bool) {}
+
+    /// The next key that was pressed while the hotkeys rest and that no window is told of, such as Print Screen, by the name that
+    /// [`crate::settings::hotkey_from`] knows.
+    fn typed_key(&mut self) -> Option<(Held, &'static str)> {
+        None
+    }
+
+    /// Whether the system opens a snipping tool of its own with Print Screen, so that a hotkey on it is never heard.
+    fn has_print_screen_itself(&self) -> bool {
+        false
+    }
+
+    /// Changes the setting of the system for that key: takes it for the hotkeys, or gives it back.
+    fn take_print_screen(&mut self, _take: bool) -> PortResult<()> {
+        Ok(())
+    }
+
     /// Shows the tray, or gives it other menus.
     fn set_menus(&mut self, menus: TrayMenus) -> PortResult<()>;
     /// Whether the system starts the app, with `IN_TRAY`, when the person signs in.

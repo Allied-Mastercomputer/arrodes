@@ -28,7 +28,7 @@ use arrodes_core::port::{
 };
 use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
-use arrodes_core::settings::{Deed, Hotkeys};
+use arrodes_core::settings::{Deed, Held, Hotkeys};
 use arrodes_core::steps::Action;
 
 use super::tests::{Desktop, MONITOR, REGION};
@@ -643,6 +643,10 @@ pub struct Tray {
     pub refused: Rc<RefCell<Vec<Deed>>>,
     /// Whether the app asked for Escape from everywhere.
     pub escape: Rc<Cell<bool>>,
+    /// Keys that no window is told of.
+    pub typed: Rc<RefCell<VecDeque<(Held, &'static str)>>>,
+    /// Whether the system opens a snipping tool of its own with Print Screen.
+    pub snips: Rc<Cell<bool>>,
 }
 
 impl Tray {
@@ -652,6 +656,19 @@ impl Tray {
 }
 
 impl Shell for Tray {
+    fn typed_key(&mut self) -> Option<(Held, &'static str)> {
+        self.typed.borrow_mut().pop_front()
+    }
+
+    fn has_print_screen_itself(&self) -> bool {
+        self.snips.get()
+    }
+
+    fn take_print_screen(&mut self, take: bool) -> PortResult<()> {
+        self.snips.set(!take);
+        Ok(())
+    }
+
     fn set_hotkeys(&mut self, _: &Hotkeys) -> Vec<Deed> {
         self.refused.borrow().clone()
     }

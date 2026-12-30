@@ -149,6 +149,9 @@ impl HomeScreen {
         cx.observe_window_activation(window, |screen, window, cx| {
             if window.is_window_active() {
                 screen.look_around(cx);
+            } else {
+                // the hotkeys rest while a new one is typed, and are wanted again in other programs
+                screen.preferences.update(cx, PreferencesScreen::leave);
             }
         })
         .detach();

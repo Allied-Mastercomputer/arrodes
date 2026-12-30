@@ -25,7 +25,7 @@ use arrodes_core::port::{
 };
 use arrodes_core::project::{Project, CAMERA, EVENTS, MICROPHONE, SCREEN, SYSTEM};
 use arrodes_core::session::{Effect, Session};
-use arrodes_core::settings::{hotkey_text, AfterPicture, AppSound, Deed, Hotkeys, Naming, Settings, Source};
+use arrodes_core::settings::{hotkey_text, AfterPicture, AppSound, Deed, Held, Hotkeys, Naming, Settings, Source};
 use arrodes_core::steps::{Action, Steps};
 use arrodes_core::turns::Turns;
 use gpui_kit::{Context, EventEmitter, Task};
@@ -140,6 +140,8 @@ pub enum Next {
 /// What happened. Each screen follows the ones it shows.
 #[derive(Debug, Clone)]
 pub enum StudioEvent {
+    /// A key for the hotkey that is typed, which its window does not hear.
+    KeyTyped(Held, &'static str),
     /// The browser was asked, and no tab was chosen.
     NoTab(Browser),
     /// A recording did not begin, and why.
@@ -262,6 +264,8 @@ pub struct Studio {
     places: Places,
     settings: Settings,
     refused: Vec<Deed>,
+    /// A hotkey is on Print Screen, and the system opens its own snipping tool with it.
+    print_screen_is_held: bool,
     picking: Option<Picking>,
     recording: Recording,
     replay: Option<Box<dyn Replay>>,
@@ -338,6 +342,7 @@ impl Studio {
             places,
             settings,
             refused: Vec::new(),
+            print_screen_is_held: false,
             picking: None,
             recording: Recording::default(),
             replay: None,
@@ -369,7 +374,7 @@ impl Studio {
             marked: HashMap::new(),
             _poll: poll,
         };
-        studio.refused = studio.shell.set_hotkeys(&studio.settings.hotkeys);
+        studio.set_hotkeys();
         studio.menus = studio.words().tray(&studio.settings, false);
         let words = studio.shell.set_menus(studio.menus.clone());
         // nobody listens yet
@@ -1847,14 +1852,41 @@ impl Studio {
         }
     }
 
+    /// Hands the hotkeys to the system. Print Screen goes back to it when no hotkey needs the key any more.
+    fn set_hotkeys(&mut self) {
+        self.refused = self.shell.set_hotkeys(&self.settings.hotkeys);
+        let needed = self.settings.hotkeys.need_print_screen();
+        if self.settings.took_print_screen && !needed && self.shell.take_print_screen(false).is_ok() {
+            self.settings.took_print_screen = false;
+        }
+        self.print_screen_is_held = needed && self.shell.has_print_screen_itself();
+    }
+
+    /// The person wants Print Screen for this app, and not for the snipping tool of the system.
+    pub fn take_print_screen(&mut self, cx: &mut Context<'_, Self>) {
+        match self.shell.take_print_screen(true) {
+            Ok(()) => self.settings.took_print_screen = true,
+            Err(error) => cx.emit(StudioEvent::Notice(Notice::Failed(error.to_string()))),
+        }
+        self.set_hotkeys();
+        self.save_settings(cx);
+        cx.emit(StudioEvent::SettingsChanged);
+    }
+
+    /// Whether a hotkey waits for Print Screen, which the system keeps for itself.
+    #[must_use]
+    pub fn print_screen_is_held(&self) -> bool {
+        self.print_screen_is_held
+    }
+
     /// Gives a deed new keys. The deed that already has them is returned, and then nothing changes.
     pub fn set_hotkey(&mut self, deed: Deed, keys: String, cx: &mut Context<'_, Self>) -> Result<(), Deed> {
         self.settings.hotkeys.set(deed, keys)?;
-        self.refused = self.shell.set_hotkeys(&self.settings.hotkeys);
+        self.set_hotkeys();
         self.show_menus(cx);
         self.save_settings(cx);
         cx.emit(StudioEvent::SettingsChanged);
-        if !self.refused.contains(&deed) && !self.settings.hotkeys.get(deed).is_empty() {
+        if !self.refused.contains(&deed) && !self.print_screen_is_held && !self.settings.hotkeys.get(deed).is_empty() {
             let keys = hotkey_text(self.settings.hotkeys.get(deed));
             Self::answer(self.words().keys_changed(&keys, deed), Next::Nothing, cx);
         }
@@ -1864,7 +1896,7 @@ impl Studio {
     /// Every hotkey as it was when the app was new.
     pub fn reset_hotkeys(&mut self, cx: &mut Context<'_, Self>) {
         self.settings.hotkeys = Hotkeys::default();
-        self.refused = self.shell.set_hotkeys(&self.settings.hotkeys);
+        self.set_hotkeys();
         self.show_menus(cx);
         self.save_settings(cx);
         cx.emit(StudioEvent::SettingsChanged);
@@ -1891,6 +1923,9 @@ impl Studio {
     // ---- calls from outside, and helpers ----
 
     fn poll(&mut self, cx: &mut Context<'_, Self>) {
+        while let Some((held, key)) = self.shell.typed_key() {
+            cx.emit(StudioEvent::KeyTyped(held, key));
+        }
         while let Some(call) = self.shell.next_call() {
             match call {
                 Call::Deed(deed) => self.perform(deed, cx),

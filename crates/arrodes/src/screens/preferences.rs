@@ -12,11 +12,12 @@ use arrodes_core::camera::FaceShape;
 use arrodes_core::export::RATES;
 use arrodes_core::settings::{
     hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysLook, KeysPlace, KeysSize, Language, Naming,
-    Settings,
+    Settings, PRINT_SCREEN,
 };
 use gpui_kit::{
-    div, AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window, WindowAppearance,
+    div, prelude::FluentBuilder, AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ModifiersChangedEvent, ParentElement, PathPromptOptions, Render,
+    StatefulInteractiveElement, Styled, Window, WindowAppearance,
 };
 
 use super::support::{act, change, hint, place};
@@ -52,6 +53,8 @@ pub struct PreferencesScreen {
     taken: Option<(Deed, Deed)>,
     /// What was just pressed cannot be a hotkey.
     unfit: bool,
+    /// Ctrl, Alt and the others that are held while a hotkey is typed.
+    held: Held,
     /// What the files take; `None` while it is counted.
     space: Option<Space>,
     /// What takes the room is shown one by one.
@@ -72,10 +75,10 @@ fn short(path: &Path) -> String {
 
 impl PreferencesScreen {
     pub fn new(studio: Entity<Studio>, page: Page, cx: &mut Context<'_, Self>) -> Self {
-        cx.subscribe(&studio, |_, _, event: &StudioEvent, cx| {
-            if matches!(event, StudioEvent::SettingsChanged) {
-                cx.notify();
-            }
+        cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| match event {
+            StudioEvent::SettingsChanged => cx.notify(),
+            StudioEvent::KeyTyped(held, key) => screen.typed(*held, key, cx),
+            _ => {}
         })
         .detach();
         cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
@@ -106,6 +109,7 @@ impl PreferencesScreen {
             typing: None,
             taken: None,
             unfit: false,
+            held: Held::default(),
             space: None,
             spread: false,
             cameras: Vec::new(),
@@ -133,20 +137,37 @@ impl PreferencesScreen {
     }
 
     fn await_keys(&mut self, deed: Option<Deed>, cx: &mut Context<'_, Self>) {
-        (self.typing, self.unfit) = (deed, false);
+        (self.typing, self.unfit, self.held) = (deed, false, Held::default());
         self.studio.update(cx, |studio, _| studio.set_typing_hotkey(deed.is_some()));
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
-        let Some(deed) = self.typing else { return };
+    fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<'_, Self>) {
         let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        // a digit with Shift may come as the sign it writes, and then without the Shift
+        let shift = held.shift || window.modifiers().shift;
+        let held = Held { control: held.control, alt: held.alt, shift, system: held.platform };
+        self.typed(held, key, cx);
+    }
+
+    /// Ctrl and the others are seen as soon as they are held.
+    fn holds(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<'_, Self>) {
+        if self.typing.is_some() {
+            let held = event.modifiers;
+            self.held = Held { control: held.control, alt: held.alt, shift: held.shift, system: held.platform };
+            cx.notify();
+        }
+    }
+
+    /// A key for the hotkey that is awaited.
+    fn typed(&mut self, held: Held, key: &str, cx: &mut Context<'_, Self>) {
+        let Some(deed) = self.typing else { return };
         if key == "escape" {
             self.await_keys(None, cx);
             return;
         }
-        let held = Held { control: held.control, alt: held.alt, shift: held.shift, system: held.platform };
-        let keys = if key == "delete" { Some(String::new()) } else { hotkey_from(held, key) };
+        let clears = held == Held::default() && ["delete", "backspace"].contains(&key);
+        let keys = if clears { Some(String::new()) } else { hotkey_from(held, key) };
         let Some(keys) = keys else {
             // Ctrl, Alt and the others come one after the other; only a whole press that does not do is worth a word
             self.unfit = !["control", "alt", "shift", "platform", "function"].contains(&key);
@@ -584,11 +605,14 @@ impl PreferencesScreen {
                 window.focus(&screen.focus, cx);
             });
             let text = hotkey_text(keys);
-            let caps = || text.split(" + ").map(|key| Kbd(key.to_owned().into()).into_any_element()).collect();
+            let caps = |text: &str| -> Vec<AnyElement> {
+                text.split(" + ").map(|key| Kbd(key.to_owned().into()).into_any_element()).collect()
+            };
             let shown: Vec<AnyElement> = match (typing, keys.is_empty()) {
+                (true, _) if self.held != Held::default() => caps(&self.held.text()),
                 (true, _) => vec![hint(words.press_new_keys(), cx).into_any_element()],
                 (false, true) => vec![hint(words.not_set(), cx).into_any_element()],
-                (false, false) => caps(),
+                (false, false) => caps(&text),
             };
             let name = if keys.is_empty() { words.deed_long(deed).to_owned() } else { text.clone() };
             let control = div()
@@ -601,11 +625,20 @@ impl PreferencesScreen {
                 .min_w(look.part.column_label)
                 .cursor_pointer()
                 .on_click(move |_, window, cx| await_keys(window, cx))
+                // who presses something else has given it up, and the hotkeys work again
+                .when(typing, |s| s.on_mouse_down_out(cx.listener(|screen, _, _, cx| screen.await_keys(None, cx))))
                 .children(shown);
+            let held = studio.print_screen_is_held() && keys == PRINT_SCREEN && !typing;
+            let take = held.then(|| {
+                let take = act(cx, |screen: &mut Self, _, cx| screen.studio.update(cx, Studio::take_print_screen));
+                Button::new("take-print-screen", words.take_print_screen()).tone(Tone::Secondary).on_click(take)
+            });
+            let control = div().flex().items_center().gap(d.row_gap).children(take).child(control);
             let row = OptionRow::new(words.deed_long(deed), control);
             match self.taken {
                 Some((wanted, other)) if wanted == deed => row.warning(words.keys_belong_to(other)),
                 _ if typing && self.unfit => row.warning(words.keys_unfit()),
+                _ if held => row.warning(words.print_screen_is_held()),
                 _ if refused.contains(&deed) => row.warning(words.hotkey_taken()),
                 _ => row,
             }
@@ -816,7 +849,8 @@ impl Render for PreferencesScreen {
         place()
             .id("preferences")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| screen.key(event, cx)))
+            .on_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| screen.key(event, window, cx)))
+            .on_modifiers_changed(cx.listener(|screen, event: &ModifiersChangedEvent, _, cx| screen.holds(event, cx)))
             .child(
                 div()
                     .flex()

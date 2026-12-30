@@ -160,7 +160,9 @@ words! {
     files: "Lưu file", "Files";
     general: "Chung", "General";
     press_new_keys: "Gõ phím mới", "Press the keys now";
-    keys_unfit: "Giữ thêm Ctrl, Alt hoặc Win, hoặc dùng F1 đến F24. Phím Fn thường do bàn phím tự xử lý nên app không thấy", "Hold Ctrl, Alt or Win as well, or use F1 to F24. Most keyboards handle Fn themselves, so the app never sees it";
+    keys_unfit: "Giữ thêm Ctrl, Alt hoặc Win, hoặc dùng F1 đến F24, Print Screen hay phím nhạc. Với Fn, app nhận phím mà nó tạo ra", "Hold Ctrl, Alt or Win as well, or use F1 to F24, Print Screen or a media key. With Fn, the app takes the key it turns into";
+    print_screen_is_held: "Windows đang dùng phím này để mở công cụ chụp của nó, nên Arrodes chưa nhận được", "Windows opens its own snipping tool with this key, so Arrodes does not get it yet";
+    take_print_screen: "Dùng cho Arrodes", "Use it for Arrodes";
     back_to_the_whole: "Về cả video", "Back to the whole video";
     sound_keeps_pitch: "Tiếng vẫn đúng giọng", "The sound keeps its pitch";
     part_of_the_video: "Đoạn video", "Part of the video";

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use arrodes_core::camera::FaceShape;
 use arrodes_core::health::Health;
 use arrodes_core::port::Call;
-use arrodes_core::settings::{AfterPicture, Source};
+use arrodes_core::settings::{AfterPicture, Held, Source};
 use arrodes_core::steps::Action;
 use gpui_kit::TestAppContext;
 
@@ -1519,6 +1519,47 @@ fn every_hotkey_gets_new_keys(cx: &mut TestAppContext) {
         assert!(user.can_press(Slot::Home, new), "{new}");
     }
     user.sees(&["Home"]);
+}
+
+/// Who begins to type new keys and does something else has all the hotkeys again.
+#[gpui_kit::test]
+fn typing_new_keys_is_given_up_by_pressing_elsewhere(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-keys-elsewhere", cx, nothing_wrong);
+    user.presses(Slot::Home, "Settings");
+    user.presses(Slot::Home, "Shortcuts");
+    let typing = |user: &mut User<'_>| user.studio.read_with(user.cx, |studio, _| studio.is_typing_hotkey());
+    user.presses(Slot::Home, "Ctrl + Shift + 1");
+    assert!(typing(&mut user));
+    user.presses(Slot::Home, "Shortcuts");
+    assert!(!typing(&mut user));
+    // a digit with Shift may come as the sign it writes
+    user.presses(Slot::Home, "Ctrl + Shift + 1");
+    user.types(Slot::Home, "ctrl-shift-!");
+    assert_eq!(settings(&mut user).hotkeys.get(Deed::Picture), "ctrl+shift+Digit1");
+    user.presses(Slot::Home, "Ctrl + Shift + 1");
+    user.types(Slot::Home, "backspace");
+    assert_eq!(settings(&mut user).hotkeys.get(Deed::Picture), "");
+}
+
+/// On a small keyboard Fn and a letter give Print Screen. The system keeps that key for itself until the person takes it.
+#[gpui_kit::test]
+fn take_pictures_with_print_screen(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-print-screen", cx, |_, tray| tray.snips.set(true));
+    user.presses(Slot::Home, "Settings");
+    user.presses(Slot::Home, "Shortcuts");
+    user.presses(Slot::Home, "Ctrl + Shift + 1");
+    user.tray.typed.borrow_mut().push_back((Held::default(), "printscreen"));
+    user.waits(1);
+    assert_eq!(settings(&mut user).hotkeys.get(Deed::Picture), "PrintScreen");
+    assert!(user.tray.snips.get(), "nothing of the system is changed unasked");
+    user.presses(Slot::Home, "Use it for Arrodes");
+    assert!(!user.tray.snips.get());
+    assert!(!user.can_press(Slot::Home, "Use it for Arrodes"));
+    // with other keys for it the system has its own again
+    user.presses(Slot::Home, "Print Screen");
+    user.types(Slot::Home, "ctrl-alt-p");
+    assert!(user.tray.snips.get());
+    assert!(!settings(&mut user).took_print_screen);
 }
 
 #[gpui_kit::test]

@@ -265,6 +265,7 @@ impl Desk {
             | StudioEvent::LibraryChanged
             | StudioEvent::CameraChanged
             | StudioEvent::ExportChanged
+            | StudioEvent::KeyTyped(..)
             | StudioEvent::Dropped(_) => {}
         }
     }

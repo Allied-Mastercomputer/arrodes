@@ -213,6 +213,12 @@ impl Hotkeys {
         }
     }
 
+    /// Whether Print Screen alone is one of them.
+    #[must_use]
+    pub fn need_print_screen(&self) -> bool {
+        Deed::ALL.into_iter().any(|deed| self.get(deed).eq_ignore_ascii_case(PRINT_SCREEN))
+    }
+
     /// Sets a hotkey, unless another deed already has it: then that deed is returned and nothing changes.
     pub fn set(&mut self, deed: Deed, keys: String) -> Result<(), Deed> {
         if let Some(taken) =
@@ -239,19 +245,28 @@ impl Hotkeys {
 /// letter alone would be lost to every other program.
 #[must_use]
 pub fn hotkey_from(held: Held, key: &str) -> Option<String> {
+    let key = match key {
+        // the names some systems have for them
+        "print" => "printscreen",
+        "scroll_lock" => "scrolllock",
+        // a system may tell what the key writes together with Shift
+        key if held.shift => SHIFTED.iter().find(|(written, _)| *written == key).map_or(key, |(_, plain)| *plain),
+        key => key,
+    };
+    let alone = ALONE.iter().find(|(name, ..)| *name == key);
     let mut letters = key.chars();
     let code = match (letters.next()?, letters.as_str()) {
         (c, "") if c.is_ascii_digit() => format!("Digit{c}"),
         (c, "") if c.is_ascii_alphabetic() => format!("Key{}", c.to_ascii_uppercase()),
         ('f' | 'F', number) if number.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) => format!("F{number}"),
-        _ => NAMED.iter().find(|(name, ..)| *name == key)?.1.to_owned(),
+        _ => alone.or_else(|| NAMED.iter().find(|(name, ..)| *name == key))?.1.to_owned(),
     };
-    if !(held.control || held.alt || held.system || code.starts_with('F') && code.len() <= 3) {
+    if !(held.control || held.alt || held.system || code.starts_with('F') && code.len() <= 3 || alone.is_some()) {
         return None;
     }
-    let parts = [(held.control, "ctrl"), (held.alt, "alt"), (held.shift, "shift"), (held.system, "super")];
-    let held = parts.into_iter().filter(|(on, _)| *on).map(|(_, name)| name);
-    Some(held.chain([code.as_str()]).collect::<Vec<_>>().join("+"))
+    let mut parts: Vec<&str> = held.parts().collect();
+    parts.push(&code);
+    Some(parts.join("+"))
 }
 
 /// The other keys that can be a hotkey: as the interface names them, as the system does, and as a person reads them.
@@ -280,6 +295,56 @@ const NAMED: [(&str, &str, &str); 22] = [
     ("`", "Backquote", "`"),
 ];
 
+/// What the keys of digits and signs write together with Shift, and what they write without.
+const SHIFTED: [(&str, &str); 21] = [
+    ("!", "1"),
+    ("@", "2"),
+    ("#", "3"),
+    ("$", "4"),
+    ("%", "5"),
+    ("^", "6"),
+    ("&", "7"),
+    ("*", "8"),
+    ("(", "9"),
+    (")", "0"),
+    ("_", "-"),
+    ("+", "="),
+    ("{", "["),
+    ("}", "]"),
+    ("|", "\\"),
+    (":", ";"),
+    ("\"", "'"),
+    ("<", ","),
+    (">", "."),
+    ("?", "/"),
+    ("~", "`"),
+];
+
+/// Keys that write nothing, so that each can be a hotkey by itself. Many keyboards have them only behind Fn: what arrives then is
+/// the key itself, and Fn is never heard of.
+const ALONE: [(&str, &str, &str); 17] = [
+    ("printscreen", "PrintScreen", "Print Screen"),
+    ("pause", "Pause", "Pause"),
+    ("scrolllock", "ScrollLock", "Scroll Lock"),
+    ("mute", "AudioVolumeMute", "Mute"),
+    ("volumedown", "AudioVolumeDown", "Volume Down"),
+    ("volumeup", "AudioVolumeUp", "Volume Up"),
+    ("playpause", "MediaPlayPause", "Play"),
+    ("stopmedia", "MediaStop", "Stop"),
+    ("nexttrack", "MediaTrackNext", "Next Track"),
+    ("previoustrack", "MediaTrackPrevious", "Previous Track"),
+    ("mail", "LaunchMail", "Mail"),
+    ("player", "MediaSelect", "Player"),
+    ("computer", "LaunchApp1", "Computer"),
+    ("calculator", "LaunchApp2", "Calculator"),
+    ("browserhome", "BrowserHome", "Browser Home"),
+    ("browsersearch", "BrowserSearch", "Browser Search"),
+    ("browserfavorites", "BrowserFavorites", "Browser Favorites"),
+];
+
+/// The hotkey that some systems keep for a snipping tool of their own.
+pub const PRINT_SCREEN: &str = "PrintScreen";
+
 /// The keys held together with another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(clippy::struct_excessive_bools, reason = "each is a key of its own")]
@@ -290,6 +355,20 @@ pub struct Held {
     pub system: bool,
 }
 
+impl Held {
+    fn parts(self) -> impl Iterator<Item = &'static str> {
+        [(self.control, "ctrl"), (self.alt, "alt"), (self.shift, "shift"), (self.system, "super")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+    }
+
+    /// What is held, as a person reads it; empty for nothing.
+    #[must_use]
+    pub fn text(self) -> String {
+        hotkey_text(&self.parts().collect::<Vec<_>>().join("+"))
+    }
+}
+
 /// A hotkey as a person reads it: `Ctrl + Shift + 1`; empty for one that is not set.
 #[must_use]
 pub fn hotkey_text(keys: &str) -> String {
@@ -298,7 +377,7 @@ pub fn hotkey_text(keys: &str) -> String {
         "alt" => "Alt".to_owned(),
         "shift" => "Shift".to_owned(),
         "super" => "Win".to_owned(),
-        key => NAMED.iter().find(|(_, code, _)| *code == key).map_or_else(
+        key => NAMED.iter().chain(&ALONE).find(|(_, code, _)| *code == key).map_or_else(
             || key.trim_start_matches("Digit").trim_start_matches("Key").to_owned(),
             |(.., name)| (*name).to_owned(),
         ),
@@ -475,6 +554,8 @@ pub struct Settings {
     /// Whether taking a picture and recording can be heard.
     pub sounds: bool,
     pub hotkeys: Hotkeys,
+    /// Print Screen was taken from the system with the word of the person, and is given back when no hotkey needs it.
+    pub took_print_screen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_region: Option<Region>,
 }
@@ -532,6 +613,7 @@ impl Default for Settings {
             open_at_login: false,
             sounds: true,
             hotkeys: Hotkeys::default(),
+            took_print_screen: false,
             last_region: None,
         }
     }
@@ -637,6 +719,14 @@ mod tests {
             hotkey_from(held, "pageup").map(|keys| hotkey_text(&keys)).as_deref(),
             Some("Ctrl + Shift + Page Up")
         );
+        let shifted = Held { control: true, shift: true, ..Held::default() };
+        assert_eq!(hotkey_from(shifted, "!").as_deref(), Some("ctrl+shift+Digit1"));
+        assert_eq!(hotkey_from(shifted, "1").as_deref(), Some("ctrl+shift+Digit1"));
+        assert_eq!(shifted.text(), "Ctrl + Shift");
+        let print = hotkey_from(Held::default(), "printscreen").unwrap();
+        assert_eq!((print.as_str(), hotkey_text(&print).as_str()), (PRINT_SCREEN, "Print Screen"));
+        assert_eq!(hotkey_from(Held::default(), "print").as_deref(), Some(PRINT_SCREEN));
+        assert_eq!(hotkey_from(held, "pause").map(|keys| keys.ends_with("+Pause")), Some(true));
         assert_eq!(hotkey_from(Held::default(), "space"), None, "it is needed to write");
         assert_eq!(hotkey_from(held, "tab"), None);
     }

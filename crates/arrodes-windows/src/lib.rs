@@ -23,6 +23,7 @@ mod shell;
 mod sound;
 mod speaker;
 mod transcoder;
+mod typing;
 mod watch;
 
 mod window;

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use arrodes_common::tray::{self, Bar};
 use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayLine, TrayMenus, TrayState, IN_TRAY};
-use arrodes_core::settings::{Deed, Hotkeys};
+use arrodes_core::settings::{Deed, Held, Hotkeys};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
@@ -16,6 +16,8 @@ use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+
+use crate::typing::{self, Typing};
 
 /// How often it is looked whether the taskbar became dark or light.
 const LOOKED_AT: Duration = Duration::from_secs(2);
@@ -71,6 +73,8 @@ pub struct WindowsShell {
     hotkeys: Vec<(HotKey, Deed)>,
     /// While Escape is asked for.
     escape: Option<HotKey>,
+    /// While a new hotkey is typed.
+    typing: Option<Typing>,
     tray: Option<(TrayIcon, Menus)>,
     state: TrayState,
     /// The taskbar the icon was made for, and when that was last looked at.
@@ -86,6 +90,7 @@ impl WindowsShell {
             manager,
             hotkeys: Vec::new(),
             escape: None,
+            typing: None,
             tray: None,
             state: TrayState::default(),
             bar: (bar(), Instant::now()),
@@ -139,6 +144,22 @@ impl Shell for WindowsShell {
             // one that was just set is there already, which the system answers with an error that means nothing
             let _ = if rest { self.manager.unregister(*hotkey) } else { self.manager.register(*hotkey) };
         }
+        // without it the usual keys are still heard by the window
+        self.typing = rest.then(Typing::listen).and_then(|typing| {
+            typing.map_err(|error| arrodes_core::log::note(format_args!("the keys are not heard: {error}"))).ok()
+        });
+    }
+
+    fn typed_key(&mut self) -> Option<(Held, &'static str)> {
+        self.typing.as_ref()?.next()
+    }
+
+    fn has_print_screen_itself(&self) -> bool {
+        typing::has_print_screen_itself()
+    }
+
+    fn take_print_screen(&mut self, take: bool) -> PortResult<()> {
+        typing::take_print_screen(take)
     }
 
     fn set_menus(&mut self, menus: TrayMenus) -> PortResult<()> {
