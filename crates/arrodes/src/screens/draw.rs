@@ -36,6 +36,8 @@ use crate::studio::Studio;
 
 /// How far the view goes: a quarter of the real size up to four times of it.
 const ZOOMS: (f32, f32) = (0.25, 4.0);
+/// The bar with every look, colour and size needs so many times the width of a page.
+const WIDE: f32 = 1.2;
 /// From one line of the grid to the next, in pixels of the picture.
 const GRID: f64 = 20.0;
 
@@ -102,6 +104,8 @@ pub struct DrawScreen {
     moved: Option<(f32, f32)>,
     /// Where the drawing is seen in the window, as it was drawn last.
     pub(super) room: Bounds<Pixels>,
+    /// From here on every tool has its place in the window.
+    wide: Pixels,
     view: View,
     /// How many pixels of the screen one of the interface is: 1.5 at 150%.
     scale: f32,
@@ -161,6 +165,11 @@ impl Drawn for DrawScreen {
     /// In a window everything about a mark stands at its right.
     fn has_details(&self) -> bool {
         self.has_file()
+    }
+
+    /// How far the room for the drawing reaches does not depend on the tools at its left, so it cannot go back and forth.
+    fn is_narrow(&self) -> bool {
+        self.has_file() && self.room.right() > Pixels::ZERO && self.room.right() < self.wide
     }
 
     fn touched(&mut self, cx: &mut Context<'_, Self>) {
@@ -223,6 +232,7 @@ impl DrawScreen {
             zoom: None,
             moved: None,
             room: Bounds::default(),
+            wide: Look::of(cx).part.window_page_width * WIDE,
             view: View { origin: (0.0, 0.0), zoom: 1.0 },
             scale: 1.0,
             drag: None,

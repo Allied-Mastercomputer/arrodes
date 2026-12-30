@@ -21,7 +21,8 @@ Known faults: #2
 - Save in the picture editor makes a picture of everything on the sheet that anybody can open, and no longer a file of this app
 - Save as asks the system for the name and the folder
 - A drawing with layers that is copied or dragged out of the Library goes out as a PNG
-- The bar over the picture editor has one row in a narrow window, and the picture no longer jumps when a mark is chosen
+- The picture no longer jumps when a mark is chosen in a narrow window. The bar above has one row at any width, and what finds no
+  room there is in a list, in a card or under "More tools"
 
 ### Changed
 - The main window stays open while a picture is taken, and comes back after a recording. Only the person closes it

@@ -1,11 +1,12 @@
 //! The tools and bars around the drawing.
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, Icon, Look, Segmented, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator, WindowBar,
+    Button, Chip, ChipGroup, Icon, Look, Menu, MenuItem, Segmented, Tone, ToolButton, Toolbar, ToolbarNote,
+    ToolbarSeparator, WindowBar,
 };
 use arrodes_core::drawing::hand::{Catching, PenTool, Tool};
 use arrodes_core::drawing::work::Work;
-use gpui_kit::{div, AnyElement, Context, IntoElement, ParentElement, Styled};
+use gpui_kit::{div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled};
 
 use super::{DrawEvent, DrawScreen, Place};
 use crate::screens::support::{act, change, hint};
@@ -65,11 +66,54 @@ impl DrawScreen {
             .child(tool(Tool::Sign));
         let rest = [Tool::Fill, Tool::Pipette, Tool::Hide, Tool::Stress, Tool::Crop];
         let row = div().flex().flex_none().items_start().gap(Look::of(cx).density.inline_gap);
+        if self.is_narrow() {
+            let unfold = act(cx, |screen: &mut Self, _, cx| {
+                screen.open = (screen.open != Some(Open::Tools)).then_some(Open::Tools);
+                cx.notify();
+            });
+            let (hand, unfolded) = (&self.work.hand, self.open == Some(Open::Tools));
+            let inside = rest.contains(&hand.tool()) || hand.tool() == Tool::Pen && hand.looks.pen != PenTool::Pen;
+            let more =
+                ToolButton::new("more-tools", Icon::Ellipsis, words.more_tools(), unfold).pressed(unfolded || inside);
+            let few = Toolbar::new()
+                .upright()
+                .child(tool(Tool::Choose))
+                .child(tool(Tool::View))
+                .child(pen(PenTool::Pen))
+                .children([Tool::Shape, Tool::Arrow, Tool::Text, Tool::Sign].map(tool))
+                .child(more);
+            let menu = unfolded.then(|| {
+                let place = div().absolute().left_full().bottom_0().pl(Look::of(cx).density.row_gap);
+                gpui_kit::deferred(place.child(div().occlude().child(self.other_tools(&rest, words, cx))))
+            });
+            return row.relative().child(few).children(menu);
+        }
         if low {
             row.child(first).child(Toolbar::new().upright().children(rest.map(tool)))
         } else {
             row.child(first.child(tools::rule(true)).children(rest.map(tool)))
         }
+    }
+
+    /// The tools that are used less, by their names.
+    fn other_tools(&self, rest: &[Tool], words: Words, cx: &Context<'_, Self>) -> Menu {
+        let hand = &self.work.hand;
+        let pens = [PenTool::Highlighter, PenTool::Eraser].map(|which| {
+            let (icon, name) = tools::pen_name(which, words);
+            let take = act(cx, move |screen: &mut Self, _, cx| {
+                screen.work.hand.looks.pen = which;
+                Drawn::take(screen, Tool::Pen, cx);
+            });
+            MenuItem::new(name, name, take).icon(icon).checked(hand.tool() == Tool::Pen && hand.looks.pen == which)
+        });
+        let others = rest.iter().map(|tool| {
+            let (icon, name) = tools::group(*tool, words);
+            let tool = *tool;
+            let take = act(cx, move |screen: &mut Self, _, cx| Drawn::take(screen, tool, cx));
+            MenuItem::new(name, name, take).icon(icon).checked(hand.tool() == tool)
+        });
+        let others: Vec<MenuItem> = others.collect();
+        Menu::new().children(pens).children(others)
     }
 
     /// Fewer of them, beside the place where a picture was just taken.
@@ -126,7 +170,9 @@ impl DrawScreen {
         };
         // the colours open below the colours, the menu below its button
         let left = self.open == Some(Open::Colour);
-        let open = tools::beside(self, words, cx);
+        let details =
+            (self.open == Some(Open::More) && self.is_narrow()).then(|| self.details_card(words, cx)).flatten();
+        let open = details.or_else(|| tools::beside(self, words, cx));
         div()
             .relative()
             .min_w_0()
@@ -148,7 +194,7 @@ impl DrawScreen {
         });
         let panel = ToolButton::new("panel", Icon::PanelRight, words.arrange(), open).pressed(self.panel);
         // everything about one mark takes the place of the panel, so there is nothing to open then
-        let panel = (self.open != Some(Open::More)).then(|| Toolbar::new().child(panel));
+        let panel = (self.open != Some(Open::More) || self.is_narrow()).then(|| Toolbar::new().child(panel));
         div()
             .flex()
             .w_full()
@@ -213,12 +259,17 @@ impl DrawScreen {
             Chip::new("rulers", words.rulers(), self.rulers, rulers).icon(Icon::Ruler).into_any_element(),
             hint(note, cx).into_any_element(),
         ];
+        let narrow = self.is_narrow();
+        let looking = looking.into_iter().take(if narrow { 5 } else { 7 });
         let pin = act(cx, |screen: &mut Self, _, cx| cx.emit(DrawEvent::Pin(screen.work.clone())));
         let save = act(cx, |screen: &mut Self, _, cx| screen.save(false, cx));
         let copy = act(cx, |screen: &mut Self, _, cx| screen.copy(cx));
         WindowBar::bottom()
             .children(looking)
-            .end(button("pin", words.keep_on_top(), Icon::Pin, Tone::Secondary).on_click(pin))
+            .end({
+                let button = button("pin", words.keep_on_top(), Icon::Pin, Tone::Secondary);
+                if narrow { button.icon_only(Icon::Pin) } else { button }.on_click(pin)
+            })
             .end(button("save", words.save(), Icon::Download, Tone::Secondary).on_click(save))
             .end(button("copy", words.copy(), Icon::Copy, Tone::Accent).on_click(copy))
     }

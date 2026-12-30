@@ -2999,6 +2999,16 @@ fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
             user.types(drawing, letter);
             assert_eq!(room(&mut user), before, "{letter} in hand, narrow: {narrow}");
         }
+        // every tool can be reached, those that have no place of their own through the menu
+        if narrow {
+            for (menu, tool) in [("More tools", "Highlighter"), ("More tools", "Crop"), ("Choose and move", "Text")] {
+                user.presses(drawing, menu);
+                user.presses(drawing, tool);
+                assert_eq!(room(&mut user), before, "{tool} was taken");
+            }
+        } else {
+            user.presses(drawing, "Highlighter");
+        }
         let (middle, way) = (before.center(), before.size.width / 16.0);
         for letter in ["r", "a", "n"] {
             user.types(drawing, letter);
@@ -3008,6 +3018,7 @@ fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
             user.presses(drawing, "Everything about this mark");
             user.presses(drawing, "Remove");
             assert!(!user.can_press(drawing, "Remove"), "{letter} is gone, and the button keeps its place");
+            assert_eq!(room(&mut user), before);
         }
     }
 }

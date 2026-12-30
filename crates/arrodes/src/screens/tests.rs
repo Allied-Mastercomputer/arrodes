@@ -269,6 +269,11 @@ fn draw_all(album: &mut Album) {
         cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx))
     });
     let s = studio.clone();
+    album.take("03-draw-narrowest", size(page_size.width * 0.8, page_size.height), |window, cx| {
+        let s = s.clone();
+        cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx))
+    });
+    let s = studio.clone();
     album.take("03-draw-narrow", page_size, |window, cx| {
         cx.new(|cx| {
             let mut screen = draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx);

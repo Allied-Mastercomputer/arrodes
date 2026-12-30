@@ -917,7 +917,11 @@ impl Desk {
             return;
         }
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open_titled(Slot::Files, Self::workshop(cx), cx, move |window, cx| {
+        // it goes on with less room than a page has: what finds no place there is folded away
+        let least = Look::of(cx).part;
+        let least = size(least.window_page_width * 0.8, least.window_page_height);
+        let options = WindowOptions { window_min_size: Some(least), ..Self::workshop(cx) };
+        self.open_titled(Slot::Files, options, cx, move |window, cx| {
             let screen = cx.new(|cx| FilesScreen::new(studio, cx));
             let own = screen.downgrade();
             let new = desk.update(cx, |desk: &mut Self, _| {

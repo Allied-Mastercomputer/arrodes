@@ -20,7 +20,7 @@ use super::bars::RATIOS;
 use super::{Drag, DrawScreen, Place};
 use crate::screens::ink;
 use crate::screens::support::{act, change, everywhere, hint, Titled};
-use crate::screens::tools::Open;
+use crate::screens::tools::{Drawn, Open};
 use crate::words::Words;
 
 /// A part of a picture is never cut smaller than this.
@@ -392,7 +392,9 @@ impl DrawScreen {
             .gap(d.row_gap)
             .child(upper)
             .child(div().flex().flex_1().min_h_0().items_start().gap(d.row_gap).child(tools).child(seen));
-        let panel = match self.details(words, cx).filter(|_| self.open == Some(Open::More)) {
+        // where it is narrow, everything about a mark lies over the drawing
+        let beside = self.open == Some(Open::More) && !self.is_narrow();
+        let panel = match self.details(words, cx).filter(|_| beside) {
             Some(details) => Some(details),
             None => self.panel.then(|| self.side_panel(words, window, cx)),
         };

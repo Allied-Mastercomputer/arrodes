@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, NumberField, SizePicker, SliderRow,
-    Swatches, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarRule, ToolbarSeparator,
+    Button, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, NumberField, Select, SizePicker,
+    SliderRow, Swatches, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarRule, ToolbarSeparator,
 };
 use am_tokens::window::PENS as INKS;
 use arrodes_core::drawing::align::{Axis, Edge};
@@ -36,6 +36,8 @@ const EMOJI: [&str; 8] = ["👀", "👍", "👎", "✅", "❌", "⚠️", "🔥"
 pub enum Open {
     More,
     Colour,
+    /// The tools that have no place of their own in a narrow window.
+    Tools,
 }
 
 /// A screen on which is drawn.
@@ -59,6 +61,11 @@ pub trait Drawn: Sized + 'static {
     /// Whether the window is large enough for a list of the usual sizes; else they are typed or gone through step by step.
     fn lists_sizes(&self) -> bool {
         true
+    }
+    /// Whether the bar has no room for every look and every colour side by side: then it shows the one that is used, and the others
+    /// when they are asked for.
+    fn is_narrow(&self) -> bool {
+        false
     }
     /// Something was drawn or changed.
     fn touched(&mut self, cx: &mut Context<'_, Self>);
@@ -312,7 +319,7 @@ fn reshaped(kind: &Kind, to: ShapeTool) -> Kind {
 }
 
 /// A group of tools: its icon and its name.
-fn group(tool: Tool, words: Words) -> (Icon, &'static str) {
+pub fn group(tool: Tool, words: Words) -> (Icon, &'static str) {
     match tool {
         Tool::Choose => (Icon::Pointer, words.choose_and_move()),
         Tool::View => (Icon::Hand, words.move_the_view()),
@@ -337,12 +344,16 @@ pub fn tool<T: Drawn>(view: &T, tool: Tool, words: Words, cx: &Context<'_, T>) -
 }
 
 /// One of the pens, as a tool of its own.
-pub fn pen<T: Drawn>(view: &T, which: PenTool, words: Words, cx: &Context<'_, T>) -> ToolButton {
-    let (icon, name) = match which {
+pub fn pen_name(which: PenTool, words: Words) -> (Icon, &'static str) {
+    match which {
         PenTool::Pen => (Icon::Pen, words.pen()),
         PenTool::Highlighter => (Icon::Highlighter, words.highlighter()),
         PenTool::Eraser => (Icon::Eraser, words.eraser()),
-    };
+    }
+}
+
+pub fn pen<T: Drawn>(view: &T, which: PenTool, words: Words, cx: &Context<'_, T>) -> ToolButton {
+    let (icon, name) = pen_name(which, words);
     let take = act(cx, move |view: &mut T, _, cx| {
         view.hand_mut().looks.pen = which;
         view.take(Tool::Pen, cx);
@@ -385,7 +396,13 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
             let (to, writer) = (*to, view.writer());
             view.edit(|hand| about.relook(hand, to, &*writer), cx);
         });
-        bar.child(ChipGroup::new("look", looks, about.chosen(hand), relook))
+        let chosen = about.chosen(hand);
+        if view.is_narrow() {
+            let width = Look::of(cx).part.field_narrow;
+            bar.child(div().flex_none().w(width).child(Select::new("look", looks, chosen, relook)))
+        } else {
+            bar.child(ChipGroup::new("look", looks, chosen, relook))
+        }
     };
     let emoji = match one.map(|mark| &mark.kind) {
         Some(Kind::Sign { sign: Sign::Emoji(emoji), .. }) => Some(emoji.clone()),
@@ -394,46 +411,37 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
     };
     let erases = about == About::Pen && one.is_none() && hand.looks.pen == PenTool::Eraser;
     if let Some(emoji) = emoji {
-        let chosen = EMOJI.iter().position(|other| **other == emoji).unwrap_or(EMOJI.len());
-        let pick = change(cx, |view: &mut T, to: &usize, _, cx| {
-            let (emoji, writer) = (EMOJI[*to].to_owned(), view.writer());
-            view.edit(
-                |hand| {
-                    hand.looks.emoji.clone_from(&emoji);
-                    hand.relook(
-                        |kind| {
-                            if let Kind::Sign { sign, .. } = kind {
-                                *sign = Sign::Emoji(emoji.clone());
-                            }
-                        },
-                        &*writer,
-                    );
-                },
-                cx,
-            );
-        });
-        bar = bar.child(ToolbarSeparator).child(ChipGroup::new("emoji", EMOJI, chosen, pick));
+        bar = bar.child(ToolbarSeparator).child(all_emoji(&emoji, cx));
     } else if about.has_colour() && !erases {
         let known = colours().iter().position(|other| *other == style.colour);
         let names = words.colours();
-        let swatches: Vec<(SharedString, Hsla)> =
+        let mut swatches: Vec<(SharedString, Hsla)> =
             colours().into_iter().zip(names).map(|(of, name)| (name.into(), colour(of, 1.0))).collect();
-        let pick = change(cx, |view: &mut T, to: &usize, _, cx| {
-            let colour = colours()[*to];
-            view.restyle(|style| style.colour = colour, cx);
+        let narrow = view.is_narrow();
+        if narrow {
+            let name = known.map_or(words.own_colour().into(), |at| swatches[at].0.clone());
+            swatches = vec![(name, colour(style.colour, 1.0))];
+        }
+        let pick = change(cx, move |view: &mut T, to: &usize, _, cx| {
+            // the only one there is in use already
+            if !narrow {
+                let colour = colours()[*to];
+                view.restyle(|style| style.colour = colour, cx);
+            }
         });
         let own = act(cx, |view: &mut T, _, cx| toggle(view, Open::Colour, cx));
-        let own = ToolButton::new("own-colour", Icon::Palette, words.own_colour(), own)
+        let name = if narrow { words.other_colours() } else { words.own_colour() };
+        let own = ToolButton::new("own-colour", Icon::Palette, name, own)
             .pressed(open == Some(Open::Colour) || known.is_none());
         bar = bar
             .child(ToolbarSeparator)
-            .child(Swatches::new(swatches, known.unwrap_or(INKS.len()), pick))
+            .child(Swatches::new(swatches, if narrow { 0 } else { known.unwrap_or(INKS.len()) }, pick))
             .children(view.mixes_colours().then_some(own));
         if about != About::Fill {
             let worded = matches!(about, About::Text | About::Sign);
             bar = bar
                 .child(ToolbarSeparator)
-                .children((!worded).then(|| thickness(&style, cx)))
+                .children((!worded && !narrow).then(|| thickness(&style, cx)))
                 .child(size_in_numbers(view.lists_sizes(), worded, &style, words, cx));
         }
     }
@@ -455,6 +463,28 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
             .child(ToolButton::new("more", icon, name, more).pressed(open == Some(Open::More)).disabled(nothing));
     }
     all
+}
+
+fn all_emoji<T: Drawn>(now: &str, cx: &Context<'_, T>) -> ChipGroup {
+    let chosen = EMOJI.iter().position(|other| *other == now).unwrap_or(EMOJI.len());
+    let pick = change(cx, |view: &mut T, to: &usize, _, cx| {
+        let (emoji, writer) = (EMOJI[*to].to_owned(), view.writer());
+        view.edit(
+            |hand| {
+                hand.looks.emoji.clone_from(&emoji);
+                hand.relook(
+                    |kind| {
+                        if let Kind::Sign { sign, .. } = kind {
+                            *sign = Sign::Emoji(emoji.clone());
+                        }
+                    },
+                    &*writer,
+                );
+            },
+            cx,
+        );
+    });
+    ChipGroup::new("emoji", EMOJI, chosen, pick)
 }
 
 fn toggle<T: Drawn>(view: &mut T, what: Open, cx: &mut Context<'_, T>) {
@@ -527,6 +557,7 @@ pub fn beside<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Opti
     let content = match open {
         Open::More => more(view, words, cx)?.into_any_element(),
         Open::Colour => own_colour(view, words, cx).into_any_element(),
+        Open::Tools => return None,
     };
     Some(div().occlude().w(width).child(content).into_any_element())
 }
@@ -603,12 +634,24 @@ fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Floating
     let clear = ((1.0 - style.opacity) / 0.9) as f32;
     let look = Look::of(cx);
     let pipette = act(cx, |view: &mut T, _, cx| view.take(Tool::Pipette, cx));
-    FloatingCard::new(words.own_colour(), "").action(
+    // those that found no room in the bar
+    let all = view.is_narrow().then(|| {
+        let pick = change(cx, |view: &mut T, to: &usize, _, cx| {
+            let colour = colours()[*to];
+            view.restyle(|style| style.colour = colour, cx);
+        });
+        let known = colours().iter().position(|other| *other == style.colour);
+        let names = colours().into_iter().zip(words.colours()).map(|(of, name)| (name.into(), colour(of, 1.0)));
+        Swatches::new(names.collect(), known.unwrap_or(INKS.len()), pick)
+    });
+    let title = if view.is_narrow() { words.colour() } else { words.own_colour() };
+    FloatingCard::new(title, "").action(
         div()
             .flex()
             .flex_col()
             .w_full()
             .gap(look.density.section_gap)
+            .children(all)
             .child(part("hue", words.colour(), now.h, 360.0, |colour, to| colour.h = to))
             .child(part("strength", words.strength(), now.s, 100.0, |colour, to| colour.s = to))
             .child(part("lightness", words.lightness(), now.l, 100.0, |colour, to| colour.l = to))

@@ -232,6 +232,8 @@ words! {
     the_file: "File", "The file";
     new_picture: "Ảnh mới", "New picture";
     new_video: "Video mới", "New video";
+    more_tools: "Công cụ khác", "More tools";
+    other_colours: "Màu khác", "Other colours";
     other_ways_to_start: "Cách khác để bắt đầu", "Other ways to start";
     record_a_video: "Quay video", "Record a video";
     what_was_copied: "Từ ảnh đã copy", "From the clipboard";

@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use allied_gpui::{
-    Button, Chip, Icon, Look, Note, NoteTone, NumberField, OptionList, OptionRow, PanelSide, Segmented, Select,
-    SliderRow, Styling, Swatches, Switch, Tone, WindowPanel,
+    Button, Chip, FloatingCard, Icon, Look, Note, NoteTone, NumberField, OptionList, OptionRow, PanelSide, Segmented,
+    Select, SliderRow, Styling, Swatches, Switch, Tone, WindowPanel,
 };
 use arrodes_core::drawing::hand::Hand;
 use arrodes_core::drawing::join::Way;
@@ -109,10 +109,6 @@ impl DrawScreen {
             .child(
                 Button::new("close-details", words.close()).icon_only(Icon::Close).tone(Tone::Ghost).on_click(close),
             );
-        let mut rows = self.own_rows(id, mark, words, cx);
-        rows.extend(Self::common_rows(mark, words, cx));
-        rows.extend(self.place_rows(mark, words, cx));
-        rows.push(Self::order_row(words, cx));
         let rows = div()
             .id("details")
             .flex()
@@ -121,8 +117,37 @@ impl DrawScreen {
             .min_h_0()
             .overflow_y_scroll()
             .gap(look.density.section_gap)
-            .children(rows);
+            .children(self.about(id, mark, words, cx));
         Some(WindowPanel::new(PanelSide::End).child(head).child(rows))
+    }
+
+    fn about(&self, id: Id, mark: &Mark, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let mut rows = self.own_rows(id, mark, words, cx);
+        rows.extend(Self::common_rows(mark, words, cx));
+        rows.extend(self.place_rows(mark, words, cx));
+        rows.push(Self::order_row(words, cx));
+        rows
+    }
+
+    /// The same over the drawing, where a panel beside it would leave it no room.
+    pub(super) fn details_card(&mut self, words: Words, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        self.typefaces();
+        let look = Look::of(cx);
+        let (id, mark) = self.work.hand.sheet.only_chosen()?;
+        let close = act(cx, |screen: &mut Self, _, cx| {
+            screen.open = None;
+            cx.notify();
+        });
+        let rows = div()
+            .id("details-card")
+            .flex()
+            .flex_col()
+            .max_h(self.room.size.height * 0.75)
+            .overflow_y_scroll()
+            .gap(look.density.section_gap)
+            .children(self.about(id, mark, words, cx));
+        let card = FloatingCard::new(called(&mark.kind, words), "").on_close(words.close(), close).child(rows);
+        Some(card.into_any_element())
     }
 
     /// What only this kind of mark has.
