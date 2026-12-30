@@ -16,6 +16,10 @@ arrodes-core.workspace = true
 am-tokens.workspace = true
 fs4 = "1"
 getrandom = "0.4"
+jiff = "0.2"
+tracing.workspace = true
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "tracing-log"] }
 tiny_http = { version = "0.12", default-features = false }
 zip = { version = "6", default-features = false, features = ["deflate"] }
 

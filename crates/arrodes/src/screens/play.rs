@@ -138,7 +138,7 @@ impl Player {
                     Err(error) => {
                         // one that was seen before has only come to its end: the sound may be a little longer than the pictures
                         if player.picture.is_none() {
-                            arrodes_core::log::note(format_args!("a video is not played here: {error}"));
+                            tracing::warn!("a video is not played here: {error}");
                             (player.playing, player.sound, player.foreign) = (None, None, true);
                         }
                     }

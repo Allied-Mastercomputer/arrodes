@@ -87,11 +87,7 @@ impl Studio {
                 })
             }
             Choice::Tab(browser) => {
-                arrodes_core::log::note(format_args!(
-                    "record a tab of {}, {} windows open",
-                    browser.name,
-                    browser.windows.len()
-                ));
+                tracing::info!("record a tab of {}, {} windows open", browser.name, browser.windows.len());
                 self.recording.browser = Some(browser);
                 main.map(|monitor| self.plan_for(monitor, monitor.area, 0))
             }
@@ -179,7 +175,7 @@ impl Studio {
     /// Shows or takes away the tools for drawing on the screen while it is recorded.
     pub fn set_drawing(&mut self, on: bool, cx: &mut Context<'_, Self>) {
         self.recording.draws = on && self.can_draw() && self.drawing_place().is_some();
-        arrodes_core::log::note(format_args!("draw on the screen: asked {on}, open {}", self.recording.draws));
+        tracing::info!("draw on the screen: asked {on}, open {}", self.recording.draws);
         if !self.recording.draws {
             self.draw_over(None);
         }
@@ -356,7 +352,7 @@ impl Studio {
         for range in camera.controls() {
             let value = if range.automatic.is_some() { None } else { Some(range.usual) };
             if let Err(error) = camera.set(range.control, value) {
-                arrodes_core::log::note(format_args!("{:?}: {error}", range.control));
+                tracing::warn!("{:?}: {error}", range.control);
             }
         }
         self.change_tuning(|tuning| tuning.values.clear(), cx);
@@ -379,7 +375,7 @@ impl Studio {
             if let Some(value) = tuning.values.get(&CameraTuning::key(range.control)) {
                 let value = (*value).clamp(range.least, range.most);
                 if let Err(error) = camera.set(range.control, Some(value)) {
-                    arrodes_core::log::note(format_args!("{:?}: {error}", range.control));
+                    tracing::warn!("{:?}: {error}", range.control);
                 }
             }
         }

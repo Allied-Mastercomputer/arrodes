@@ -174,7 +174,7 @@ fn rect_of(window: HWND) -> Option<RECT> {
 pub fn bring_back_lost() {
     let Ok(text) = std::fs::read_to_string(note()) else { return };
     if let Some(before) = Before::from_text(&text) {
-        arrodes_core::log::note("a hidden window is brought back");
+        tracing::info!("a hidden window is brought back");
         before.bring_back();
     }
     let _ = std::fs::remove_file(note());

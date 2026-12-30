@@ -292,7 +292,7 @@ fn listen(source: &Source, from: &Origin, wish: &Wish, stop: &AtomicBool) -> Res
         if asked.elapsed() >= DEVICE {
             asked = Instant::now();
             if device.as_ref().is_some_and(|(direction, id)| used_now(*direction).is_some_and(|now| now != *id)) {
-                arrodes_core::log::note("Windows uses another sound device, and so does the recording");
+                tracing::info!("Windows uses another sound device, and so does the recording");
                 break;
             }
         }

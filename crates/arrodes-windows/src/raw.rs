@@ -172,7 +172,7 @@ fn record_camera(path: &Path, face: &Mutex<Option<Face>>, now: &AtomicI64, over:
                     encoder = Some((made, size));
                 }
                 Err(error) => {
-                    arrodes_core::log::note(format_args!("the camera cannot be recorded: {error}"));
+                    tracing::warn!("the camera cannot be recorded: {error}");
                     return;
                 }
             }
@@ -188,14 +188,14 @@ fn record_camera(path: &Path, face: &Mutex<Option<Face>>, now: &AtomicI64, over:
         let mut pixels = picture.into_bgra();
         flip_rows(&mut pixels, size.0);
         if let Err(error) = encoder.frame(Arc::new(pixels), at) {
-            arrodes_core::log::note(format_args!("the camera is not recorded any more: {error}"));
+            tracing::warn!("the camera is not recorded any more: {error}");
             return;
         }
         last = at;
     }
     if let Some((encoder, _)) = encoder {
         if let Err(error) = encoder.finish() {
-            arrodes_core::log::note(format_args!("the camera's part was not completed: {error}"));
+            tracing::warn!("the camera's part was not completed: {error}");
         }
     }
 }

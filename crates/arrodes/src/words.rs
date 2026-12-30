@@ -102,6 +102,7 @@ words! {
     system_short: "Máy", "System";
     too_long: "Dài quá để còn đọc được chữ. Hãy cắt bớt", "Too long to stay readable. Trim it first";
     show_folder: "Mở thư mục", "Open the folder";
+    show_logs: "Mở thư mục log", "Open the log folder";
     record_another: "Quay video khác", "Record another";
     keep_recording_steps: "Ghi thêm", "Record more";
     with_machine: "Kèm thông tin máy", "Add details of this machine";
@@ -1209,6 +1210,7 @@ impl Words {
             entry(self.library(), Call::Library),
             entry(self.show_folder(), Call::Folder),
             entry(self.settings(), Call::Settings),
+            entry(self.show_logs(), Call::Logs),
             TrayLine::Between,
             entry(self.quit(), Call::Quit),
         ];

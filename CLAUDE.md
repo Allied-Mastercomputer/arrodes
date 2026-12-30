@@ -50,6 +50,11 @@ cargo deny check
   it in `Studio::work`.
 - **Coordinates**: the core and the ports use physical desktop pixels (`Area`, may be negative); only `screens/place.rs`
   converts them for GPUI.
+- **Log**: `tracing` with facts as fields (`tracing::debug!(?slot, ?area, "window opened")`), written by `arrodes-common/src/log.rs`.
+  `error` for what the person loses, `warn` for what was refused or went another way, `info` for what was asked for, `debug` for
+  steps, `trace` for what comes many times a second. A refusal of the system is never dropped in silence. No typed text, no
+  titles of other programs.
+- **New windows** are opened unseen and shown by the desk once they were drawn in their place (`Desk::unveil`).
 - **Texts**: every one is an entry in `words.rs`, Vietnamese then English.
 
 ## Enforced by lint

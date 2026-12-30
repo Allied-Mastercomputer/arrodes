@@ -38,20 +38,21 @@ fn main() {
     backend::choose_windows();
     // a second copy only calls the first one to the front
     let Some(first) = backend::FirstCopy::claim() else { return };
+    arrodes_common::log::start(&backend::logs(), env!("CARGO_PKG_VERSION"));
     let in_tray = std::env::args().any(|argument| argument == IN_TRAY);
     gpui_kit::application().with_assets(brand::Assets).run(move |cx| {
         cx.set_quit_mode(QuitMode::Explicit);
+        cx.on_app_quit(|_| async { arrodes_common::log::end() }).detach();
         if let Err(error) = allied_gpui::init(cx) {
             // the letters of the system stand in for those of the design
-            eprintln!("Arrodes: {error}");
+            tracing::error!(%error, "the letters of the design cannot be used");
         }
         let (settings, pictures, videos) = backend::folders();
-        arrodes_core::log::start(&settings);
-        arrodes_core::log::note(concat!("Arrodes ", env!("CARGO_PKG_VERSION")));
         #[cfg(windows)]
         backend::stand_firm();
         backend::log_memory();
-        let places = studio::Places { settings, pictures, videos, machine: backend::machine() };
+        let places = studio::Places { settings, pictures, videos, logs: backend::logs(), machine: backend::machine() };
+        tracing::info!(machine = places.machine, in_tray, "the machine");
         match SystemShell::new(first) {
             Ok(shell) => {
                 let system = backend::system();
@@ -66,7 +67,7 @@ fn main() {
                 cx.set_global(Running(desk));
             }
             Err(error) => {
-                eprintln!("Arrodes: {error}");
+                tracing::error!(%error, "the app cannot start: no hotkeys and no tray");
                 cx.quit();
             }
         }

@@ -203,6 +203,8 @@ pub struct Places {
     /// Used when the person has chosen no folder.
     pub pictures: PathBuf,
     pub videos: PathBuf,
+    /// Where the log of the app is kept.
+    pub logs: PathBuf,
     pub machine: String,
 }
 
@@ -379,9 +381,7 @@ impl Studio {
             // the system knows a program by its place, and a new version may lie in another one
             let set = studio.shell.set_open_at_login(true);
             if let Err(error) = set {
-                arrodes_core::log::note(format_args!(
-                    "the start with the system still opens the program of before: {error}"
-                ));
+                tracing::warn!("the start with the system still opens the program of before: {error}");
             }
         }
         studio.menus = studio.words().tray(&studio.settings, false);
@@ -480,7 +480,7 @@ impl Studio {
 
     /// Starts a picture or a video from the source that is set. While a count runs, it ends the count instead.
     pub fn begin(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
-        arrodes_core::log::note(format_args!("begin {purpose:?}"));
+        tracing::info!("begin {purpose:?}");
         if self.counting.is_some() {
             self.end_count(cx);
             return;
@@ -511,7 +511,7 @@ impl Studio {
             cx.emit(StudioEvent::PickingEnded(PickingEnd::Cancelled));
             return;
         };
-        arrodes_core::log::note(format_args!("captured {} x {}", desktop.width, desktop.height));
+        tracing::info!("captured {} x {}", desktop.width, desktop.height);
         let moments = purpose == Purpose::Moments;
         let source = match self.settings.source {
             _ if moments => Source::Region,
@@ -520,7 +520,7 @@ impl Studio {
             source => source,
         };
         let windows = self.system.screen.windows();
-        arrodes_core::log::note(format_args!("{} windows", windows.len()));
+        tracing::info!("{} windows", windows.len());
         let picking = Picking { purpose, source, shot: Arc::new(shot), monitors, windows };
         let known = if moments { None } else { self.known_target(&picking) };
         self.picking = Some(picking.clone());
@@ -702,7 +702,7 @@ impl Studio {
             move || microphone.problem(chosen.as_deref()),
             |studio, problem, cx| {
                 if let Some(problem) = &problem {
-                    arrodes_core::log::note(format_args!("microphone: {problem}"));
+                    tracing::warn!("microphone: {problem}");
                 }
                 if std::mem::replace(&mut studio.mute, problem.is_some()) != problem.is_some() {
                     cx.emit(StudioEvent::SettingsChanged);
@@ -1620,7 +1620,7 @@ impl Studio {
                     match rescue_project(&system, &cut_off, folder) {
                         Ok(()) => rescued.push(folder.to_owned()),
                         Err(error) => {
-                            arrodes_core::log::note(format_args!("a recording could not be rescued: {error}"));
+                            tracing::warn!("a recording could not be rescued: {error}");
                             system.files.discard(folder)?;
                         }
                     }
@@ -1634,7 +1634,7 @@ impl Studio {
                         system.library.remove(&cut_off)?;
                     }
                     Err(error) => {
-                        arrodes_core::log::note(format_args!("a video could not be rescued: {error}"));
+                        tracing::warn!("a video could not be rescued: {error}");
                         system.files.discard(&cut_off)?;
                     }
                 }
@@ -1795,7 +1795,7 @@ impl Studio {
         // another program has to start; the windows do not wait for it
         let (files, path) = (self.system.files.clone(), path.to_owned());
         let job = move || {
-            arrodes_core::log::note("open a file or a folder with its program");
+            tracing::info!("open a file or a folder with its program");
             files.show(&path)
         };
         Self::work(cx, job, |_, shown, cx| {
@@ -1936,6 +1936,7 @@ impl Studio {
             cx.emit(StudioEvent::KeyTyped(held, key));
         }
         while let Some(call) = self.shell.next_call() {
+            tracing::info!(?call, "called");
             match call {
                 Call::Deed(deed) => self.perform(deed, cx),
                 Call::Open => cx.emit(StudioEvent::OpenRequested),
@@ -1945,6 +1946,10 @@ impl Studio {
                 Call::EditVideo => cx.emit(StudioEvent::EditVideoRequested),
                 Call::Folder => {
                     let folder = self.video_folder().to_owned();
+                    self.show(&folder, cx);
+                }
+                Call::Logs => {
+                    let folder = self.places.logs.clone();
                     self.show(&folder, cx);
                 }
                 // what was recorded so far is lost by both, so it is asked first

@@ -2180,6 +2180,64 @@ fn the_screen_does_not_jump_when_a_region_is_asked_for(cx: &mut TestAppContext) 
     assert_eq!(stands(&mut user, Slot::Frame), Some(whole));
 }
 
+/// The picking screens are put in their place unseen, and the main window stays until they are there.
+#[gpui_kit::test]
+fn the_screen_does_not_flicker_when_a_region_is_asked_for(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-no-flicker", cx, nothing_wrong);
+    let veiled = |user: &User<'_>| user.machine.veiled.lock().unwrap().clone();
+    let leaving = |user: &mut User<'_>| user.desk.read_with(user.cx, |desk, _| desk.leaving.len());
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Picture, cx));
+    user.cx.run_until_parked();
+    assert_eq!((veiled(&user).0.len(), leaving(&mut user)), (1, 1), "nothing has changed on the screen yet");
+    user.settle();
+    assert_eq!((veiled(&user).0.len(), leaving(&mut user)), (0, 0), "seen, also when no frame ever came");
+    user.sees(&["Pick(1)"]);
+    user.types(PICK, "escape");
+    user.sees(&["Home"]);
+    // given up before it was seen: the main window is there, and only once
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Picture, cx));
+    user.cx.run_until_parked();
+    user.studio.update(user.cx, Studio::cancel_picking);
+    user.settle();
+    user.sees(&["Home"]);
+    assert_eq!((user.cx.windows().len(), leaving(&mut user)), (1, 0));
+    // the last one is told of from inside of its own frame, when nothing else can reach its window
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Picture, cx));
+    user.cx.run_until_parked();
+    let (before, desk) = (veiled(&user), user.desk.clone());
+    let window = desk.read_with(user.cx, |desk, _| desk.windows[&PICK]);
+    let told = user.cx.update_window(window, |_, _, cx| desk.update(cx, |desk, cx| desk.is_drawn(PICK, cx)));
+    told.unwrap();
+    user.cx.run_until_parked();
+    assert_eq!((veiled(&user).0.len(), leaving(&mut user)), (before.0.len() - 1, 0), "seen without a wait");
+    user.types(PICK, "escape");
+    // with the keys there is no main window to wait for
+    let before = veiled(&user);
+    user.calls(Call::Deed(Deed::Picture));
+    let window = desk.read_with(user.cx, |desk, _| desk.windows[&PICK]);
+    let number = isize::try_from(window.window_id().as_u64() & 0xffff_ffff).unwrap();
+    let after = veiled(&user);
+    assert_eq!((after.0.contains(&number), after.1), (false, before.1 + 1), "it was veiled, and is seen");
+}
+
+/// A wait that belongs to a window that is gone does not uncover the one that came after it.
+#[gpui_kit::test]
+fn an_old_wait_leaves_a_new_window_alone(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-old-wait", cx, nothing_wrong);
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Picture, cx));
+    user.cx.run_until_parked();
+    let old = user.desk.read_with(user.cx, |desk, _| desk.veiled[&PICK].asked);
+    user.studio.update(user.cx, Studio::cancel_picking);
+    user.cx.run_until_parked();
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Picture, cx));
+    user.cx.run_until_parked();
+    user.desk.update(user.cx, |desk, cx| desk.is_late(PICK, old, cx));
+    assert!(user.desk.read_with(user.cx, |desk, _| desk.veiled.contains_key(&PICK)), "it is not drawn yet");
+    user.settle();
+    assert!(user.desk.read_with(user.cx, |desk, _| desk.veiled.is_empty()), "and seen in the end");
+    user.sees(&["Pick(1)"]);
+}
+
 // ---- choosing what is recorded ----
 
 #[gpui_kit::test]

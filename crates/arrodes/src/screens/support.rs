@@ -22,23 +22,27 @@ use super::place::{on_desktop, on_interface};
 use super::stack::Stack;
 
 /// A press that reaches the view.
+#[track_caller]
 pub fn act<T: 'static>(
     cx: &Context<'_, T>,
     f: impl Fn(&mut T, &mut Window, &mut Context<'_, T>) + 'static,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
-    let view = cx.weak_entity();
+    let (view, button) = (cx.weak_entity(), std::panic::Location::caller());
     move |window, cx| {
+        tracing::debug!(%button, "pressed");
         let _ = view.update(cx, |view, cx| f(view, window, cx));
     }
 }
 
 /// A new value that reaches the view.
+#[track_caller]
 pub fn change<T: 'static, V: ?Sized>(
     cx: &Context<'_, T>,
     f: impl Fn(&mut T, &V, &mut Window, &mut Context<'_, T>) + 'static,
 ) -> impl Fn(&V, &mut Window, &mut App) + 'static {
-    let view = cx.weak_entity();
+    let (view, field) = (cx.weak_entity(), std::panic::Location::caller());
     move |value, window, cx| {
+        tracing::trace!(%field, "changed");
         let _ = view.update(cx, |view, cx| f(view, value, window, cx));
     }
 }
@@ -225,7 +229,8 @@ pub fn keep_out(window: &Window, system: &System) {
 }
 
 /// Puts the content of an overlay exactly over its monitor. The interface puts such a window a little too high, and a picture of
-/// the screen in it would look as if the whole screen had jumped. It is shown with the keyboard when `active`.
+/// the screen in it would look as if the whole screen had jumped. It is shown with the keyboard when `active`, and then the
+/// interface shows it before it can be put right: such a window has to be veiled until then.
 pub fn cover_monitor(window: &Window, system: &System, monitor: &Monitor, active: bool, cx: &App) {
     if active {
         window.activate_window();
@@ -233,7 +238,14 @@ pub fn cover_monitor(window: &Window, system: &System, monitor: &Monitor, active
     if let Some(number) = number(window) {
         let (own_windows, area) = (system.own_windows.clone(), monitor.area);
         // after the window was shown, which is on its way since the line above
-        cx.foreground_executor().spawn(async move { own_windows.place(number, area) }).detach();
+        let settle = async move {
+            if active {
+                own_windows.place(number, area);
+            } else {
+                own_windows.show_quietly(number, area);
+            }
+        };
+        cx.foreground_executor().spawn(settle).detach();
     }
 }
 

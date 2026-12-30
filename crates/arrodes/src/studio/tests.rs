@@ -404,6 +404,7 @@ pub fn places_left(name: &str) -> Places {
         settings: folder.join("settings.toml"),
         pictures: folder.join("pictures"),
         videos: folder.join("videos"),
+        logs: folder.join("logs"),
         machine: "Test".into(),
     }
 }

@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-use crate::window::OutOfThePicture;
+use crate::window::{is_kept_out, OutOfThePicture};
 
 /// A window smaller than this is a helper of some program, not something a person picks.
 const SMALLEST_WINDOW: u32 = 40;
@@ -111,6 +111,14 @@ impl Screen for Desktop {
     fn front_title(&self) -> Option<String> {
         // SAFETY: the calls only read.
         let (window, own) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
+        if is_kept_out(window) {
+            // the main window waits for the picking screen, and the person means the program behind it
+            let mut handles: Vec<HWND> = Vec::new();
+            // SAFETY: as in `monitors`.
+            let _ = unsafe { EnumWindows(Some(collect_window), pointer_to(&mut handles)) };
+            let behind = handles.into_iter().find(|window| visible_frame(*window).is_some());
+            return behind.map(title_of).filter(|title| !title.is_empty());
+        }
         let title = title_of(window);
         (process_of(window) != own && !title.is_empty()).then_some(title)
     }

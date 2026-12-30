@@ -74,6 +74,14 @@ fn own_windows() -> Arc<dyn OwnWindows> {
     placed.map_or_else(|| Arc::new(window::AppWindows) as Arc<dyn OwnWindows>, |windows| Arc::new(windows))
 }
 
+/// Where the log is kept.
+#[must_use]
+pub fn logs() -> PathBuf {
+    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    let set = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+    set.unwrap_or_else(|| home.join(".local").join("state")).join("arrodes").join("logs")
+}
+
 /// Where the settings are kept, and the folders proposed for pictures and for videos.
 #[must_use]
 pub fn folders() -> (PathBuf, PathBuf, PathBuf) {

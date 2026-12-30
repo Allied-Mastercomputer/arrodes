@@ -4,7 +4,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.8"
+version = "0.3.9"
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"
@@ -21,6 +21,7 @@ gpui-kit = "=1.1.0"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 toml = "1"
+tracing = "0.1"
 
 # Strict lints: pedantic clippy as warnings, `-D warnings` in the gate (`nix flake check`). A crate opts in with
 # `[lints] workspace = true`; an exception is a local `#[allow(…, reason = "…")]`, never a crate-wide switch-off.

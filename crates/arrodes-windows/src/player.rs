@@ -25,7 +25,7 @@ pub fn play(folder: &Path, project: &Project, from: u64) -> Playing {
     let (folder, project, stopped): (PathBuf, Project, _) = (folder.to_owned(), project.clone(), stop.clone());
     std::thread::spawn(move || {
         if let Err(error) = run(&folder, &project, from, &stopped) {
-            arrodes_core::log::note(format_args!("the sound of the editor: {error}"));
+            tracing::warn!("the sound of the editor: {error}");
         }
     });
     Playing(stop)

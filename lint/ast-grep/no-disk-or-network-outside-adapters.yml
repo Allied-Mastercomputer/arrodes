@@ -13,7 +13,6 @@ ignores:
   - crates/arrodes/src/screens/machine.rs
   - crates/arrodes/src/screens/desk/use_cases.rs
   - crates/arrodes/src/screens/desk/user.rs
-  - crates/arrodes-core/src/log.rs
 rule:
   any:
     - pattern: std::fs::$CALL

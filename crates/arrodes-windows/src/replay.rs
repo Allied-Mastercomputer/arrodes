@@ -69,7 +69,7 @@ impl Parts {
             let whole = closing.is_none_or(|closing| matches!(closing.join(), Ok(Ok(()))));
             if !whole {
                 // it costs its seconds, not the whole, and the next time nobody asks for it again
-                arrodes_core::log::note("a part of the last moments could not be written");
+                tracing::warn!("a part of the last moments could not be written");
                 self.all().retain(|part| part.path != path);
                 let _ = std::fs::remove_file(path);
             } else if have < length {

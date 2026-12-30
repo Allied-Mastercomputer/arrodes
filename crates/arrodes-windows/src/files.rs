@@ -195,7 +195,7 @@ impl Files for Explorer {
                 let _ = ShellExecuteExW(&raw mut wish);
                 wish.hInstApp.0 as usize
             };
-            arrodes_core::log::note(format_args!("the system answers {code}"));
+            tracing::info!("the system answers {code}");
             code
         };
         // Windows documents a value above 32 as success, and 27 and 31 as "no program is known for this kind of file"

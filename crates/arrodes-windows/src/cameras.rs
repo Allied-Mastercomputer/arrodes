@@ -195,7 +195,7 @@ fn run(camera: &Weak<WindowsCamera>, id: Option<&str>, mode: Option<CameraMode>,
 
 fn fault(error: &Error) -> CameraState {
     let code = error.code();
-    arrodes_core::log::note(format_args!("the camera cannot be used: {error}"));
+    tracing::warn!("the camera cannot be used: {error}");
     if code == E_ACCESSDENIED {
         CameraState::Forbidden
     } else if code == MF_E_HW_MFT_FAILED_START_STREAMING || code == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED {

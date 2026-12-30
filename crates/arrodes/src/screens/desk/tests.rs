@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use arrodes_core::settings::Source;
-use gpui_kit::TestAppContext;
+use gpui_kit::{px, TestAppContext};
 
 use super::*;
 use crate::screens::tests::{Desktop, REGION};
@@ -180,4 +180,13 @@ fn the_first_close_says_that_the_app_goes_on(cx: &mut TestAppContext) {
     walk.desk(|desk, cx| desk.close(Slot::Notice, cx));
     walk.desk(Desk::tell_of_tray);
     walk.see(&[]);
+}
+
+/// A window that is a little larger than its monitor would show the screen zoomed in.
+#[test]
+fn a_picking_screen_waits_for_the_size_of_its_monitor() {
+    let area = Area { left: -1920, top: 0, width: 1920, height: 1080 };
+    assert!(!fills(size(px(1936.0), px(1088.0)), 1.0, area));
+    assert!(fills(size(px(1920.0), px(1080.0)), 1.0, area));
+    assert!(fills(size(px(1536.0), px(864.0)), 1.25, area));
 }

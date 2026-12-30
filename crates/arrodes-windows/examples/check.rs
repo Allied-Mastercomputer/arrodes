@@ -33,7 +33,7 @@ mod windows_check {
     /// Runs one part and says how it went.
     fn part(name: &str, failed: &mut u32, work: impl FnOnce() -> Outcome) {
         println!(".... {name}");
-        arrodes_core::log::note(format_args!("check: {name}"));
+        tracing::info!("check: {name}");
         let begun = Instant::now();
         match work() {
             Ok(said) => println!("ok   {name}: {said} ({:.1} s)", begun.elapsed().as_secs_f32()),
@@ -51,7 +51,7 @@ mod windows_check {
             println!("no folder for the check: {error}");
             return ExitCode::FAILURE;
         }
-        arrodes_core::log::start(&folder.join("settings.toml"));
+        arrodes_common::log::start(&folder.join("logs"), env!("CARGO_PKG_VERSION"));
         arrodes_windows::stand_firm();
         let system = arrodes_windows::system();
         let monitor = system.screen.monitors()[0];
@@ -70,10 +70,7 @@ mod windows_check {
         if let Some(app) = std::env::args().nth(1) {
             part("the app records with its hotkeys", &mut failed, || app_records(Path::new(&app)));
         }
-        {
-            let log = "log.txt";
-            println!("---- {log}\n{}", std::fs::read_to_string(folder.join(log)).unwrap_or_default());
-        }
+        print_logs(&folder.join("logs"));
         println!("{failed} failed");
         ExitCode::from(u8::from(failed > 0))
     }
@@ -191,13 +188,18 @@ mod windows_check {
         Ok(format!("video: {shown:?}"))
     }
 
+    fn print_logs(folder: &Path) {
+        for log in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path()) {
+            println!("---- {}\n{}", log.display(), std::fs::read_to_string(&log).unwrap_or_default());
+        }
+    }
+
     fn app_records(app: &Path) -> Outcome {
         let mut child = Command::new(app).spawn().map_err(text)?;
         let said = drive(&mut child);
         let alive = child.try_wait().map_err(text)?;
         let _ = child.kill();
-        let log = std::env::var_os("APPDATA").map_or_default(PathBuf::from).join("Arrodes").join("log.txt");
-        println!("---- the log of the app\n{}", std::fs::read_to_string(log).unwrap_or_default());
+        print_logs(&arrodes_windows::logs());
         match alive {
             Some(status) => Err(format!("the app is gone: {status}, after {said:?}")),
             None => said,

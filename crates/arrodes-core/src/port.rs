@@ -337,6 +337,8 @@ pub enum Call {
     EditVideo,
     /// The folder with the videos.
     Folder,
+    /// The folder with the log of the app.
+    Logs,
     StartAgain,
     ThrowAway,
     Quit,
@@ -458,6 +460,12 @@ pub trait OwnWindows: Send + Sync {
     /// Lets a window that was just opened be seen in front of the ordinary ones, also while the person works in another program. It
     /// does not stay above them, and does not take the keyboard.
     fn bring_forward(&self, _window: isize) {}
+    /// Keeps a window from being seen, although it is shown and drawn, or lets it be seen. So it can be put in its place first.
+    fn veil(&self, _window: isize, _veiled: bool) {}
+    /// Whether a window that was named to `hide_from_capture` can stay on the screen while a picture is taken.
+    fn stays_out_of_pictures(&self) -> bool {
+        false
+    }
 }
 
 /// Everything a system provides, handed to the app once at the start.

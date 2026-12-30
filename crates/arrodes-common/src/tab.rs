@@ -19,7 +19,6 @@ use arrodes_core::bitmap::Bitmap;
 use arrodes_core::camera::Face;
 use arrodes_core::health::Health;
 use arrodes_core::library::UNFINISHED;
-use arrodes_core::log::note;
 use arrodes_core::port::{
     Browser, Browsers, Extras, Films, PortError, PortResult, RecordPlan, Report, TabRecording, Take,
 };
@@ -244,7 +243,7 @@ impl Take for TabTake {
         let begun = tab.stage() != Stage::Choosing;
         let fault = tab.finish(TAB_END);
         drop(tab);
-        note(format_args!("tab: finished, begun {begun}, {} bytes, fault {fault:?}", library.size(&writing)));
+        tracing::info!("tab: finished, begun {begun}, {} bytes, fault {fault:?}", library.size(&writing));
         if !begun {
             library.remove(&writing)?;
             return Err(PortError::NoTab);
@@ -260,7 +259,7 @@ impl Take for TabTake {
             }
             Err(error) => {
                 // what the browser made can be watched as it is; it must not be lost because it cannot be copied
-                note(format_args!("tab: the video is kept as the browser made it: {error}"));
+                tracing::warn!("tab: the video is kept as the browser made it: {error}");
                 std::fs::rename(&writing, &path).map_err(|e| PortError::failed("video file", e))?;
                 since.get().map_or(Duration::ZERO, |since| since.elapsed().saturating_sub(skipped))
             }
@@ -414,7 +413,7 @@ impl Desk {
         let asked = request.url().strip_prefix(&self.root).map(str::to_owned);
         let answer = match (request.method(), asked.as_deref()) {
             (Method::Get, Some("")) => {
-                note("tab: the browser opened the page");
+                tracing::info!("tab: the browser opened the page");
                 page(&self.page)
             }
             (Method::Get, Some(news)) if news.starts_with("news?") => text(&self.news(news), 200),
@@ -429,7 +428,7 @@ impl Desk {
             (Method::Post, Some("begun")) => {
                 let mut about = String::new();
                 let _ = request.as_reader().take(ABOUT).read_to_string(&mut about);
-                note(format_args!("tab: one was chosen, and it records: {about}"));
+                tracing::info!("tab: one was chosen, and it records: {about}");
                 let size = size_of(&about);
                 self.shared.change(|state| (state.stage, state.size) = (Stage::Recording, size));
                 text("", 200)
@@ -437,7 +436,7 @@ impl Desk {
             (Method::Post, Some("said")) => {
                 let mut about = String::new();
                 let _ = request.as_reader().take(ABOUT).read_to_string(&mut about);
-                note(format_args!("tab: the page says: {about}"));
+                tracing::info!("tab: the page says: {about}");
                 text("", 200)
             }
             (Method::Post, Some("size")) => {
@@ -450,13 +449,13 @@ impl Desk {
             (Method::Post, Some("piece")) => match write(&mut request, file) {
                 Ok(()) => text("", 200),
                 Err(error) => {
-                    note(format_args!("tab: a piece was not written: {error}"));
+                    tracing::warn!("tab: a piece was not written: {error}");
                     self.shared.change(|state| (state.fault, state.stop) = (Some(error.to_string()), true));
                     text("", 507)
                 }
             },
             (Method::Post, Some("ended")) => {
-                note("tab: the browser says it is over");
+                tracing::info!("tab: the browser says it is over");
                 self.shared.change(|state| (state.stage, state.whole) = (Stage::Ended, true));
                 text("", 200)
             }

@@ -7,7 +7,7 @@ use arrodes_core::port::OwnWindows;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -23,6 +23,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// A place left of and above the window: -1, -1 as the two halves of the number.
 pub const OUTSIDE: LPARAM = LPARAM(0xFFFF_FFFF);
+
+/// The app goes on when Windows refuses something, but whoever looks for a fault has to see it.
+fn tell_refusal(window: HWND, asked: &str, answer: windows::core::Result<()>) {
+    if let Err(error) = answer {
+        tracing::warn!(window = window.0 as isize, asked, %error, "Windows refused");
+    }
+}
 
 /// Where a window and its content are now. The system keeps a border left of, right of and under the content, even around a
 /// window that shows none.
@@ -102,16 +109,27 @@ impl KeptOut {
         // SAFETY: the call only reads.
         self.windows.retain(|window| unsafe { IsWindow(Some(HWND(*window as *mut _))) }.as_bool());
         // whoever looks from afar sees a recording of the screen, and could not see or press these windows at all
-        // SAFETY: a plain call.
-        if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
+        if is_seen_from_afar() {
             return;
         }
         let how = if self.records || self.pictures > 0 { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
         for window in &self.windows {
+            let window = HWND(*window as *mut _);
             // SAFETY: a wrong handle only makes the call fail.
-            let _ = unsafe { SetWindowDisplayAffinity(HWND(*window as *mut _), how) };
+            tell_refusal(window, "keep it out of pictures", unsafe { SetWindowDisplayAffinity(window, how) });
         }
     }
+}
+
+/// Whether the person looks at this machine from another one.
+fn is_seen_from_afar() -> bool {
+    // SAFETY: a plain call.
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
+/// Whether the window was named as one that does not belong into pictures.
+pub fn is_kept_out(window: HWND) -> bool {
+    KeptOut::lock().windows.contains(&(window.0 as isize))
 }
 
 /// While it lives, the windows of the app are not in a picture that is taken.
@@ -171,8 +189,11 @@ impl OwnWindows for AppWindows {
             let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
             let how = SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED;
             // SAFETY: a wrong handle only makes the call fail.
-            let _ = unsafe { SetWindowPos(window, None, whole.left, whole.top, width, height, how) };
-            if window_and_content(window).is_none_or(|(_, content)| content == area) {
+            let answer = unsafe { SetWindowPos(window, None, whole.left, whole.top, width, height, how) };
+            tell_refusal(window, "place it", answer);
+            let now = window_and_content(window);
+            tracing::trace!(window = window.0 as isize, wanted = ?area, ?now, "window placed");
+            if now.is_none_or(|(_, content)| content == area) {
                 break;
             }
         }
@@ -184,18 +205,16 @@ impl OwnWindows for AppWindows {
         let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
         let how = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_FRAMECHANGED;
         // SAFETY: a wrong handle only makes the call fail.
-        let _ = unsafe { SetWindowPos(window, None, 0, 0, width, height, how) };
+        tell_refusal(window, "resize it", unsafe { SetWindowPos(window, None, 0, 0, width, height, how) });
     }
 
     fn show_quietly(&self, window: isize, area: Area) {
+        // measured and put right while nobody sees it: a window that is shown first would jump
+        self.place(window, area);
         let window = HWND(window as *mut _);
-        let whole = around(window, area);
-        let (width, height) = (whole.width.cast_signed(), whole.height.cast_signed());
+        let how = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE;
         // SAFETY: a wrong handle only makes the call fail.
-        let _ = unsafe {
-            let how = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED;
-            SetWindowPos(window, Some(HWND_TOPMOST), whole.left, whole.top, width, height, how)
-        };
+        tell_refusal(window, "show it", unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, how) });
     }
 
     fn wants_motion(&self) -> bool {
@@ -275,6 +294,21 @@ impl OwnWindows for AppWindows {
         let how = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOSENDCHANGING;
         // SAFETY: a wrong handle only makes the call fail.
         let _ = unsafe { SetWindowPos(HWND(window as *mut _), Some(HWND_TOPMOST), 0, 0, 0, 0, how) };
+    }
+
+    fn veil(&self, window: isize, veiled: bool) {
+        let veiled = BOOL::from(veiled);
+        let size = u32::try_from(size_of::<BOOL>()).unwrap_or_default();
+        let window = HWND(window as *mut _);
+        // SAFETY: the pointer and the size describe `veiled`, which lives for the call; a wrong handle makes it fail.
+        let answer = unsafe { DwmSetWindowAttribute(window, DWMWA_CLOAK, (&raw const veiled).cast(), size) };
+        tell_refusal(window, "veil it", answer);
+        let (whole, content) = window_and_content(window).unzip();
+        tracing::debug!(window = window.0 as isize, veiled = veiled.as_bool(), ?whole, ?content, "veil");
+    }
+
+    fn stays_out_of_pictures(&self) -> bool {
+        !is_seen_from_afar()
     }
 
     fn let_clicks_through(&self, window: isize, through: bool) {

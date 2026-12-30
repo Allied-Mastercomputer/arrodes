@@ -62,6 +62,12 @@ pub fn folders() -> (PathBuf, PathBuf, PathBuf) {
     (settings, made("Pictures", &FOLDERID_Pictures), made("Videos", &FOLDERID_Videos))
 }
 
+/// Where the log is kept: on this machine, and not in what Windows carries along to others.
+#[must_use]
+pub fn logs() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("Arrodes").join("logs")
+}
+
 /// Where Windows keeps a folder of the person.
 fn known_folder(which: &GUID) -> Option<PathBuf> {
     // SAFETY: the text Windows hands out is read once and then given back.
@@ -91,7 +97,7 @@ pub fn log_memory() {
     std::thread::spawn(|| {
         for wait in [1, 9, 50].into_iter().chain(std::iter::repeat(600)) {
             std::thread::sleep(std::time::Duration::from_secs(wait));
-            arrodes_core::log::note(format_args!("memory: {} MB", record::memory() / 1_048_576));
+            tracing::info!("memory: {} MB", record::memory() / 1_048_576);
         }
     });
 }

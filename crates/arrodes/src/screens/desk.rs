@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use allied_gpui::{Look, Toast};
 use am_tokens::window::{theme, COMFORTABLE};
@@ -50,6 +50,81 @@ use crate::studio::{Answer, Choice, Next, Notice, Picking, PickingEnd, Purpose, 
 
 /// After this long a new window has been drawn, also on a slow monitor.
 const DRAWN: Duration = POLL.saturating_mul(2);
+/// A window is seen after this at the latest, also when it was not drawn by then.
+const UNVEILED: Duration = POLL.saturating_mul(8);
+
+/// A frame is drawn after it was told of, and is on the monitor one later.
+const FRAMES_TO_BE_SEEN: u8 = 2;
+
+/// What the interface is drawn with, once: a driver is behind many a fault that nobody else sees.
+fn tell_graphics(window: &Window) {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| tracing::info!(graphics = ?window.gpu_specs(), "the interface is drawn"));
+}
+
+/// Where a new window stands, in the points of the interface and in pixels.
+fn tell_opened(slot: Slot, window: AnyWindowHandle, asked: Instant, cx: &mut App) {
+    let _ = cx.update_window(window, |_, window, _| {
+        let (scale, size) = (window.scale_factor(), window.viewport_size());
+        let pixels = (f32::from(size.width) * scale, f32::from(size.height) * scale);
+        tracing::info!(
+            ?slot,
+            number = number(window),
+            bounds = ?window.bounds(),
+            scale,
+            ?pixels,
+            after = ?asked.elapsed(),
+            "window opened"
+        );
+    });
+}
+
+/// Whether a window of this size is exactly as large as the monitor it covers.
+fn fills(size: Size<Pixels>, scale: f32, area: Area) -> bool {
+    let whole = |length: Pixels| f64::from(f32::from(length) * scale).round();
+    (whole(size.width), whole(size.height)) == (f64::from(area.width), f64::from(area.height))
+}
+
+/// A window that did not find its place after so many frames is not waited for any longer.
+const PATIENCE: u8 = 120;
+
+/// Waits for a new window to be drawn where it belongs.
+#[derive(Debug, Clone, Copy)]
+struct Settling {
+    /// The monitor it covers. A window that covers none is as large as its content, and settled when that stays.
+    cover: Option<Area>,
+    last: Size<Pixels>,
+    left: u8,
+    patience: u8,
+}
+
+impl Settling {
+    fn new(cover: Option<Area>) -> Self {
+        Self { cover, last: Size::default(), left: FRAMES_TO_BE_SEEN, patience: PATIENCE }
+    }
+
+    /// Calls back once the window was drawn in its last size for so many frames.
+    fn wait(self, window: &Window, then: impl FnOnce(&mut App) + 'static) {
+        window.on_next_frame(move |window, cx| {
+            let (now, patience) = (window.viewport_size(), self.patience.saturating_sub(1));
+            let settled = self.cover.map_or(now == self.last, |area| fills(now, window.scale_factor(), area));
+            tracing::trace!(settled, size = ?now, wanted = ?self.cover, left = self.left, "a frame of a new window");
+            if settled && self.left == 0 {
+                then(cx);
+            } else if patience > 0 {
+                let left = if settled { self.left - 1 } else { FRAMES_TO_BE_SEEN };
+                Self { last: now, left, patience, ..self }.wait(window, then);
+            }
+        });
+    }
+}
+
+/// A window that is there and not seen yet.
+#[derive(Debug, Clone, Copy)]
+struct Veiled {
+    asked: Instant,
+    drawn: bool,
+}
 
 /// The windows. There is at most one of each; those with a number can stand beside each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,6 +193,9 @@ pub struct Desk {
     home: Option<WeakEntity<HomeScreen>>,
     /// Windows that go as soon as the next one stands in their place, so that the desktop does not flash up between.
     leaving: Vec<AnyWindowHandle>,
+    /// The windows that are not drawn in their place yet. The system shows a new window where and as large as it likes, and seen
+    /// then, it would jump. No picking screen is seen before all are ready, or one monitor would turn dark after the other.
+    veiled: HashMap<Slot, Veiled>,
     /// Whether the main window began what is going on.
     from_home: bool,
     quitting: bool,
@@ -153,6 +231,9 @@ impl Desk {
         })
         .detach();
         let system = studio.read(cx).system().clone();
+        for monitor in system.screen.monitors() {
+            tracing::info!(?monitor, "a monitor");
+        }
         let thumbs = cx.new(|_| Thumbs::new(system));
         let mut desk = Self {
             studio,
@@ -165,6 +246,7 @@ impl Desk {
             say: None,
             home: None,
             leaving: Vec::new(),
+            veiled: HashMap::new(),
             from_home: false,
             quitting: false,
             framed: None,
@@ -230,7 +312,7 @@ impl Desk {
             StudioEvent::SettingsChanged => self.follow_appearance(cx),
             StudioEvent::OpenRequested => {
                 // while a recording runs its bar is what the person looks for, not the window that begins one
-                let runs = self.studio.read(cx).session().recorded(std::time::Instant::now()).is_some();
+                let runs = self.studio.read(cx).session().recorded(Instant::now()).is_some();
                 if !(runs && self.raise(Slot::Bar, cx)) {
                     self.open_home(cx);
                 }
@@ -245,7 +327,7 @@ impl Desk {
             StudioEvent::EditPictureRequested => self.open_at(At::EditPicture, None, cx),
             StudioEvent::EditVideoRequested => self.open_at(At::EditVideo, None, cx),
             StudioEvent::LossRequested { again } => {
-                let recorded = self.studio.read(cx).session().recorded(std::time::Instant::now());
+                let recorded = self.studio.read(cx).session().recorded(Instant::now());
                 if let Some(length) = recorded {
                     self.ask(Ask::Loss { again: *again, seconds: length.as_secs() }, cx);
                 }
@@ -385,6 +467,17 @@ impl Desk {
             return;
         }
         let system = self.studio.read(cx).system().clone();
+        let asked = Instant::now();
+        // the system puts a window with a frame of its own where it was asked for
+        let veils = options.titlebar.is_none();
+        if veils {
+            self.veiled.insert(slot, Veiled { asked, drawn: false });
+            cx.spawn(async move |desk, cx| {
+                cx.background_executor().timer(UNVEILED).await;
+                let _ = desk.update(cx, |desk, cx| desk.is_late(slot, asked, cx));
+            })
+            .detach();
+        }
         // whatever is opened unseen has to be shown by somebody; here, so that none is forgotten
         let unseen = !options.show && options.focus;
         let place = options.window_bounds.filter(|_| unseen).map(|bounds| bounds.get_bounds().origin);
@@ -403,6 +496,10 @@ impl Desk {
                     }
                 });
             }
+            tell_graphics(window);
+            if let Some(number) = number(window).filter(|_| veils) {
+                system.own_windows.veil(number, true);
+            }
             let view = build(window, cx);
             if let Some(monitor) = covered {
                 cover_monitor(window, &system, &monitor, true, cx);
@@ -417,19 +514,28 @@ impl Desk {
                     Ok((window, _)) => {
                         // the reason to open it may be gone by now
                         if desk.is_wanted(slot, cx) {
-                            arrodes_core::log::note(format_args!("open {slot:?}"));
+                            tell_opened(slot, window, asked, cx);
                             desk.windows.insert(slot, window);
                             desk.shade_bar(window, cx);
-                            desk.replace_leaving(slot, cx);
+                            if veils {
+                                desk.unveil_once_drawn(slot, window, covered.map(|monitor| monitor.area), cx);
+                            } else {
+                                desk.replace_leaving(slot, cx);
+                            }
                             if slot == Slot::Frame {
                                 desk.open_bar(cx);
                             }
                         } else {
+                            tracing::debug!(?slot, "the window is not wanted any more");
+                            desk.veiled.remove(&slot);
                             let _ = cx.update_window(window, |_, window, _| window.remove_window());
                         }
                     }
                     // a card would fail the same way
-                    Err(error) => arrodes_core::log::note(format_args!("{slot:?} did not open: {error:#}")),
+                    Err(error) => {
+                        desk.veiled.remove(&slot);
+                        tracing::error!(?slot, "the window did not open: {error:#}");
+                    }
                 }
             });
         })
@@ -469,7 +575,9 @@ impl Desk {
     }
 
     fn close(&mut self, slot: Slot, cx: &mut Context<'_, Self>) {
+        self.veiled.remove(&slot);
         if let Some(window) = self.windows.remove(&slot) {
+            tracing::debug!(?slot, "window closed");
             let _ = cx.update_window(window, |_, window, _| window.remove_window());
         }
     }
@@ -858,7 +966,11 @@ impl Desk {
         self.close(Slot::Card, cx);
         let state = pick::state(&self.studio, picking.clone(), cx);
         for monitor in picking.monitors.clone() {
-            let Some(options) = overlay(&monitor, cx) else { continue };
+            tracing::debug!(?monitor, "something is picked on this monitor");
+            let Some(options) = overlay(&monitor, cx) else {
+                tracing::warn!(?monitor, "the interface does not know this monitor: nothing is picked on it");
+                continue;
+            };
             let state = state.clone();
             self.open(Slot::Pick(monitor.id), options, cx, move |window, cx| {
                 cx.new(|cx| PickScreen::new(state, monitor, window, cx))
@@ -866,20 +978,118 @@ impl Desk {
         }
     }
 
+    fn unveil_once_drawn(
+        &mut self,
+        slot: Slot,
+        window: AnyWindowHandle,
+        cover: Option<Area>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // the others did not wait for it
+        if !self.veiled.contains_key(&slot) {
+            self.lift_veil(window, cx);
+            return;
+        }
+        let desk = cx.weak_entity();
+        let _ = cx.update_window(window, |_, window, _| {
+            Settling::new(cover).wait(window, move |cx| {
+                let _ = desk.update(cx, |desk, cx| desk.is_drawn(slot, cx));
+            });
+        });
+    }
+
+    fn is_drawn(&mut self, slot: Slot, cx: &mut Context<'_, Self>) {
+        let Some(veiled) = self.veiled.get_mut(&slot) else { return };
+        veiled.drawn = true;
+        let waits = |(other, veiled): (&Slot, &Veiled)| matches!(other, Slot::Pick(_)) && !veiled.drawn;
+        if matches!(slot, Slot::Pick(_)) && self.veiled.iter().any(waits) {
+            return;
+        }
+        // this comes from inside of a frame, and the window that is drawn cannot be reached before that is over
+        let desk = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = desk.update(cx, |desk, cx| desk.unveil(slot, cx));
+        });
+    }
+
+    /// `asked` tells the window that was waited for from a later one in the same slot.
+    fn is_late(&mut self, slot: Slot, asked: Instant, cx: &mut Context<'_, Self>) {
+        if self.veiled.get(&slot).is_some_and(|veiled| veiled.asked == asked) {
+            self.unveil(slot, cx);
+        }
+    }
+
+    /// The window is seen, a picking screen together with all others, and what it stands in for goes.
+    fn unveil(&mut self, slot: Slot, cx: &mut Context<'_, Self>) {
+        let picks = matches!(slot, Slot::Pick(_));
+        let together = |other: &Slot| *other == slot || picks && matches!(other, Slot::Pick(_));
+        let slots: Vec<Slot> = self.veiled.keys().copied().filter(together).collect();
+        for slot in slots {
+            let Some(Veiled { asked, drawn }) = self.veiled.remove(&slot) else { continue };
+            let after = asked.elapsed();
+            if drawn {
+                tracing::debug!(?slot, ?after, "window seen");
+            } else {
+                tracing::warn!(?slot, ?after, "window seen before it was drawn in its place: it may jump");
+            }
+            if let Some(window) = self.windows.get(&slot).copied() {
+                self.lift_veil(window, cx);
+            }
+        }
+        if !picks {
+            self.replace_leaving(slot, cx);
+        } else if self.studio.read(cx).is_picking() {
+            self.let_go(cx);
+        }
+    }
+
+    fn lift_veil(&self, window: AnyWindowHandle, cx: &mut Context<'_, Self>) {
+        let own_windows = self.studio.read(cx).system().own_windows.clone();
+        if let Ok(Some(number)) = cx.update_window(window, |_, window, _| number(window)) {
+            own_windows.veil(number, false);
+        }
+    }
+
     fn begin_from_home(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
-        self.close(Slot::Home, cx);
         self.from_home = true;
+        self.leave_home(cx);
         if purpose == Purpose::Video {
             self.start(Start::Begin(purpose), false, cx);
         } else {
             self.studio.update(cx, |studio, cx| studio.begin(purpose, cx));
         }
+        if self.studio.read(cx).is_picking() {
+            return;
+        }
+        // whatever comes instead of a picking screen takes its place, and nothing may come at all
+        cx.spawn(async move |desk, cx| {
+            cx.background_executor().timer(UNVEILED).await;
+            let _ = desk.update(cx, |desk, cx| {
+                if !desk.studio.read(cx).is_picking() {
+                    desk.let_go(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The main window goes once the picking screens are seen, so that the bare desktop does not flash up between. Where it would be
+    /// in the picture, it goes at once.
+    fn leave_home(&mut self, cx: &mut Context<'_, Self>) {
+        let own_windows = self.studio.read(cx).system().own_windows.clone();
+        let home = self.windows.get(&Slot::Home).copied().filter(|_| own_windows.stays_out_of_pictures());
+        let Some(home) = home else {
+            self.close(Slot::Home, cx);
+            return;
+        };
+        self.windows.remove(&Slot::Home);
+        self.leaving.push(home);
     }
 
     /// Asks first when something would be cut off by it.
     fn quit(&mut self, cx: &mut Context<'_, Self>) {
         let studio = self.studio.read(cx);
-        if studio.session().recorded(std::time::Instant::now()).is_some() {
+        if studio.session().recorded(Instant::now()).is_some() {
             self.ask(Ask::Recording, cx);
         } else if studio.is_exporting() {
             self.ask(Ask::Exporting, cx);
@@ -1142,7 +1352,7 @@ impl Desk {
 
     /// Says it in the card that is there, or in a new one. Two faults at once are both told.
     fn open_notice(&mut self, (title, text): (String, String), cx: &mut Context<'_, Self>) {
-        arrodes_core::log::note(format_args!("told: {text}"));
+        tracing::info!("told: {text}");
         let there = self.windows.contains_key(&Slot::Notice) || self.opening.contains(&Slot::Notice);
         self.told.update(cx, |told, cx| {
             if !there || told.title != title {

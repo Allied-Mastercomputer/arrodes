@@ -336,7 +336,7 @@ impl EditorScreen {
                     Ok(picture) => screen.gone.extend(screen.picture.replace(to_image(&picture))),
                     Err(error) => {
                         // asked again at every turn it would only keep the machine busy
-                        arrodes_core::log::note(format_args!("a picture of the editor: {error}"));
+                        tracing::warn!("a picture of the editor: {error}");
                         (screen.playing, screen.sound, screen.broken) = (None, None, true);
                         screen.making = None;
                     }
@@ -521,7 +521,7 @@ impl EditorScreen {
             cx.background_executor()
                 .spawn(async move {
                     if let Err(error) = library.save_text(&path, &text) {
-                        arrodes_core::log::note(format_args!("the marks were not kept: {error}"));
+                        tracing::warn!("the marks were not kept: {error}");
                     }
                 })
                 .detach();

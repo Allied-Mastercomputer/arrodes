@@ -27,6 +27,24 @@ published as a release named after the version in `Cargo.toml`; raise the versio
 
 Code that calls one system's API goes into a backend crate of its own, never into the core or the app.
 
+## When something goes wrong
+
+The app keeps a log for each day and removes those older than two weeks. "Open the log folder" in the menu of the tray icon
+opens the folder: `%LOCALAPPDATA%\Arrodes\logs` on Windows, `~/.local/state/arrodes/logs` on Linux. Send the file of the day
+along with what you did and the time you saw the fault.
+
+```text
+2026-12-30T17:20:11.482+07:00 DEBUG main arrodes_windows::window: veil window=4129436 veiled=false whole=… content=…
+```
+
+A line has the local time, the weight (`ERROR`, `WARN`, `INFO`, `DEBUG`), the thread, the place in the code, what happened, and
+the facts. Search for `ERROR` and `WARN` first. A first line about a run that "did not end by itself" means that the app was
+killed or crashed before. What was typed and what is on the screen are never written.
+
+- What a new window went through: `window opened`, `veil`, `window seen`, with the slot, the size and the time it took.
+- What the hand did: `called` (a hotkey or the tray), `pressed` (a button, with its line in the code), `mouse down`, `mouse up`.
+- More of everything: set `ARRODES_LOG` before the start, as in `ARRODES_LOG=arrodes=trace,arrodes_windows=trace,gpui=info`.
+
 ## License
 
 MIT OR Apache-2.0, at your option.

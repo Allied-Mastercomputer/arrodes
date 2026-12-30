@@ -5,6 +5,7 @@ pub mod easel;
 mod folders;
 pub mod fragments;
 pub mod layers;
+pub mod log;
 pub mod mixer;
 mod settings_file;
 mod tab;

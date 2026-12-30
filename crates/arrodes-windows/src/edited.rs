@@ -289,7 +289,7 @@ impl Parts {
             camera: camera.is_file().then(|| Pictures::open(&camera)).and_then(|camera| {
                 camera
                     .inspect_err(|error| {
-                        arrodes_core::log::note(format_args!("the camera's part is unreadable: {error}"));
+                        tracing::warn!("the camera's part is unreadable: {error}");
                     })
                     .ok()
             }),

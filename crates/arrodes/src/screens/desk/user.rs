@@ -70,7 +70,9 @@ impl<'a> User<'a> {
                 });
             }
             // windows that make room for each other, and a picture on its way, take a moment
-            let moving = self.desk.read_with(self.cx, |desk, _| !desk.leaving.is_empty() || desk.fly.is_some());
+            let moving = self.desk.read_with(self.cx, |desk, _| {
+                !desk.leaving.is_empty() || !desk.veiled.is_empty() || desk.fly.is_some()
+            });
             if turn > 2 && !moving {
                 break;
             }

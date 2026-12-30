@@ -16,7 +16,7 @@ impl Awake {
             // SAFETY: the calls only tell what this thread needs.
             let before = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
             if before.0 == 0 {
-                arrodes_core::log::note("the machine may go to sleep while it is recorded");
+                tracing::warn!("the machine may go to sleep while it is recorded");
             }
             let _ = waits.recv();
             // SAFETY: as above.

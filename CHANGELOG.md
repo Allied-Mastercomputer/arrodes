@@ -10,6 +10,17 @@ part gets its number and its date.
 
 Known faults: #2
 
+## [0.3.9] - 2026-12-30
+
+### Fixed
+- The screen does not zoom in and back for a moment when a region is asked for, and all monitors turn dark together
+- Cards, the bar and the other small windows are seen only once they stand in their place, and do not flash up in a corner first
+- The frame of a region that reaches over two monitors is shown on both
+
+### Added
+- A log a fault can be found with: a file for each day, kept for two weeks, with the time, the place in the code and the
+  size of every window. "Open the log folder" in the menu of the tray leads there; `README.md` says how to read it
+
 ## [0.3.8] - 2026-12-30
 
 ### Fixed

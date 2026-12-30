@@ -159,7 +159,7 @@ impl KeysScreen {
         let Some(area) = self.keys_area() else { return };
         let studio = self.studio.read(cx);
         let (from, style) = (studio.system().screen.pointer(), studio.settings().keys_style());
-        arrodes_core::log::note(format_args!("the keys are held: {grip:?} at {from:?} of {area:?}"));
+        tracing::info!("the keys are held: {grip:?} at {from:?} of {area:?}");
         self.held = Some(Held { grip, area, from, style });
         cx.notify();
     }
@@ -189,7 +189,7 @@ impl KeysScreen {
     fn let_go(&mut self, cx: &mut Context<'_, Self>) {
         self.held = None;
         if let Some(style) = self.wanted.take() {
-            arrodes_core::log::note(format_args!("the keys are let go: {:?}, {:?} percent", style.at, style.percent));
+            tracing::info!("the keys are let go: {:?}, {:?} percent", style.at, style.percent);
             self.studio.update(cx, |studio, cx| studio.place_keys(style.at, style.percent, cx));
         }
         cx.notify();

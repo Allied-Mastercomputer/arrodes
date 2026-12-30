@@ -113,7 +113,7 @@ fn tell(heard: Heard) {
         });
     }));
     if told.is_err() {
-        arrodes_core::log::note("a key or a click was lost");
+        tracing::warn!("a key or a click was lost");
     }
 }
 
@@ -139,7 +139,7 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESU
             let (control, alt, shift) = (is_down(VK_CONTROL), is_down(VK_MENU), is_down(VK_SHIFT));
             let command = third.is_none() && (control || windows || alt);
             let held = [(control, "Ctrl"), (windows, "Win"), (alt, "Alt"), (shift, "Shift")];
-            HEARD.call_once(|| arrodes_core::log::note("the first key was heard"));
+            HEARD.call_once(|| tracing::info!("the first key was heard"));
             let is_whole = packet || third.is_some();
             let name = third.map_or_else(|| name_of(&key), String::from);
             let mut letters = name.chars();

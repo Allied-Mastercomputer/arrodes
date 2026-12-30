@@ -29,7 +29,7 @@ unsafe extern "system" fn tell(fault: *const EXCEPTION_POINTERS) -> i32 {
     if let Some(record) = unsafe { fault.as_ref().and_then(|fault| fault.ExceptionRecord.as_ref()) } {
         let (place, offset) = library_at(record.ExceptionAddress as usize);
         let code = record.ExceptionCode.0.cast_unsigned();
-        arrodes_core::log::note(format_args!("crash: {code:#010x} in {place} at {offset:#x}"));
+        tracing::error!("crash: {code:#010x} in {place} at {offset:#x}");
     }
     GO_ON
 }

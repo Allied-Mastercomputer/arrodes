@@ -2,7 +2,7 @@
 //! can be made to fail, so whole use cases are walked through without Windows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -69,6 +69,8 @@ pub struct Machine {
     pub small: AtomicBool,
     /// Whether the windows of the app are kept out of a recording now.
     pub kept_out: AtomicBool,
+    /// The windows that are there and not seen yet, and those that were veiled at any time.
+    pub veiled: Mutex<(HashSet<isize>, usize)>,
     /// How long videos are; the usual length when zero.
     pub seconds: AtomicU64,
     /// Where the pointer is on the desktop; somewhere in the middle when nobody says.
@@ -607,6 +609,20 @@ impl OwnWindows for Parts {
         self.0.kept_out.store(records, Ordering::Relaxed);
     }
 
+    fn veil(&self, window: isize, veiled: bool) {
+        let mut now = self.0.veiled.lock().unwrap();
+        if veiled {
+            now.0.insert(window);
+            now.1 += 1;
+        } else {
+            now.0.remove(&window);
+        }
+    }
+
+    fn stays_out_of_pictures(&self) -> bool {
+        true
+    }
+
     fn let_clicks_through(&self, _: isize, _: bool) {}
 
     fn place(&self, window: isize, area: Area) {
@@ -616,7 +632,9 @@ impl OwnWindows for Parts {
 
     fn resize(&self, _: isize, _: u32, _: u32) {}
 
-    fn show_quietly(&self, _: isize, _: Area) {}
+    fn show_quietly(&self, window: isize, area: Area) {
+        self.place(window, area);
+    }
 
     fn wants_motion(&self) -> bool {
         !is(&self.0.calm)

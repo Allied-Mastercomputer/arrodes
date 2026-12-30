@@ -49,7 +49,7 @@ impl Films for MediaFoundation {
 
     fn rate(&self, path: &Path) -> Option<u32> {
         let times = crate::media::times(path, PATIENCE).inspect_err(|error| {
-            arrodes_core::log::note(format_args!("the rate of a video is not known: {error}"));
+            tracing::warn!("the rate of a video is not known: {error}");
         });
         seen_rate(&times.ok()??)
     }

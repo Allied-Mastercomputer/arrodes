@@ -94,6 +94,7 @@ impl PickState {
     }
 
     fn finish(&mut self, area: Option<Area>, cx: &mut Context<'_, Self>) {
+        tracing::info!(?area, source = ?self.source, purpose = ?self.picking.purpose, "picked");
         if let Some(area) = area {
             let (video, source) = (self.picking.purpose == Purpose::Video, self.source);
             self.studio.update(cx, |studio, cx| {
@@ -170,6 +171,7 @@ impl PickScreen {
     }
 
     fn cancel(&self, cx: &mut Context<'_, Self>) {
+        tracing::debug!(monitor = self.monitor.id, "picking given up");
         let studio = self.state.read(cx).studio.clone();
         studio.update(cx, Studio::cancel_picking);
     }
@@ -323,7 +325,7 @@ impl Render for PickScreen {
         let seen = area.and_then(|area| area.within(self.monitor.area));
         let app = state.app().filter(|_| here);
         let size = area.filter(|_| dragged).map(|area| (area, format!("{} × {}", area.width, area.height)));
-        let bounds = seen.map(|area| self.view.bounds(area));
+        let (bounds, whole) = (seen.map(|area| self.view.bounds(area)), self.view.bounds(self.monitor.area));
         div()
             .id("pick")
             .track_focus(&self.focus)
@@ -349,6 +351,7 @@ impl Render for PickScreen {
                 MouseButton::Left,
                 cx.listener(|screen, event: &MouseDownEvent, _, cx| {
                     let place = round(screen.view.to_picture(event.position));
+                    tracing::debug!(?place, window = ?event.position, monitor = screen.monitor.id, "mouse down");
                     screen.tell(cx, |state, _| state.pick.press(place));
                 }),
             )
@@ -364,10 +367,19 @@ impl Render for PickScreen {
                 MouseButton::Left,
                 cx.listener(|screen, event: &MouseUpEvent, _, cx| {
                     let place = round(screen.view.to_picture(event.position));
+                    tracing::debug!(?place, window = ?event.position, monitor = screen.monitor.id, "mouse up");
                     screen.tell(cx, |state, cx| state.release(place, cx));
                 }),
             )
-            .child(img(self.picture.clone()).absolute().top_0().left_0().size_full())
+            // in its own size and not in that of the window: it would be stretched whenever the two differ for a moment
+            .child(
+                img(self.picture.clone())
+                    .absolute()
+                    .left(whole.origin.x)
+                    .top(whole.origin.y)
+                    .w(whole.size.width)
+                    .h(whole.size.height),
+            )
             .map(|screen| match bounds {
                 Some(bounds) => screen.child(SelectionFrame::new(bounds).shade()),
                 None => screen.child(div().absolute().top_0().left_0().size_full().bg(look.color.surface_scrim)),

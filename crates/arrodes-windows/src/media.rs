@@ -100,10 +100,7 @@ fn encoder_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         let name = first_encoder().unwrap_or_default();
-        arrodes_core::log::note(format_args!(
-            "the encoder of the graphics card: {name}, dangerous: {}",
-            is_dangerous()
-        ));
+        tracing::info!("the encoder of the graphics card: {name}, dangerous: {}", is_dangerous());
         name
     })
 }

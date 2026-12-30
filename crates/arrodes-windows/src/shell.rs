@@ -145,9 +145,9 @@ impl Shell for WindowsShell {
             let _ = if rest { self.manager.unregister(*hotkey) } else { self.manager.register(*hotkey) };
         }
         // without it the usual keys are still heard by the window
-        self.typing = rest.then(Typing::listen).and_then(|typing| {
-            typing.map_err(|error| arrodes_core::log::note(format_args!("the keys are not heard: {error}"))).ok()
-        });
+        self.typing = rest
+            .then(Typing::listen)
+            .and_then(|typing| typing.map_err(|error| tracing::warn!("the keys are not heard: {error}")).ok());
     }
 
     fn typed_key(&mut self) -> Option<(Held, &'static str)> {

@@ -128,9 +128,9 @@ impl Format {
         for hardware in [true, false] {
             match Encoder::new(self, path, layout, hardware) {
                 Ok(encoder) => return Ok(Box::new(encoder)),
-                Err(error) => arrodes_core::log::note(format_args!(
-                    "the encoder cannot be used, with the graphics card allowed {hardware}: {error}"
-                )),
+                Err(error) => {
+                    tracing::warn!("the encoder cannot be used, with the graphics card allowed {hardware}: {error}");
+                }
             }
         }
         Ok(Box::new(Transcoder::new(self, path, false)?))
@@ -163,7 +163,7 @@ impl SingleFile {
         if self.second.is_some() {
             return Err(fault);
         }
-        arrodes_core::log::note(format_args!("the encoder gave up, another one goes on: {fault}"));
+        tracing::warn!("the encoder gave up, another one goes on: {fault}");
         let second = second_of(&self.path);
         self.encoder = Some(Box::new(Transcoder::new(self.format, &second, false)?));
         self.second = Some(second);
@@ -242,10 +242,10 @@ impl Counts {
         if self.told.is_none_or(|told| now.saturating_sub(told) >= Duration::from_secs(5)) {
             self.told = Some(now);
             let (Self { came, written, left_out, .. }, held) = (&*self, memory() / (1024 * 1024));
-            arrodes_core::log::note(format_args!(
+            tracing::info!(
                 "recording {} s: {came} frames came, {written} written, {left_out} left out, {held} MB",
                 now.as_secs()
-            ));
+            );
         }
     }
 }
@@ -462,10 +462,7 @@ impl Pipeline {
     fn sound(&mut self, microphone: &[f32], system: &[f32], samples: usize) -> Result<(), Error> {
         let gap = std::mem::replace(&mut self.beat, Instant::now()).elapsed();
         if gap > ASLEEP && self.paused.is_none() {
-            arrodes_core::log::note(format_args!(
-                "the machine was away for {} s; the recording leaves it out",
-                gap.as_secs()
-            ));
+            tracing::info!("the machine was away for {} s; the recording leaves it out", gap.as_secs());
             self.skipped += gap;
         }
         // sound before the first picture would shift everything after it
@@ -762,7 +759,7 @@ fn keep_alive(
             (line.control.take(), std::mem::take(&mut line.cut))
         };
         if let Some(Err(error)) = ended.map(Control::stop) {
-            arrodes_core::log::note(format_args!("Windows ended the capture: {error}"));
+            tracing::warn!("Windows ended the capture: {error}");
             problems.note(error.to_string());
         }
         if since.elapsed() >= STEADY {
@@ -786,10 +783,10 @@ fn keep_alive(
         since = Instant::now();
         match again() {
             Ok(control) => {
-                arrodes_core::log::note(format_args!("the capture runs again, try {tries}"));
+                tracing::info!("the capture runs again, try {tries}");
                 line.control = Some(control);
             }
-            Err(error) => arrodes_core::log::note(format_args!("the capture cannot run again, try {tries}: {error}")),
+            Err(error) => tracing::warn!("the capture cannot run again, try {tries}: {error}"),
         }
     }
 }
@@ -905,7 +902,7 @@ impl Capture {
             skipped: Duration::ZERO,
             beat: Instant::now(),
         }));
-        arrodes_core::log::note(format_args!("begin {} x {}, {fps} fps, {extras:?}", area.width, area.height));
+        tracing::info!("begin {} x {}, {fps} fps, {extras:?}", area.width, area.height);
         let rate = Arc::new(AtomicU32::new(fps));
         let targets: Vec<_> =
             if app.is_some() { vec![None] } else { parts.into_iter().enumerate().map(Some).collect() };
@@ -976,7 +973,7 @@ impl Capture {
             };
             std::thread::spawn(move || {
                 if let Some(Err(error)) = control.map(Control::stop) {
-                    arrodes_core::log::note(format_args!("the capture ended badly for another rate: {error}"));
+                    tracing::warn!("the capture ended badly for another rate: {error}");
                 }
             });
         }
@@ -1003,7 +1000,7 @@ impl Capture {
             }
             std::thread::sleep(LOOK);
         }
-        arrodes_core::log::note("no picture has come yet");
+        tracing::info!("no picture has come yet");
         app.is_some()
     }
 
@@ -1142,7 +1139,7 @@ impl WindowsRecorder {
             return Ok(capture);
         }
         let why = capture.stop().problems.join(". ");
-        arrodes_core::log::note(format_args!("Windows sent no first picture: {why}"));
+        tracing::warn!("Windows sent no first picture: {why}");
         Err(PortError::failed("screen capture", format!("Windows sent no picture. {why}")))
     }
 
@@ -1247,7 +1244,7 @@ fn follow_sight(app: Host, sight: &mut Sight) -> bool {
         (true, false) => match Hidden::hide(app) {
             Ok(hidden) => sight.hidden = Some(hidden),
             Err(error) => {
-                arrodes_core::log::note(format_args!("the app cannot be put away: {error}"));
+                tracing::warn!("the app cannot be put away: {error}");
                 sight.away = false;
             }
         },
@@ -1368,7 +1365,7 @@ impl Take for WindowsTake {
                 (_, Some(fault)) => format!("{came} pictures came and none could be written: {fault}"),
                 (_, None) => format!("{came} pictures came and none could be written. {}", problems.join(". ")),
             };
-            arrodes_core::log::note(&why);
+            tracing::warn!("{why}");
             return Err(PortError::failed("screen capture", why));
         }
         let second = second_of(&writing);
@@ -1377,7 +1374,7 @@ impl Take for WindowsTake {
             let parts = [writing.clone(), second];
             if let Err(error) = crate::films::join(&parts, Duration::ZERO, &path) {
                 // the first encoder wrote nothing that can be read; the second one has the rest, and is whole
-                arrodes_core::log::note(format_args!("the two parts cannot be joined: {error}"));
+                tracing::warn!("the two parts cannot be joined: {error}");
                 let _ = std::fs::remove_file(&path);
                 std::fs::rename(&parts[1], &path).map_err(|e| PortError::failed("video file", e))?;
             }
@@ -1392,7 +1389,7 @@ impl Take for WindowsTake {
             }
             (Err(error), None) => {
                 // whole, only in fragments, which most programs play as well
-                arrodes_core::log::note(format_args!("the video stays in fragments: {error}"));
+                tracing::warn!("the video stays in fragments: {error}");
                 let _ = std::fs::remove_file(&path);
                 std::fs::rename(&writing, &path).map_err(|e| PortError::failed("video file", e))?;
             }
