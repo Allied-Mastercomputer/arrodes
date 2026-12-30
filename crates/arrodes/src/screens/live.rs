@@ -63,6 +63,11 @@ pub struct LiveBar {
 }
 
 impl Drawn for LiveBar {
+    /// Its window ends right below what is in hand
+    fn lists_sizes(&self) -> bool {
+        false
+    }
+
     fn mixes_colours(&self) -> bool {
         false
     }

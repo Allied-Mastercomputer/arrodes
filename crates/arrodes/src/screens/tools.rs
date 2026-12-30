@@ -55,6 +55,10 @@ pub trait Drawn: Sized + 'static {
     fn mixes_colours(&self) -> bool {
         true
     }
+    /// Whether the window is large enough for a list of the usual sizes; else they are typed or gone through step by step.
+    fn lists_sizes(&self) -> bool {
+        true
+    }
     /// Something was drawn or changed.
     fn touched(&mut self, cx: &mut Context<'_, Self>);
 
@@ -423,7 +427,7 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
             bar = bar
                 .child(ToolbarSeparator)
                 .children((!worded).then(|| thickness(&style, cx)))
-                .child(size_in_numbers(worded, &style, words, cx));
+                .child(size_in_numbers(view.lists_sizes(), worded, &style, words, cx));
         }
     }
     if one.is_some() {
@@ -461,7 +465,7 @@ fn thickness<T: Drawn>(now: &Style, cx: &Context<'_, T>) -> SizePicker {
 }
 
 /// How thick the lines or how high the words are, as a number.
-fn size_in_numbers<T: Drawn>(worded: bool, now: &Style, words: Words, cx: &Context<'_, T>) -> NumberField {
+fn size_in_numbers<T: Drawn>(lists: bool, worded: bool, now: &Style, words: Words, cx: &Context<'_, T>) -> NumberField {
     let set = change(cx, move |view: &mut T, to: &f32, _, cx| {
         let to = f64::from(*to);
         view.restyle(|style| *(if worded { &mut style.words } else { &mut style.line }) = to, cx);
@@ -474,7 +478,7 @@ fn size_in_numbers<T: Drawn>(worded: bool, now: &Style, words: Words, cx: &Conte
     #[allow(clippy::cast_possible_truncation, reason = "some hundred pixels at most")]
     let short = |size: f64| size.round() as f32;
     NumberField::new("size-number", name, short(value), (short(room.0), short(room.1)), set)
-        .presets(usual.iter().map(|size| short(*size)))
+        .presets(usual.iter().filter(|_| lists).map(|size| short(*size)))
 }
 
 /// Several marks: they are put in line with each other.

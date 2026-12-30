@@ -15,13 +15,13 @@ use arrodes_core::project::SCREEN;
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, Context, Entity, EventEmitter, Img, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, Size,
-    StatefulInteractiveElement, Styled, StyledImage, Task, Window,
+    Styled, StyledImage, Task, Window,
 };
 
 use super::done::clock;
 use super::place::physical;
 use super::stack::Stack;
-use super::support::{act, change, everywhere, keep_out, to_image, Floating};
+use super::support::{act, change, everywhere, keep_out, over, to_image, Floating};
 use super::thumbs::DRAGGED;
 use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
@@ -130,6 +130,8 @@ pub struct PictureCard {
     arriving: bool,
     /// Closes the card when its time is over; gone while the pointer is on it.
     leave: Option<Task<()>>,
+    /// The pointer is on the card.
+    near: bool,
 }
 
 impl EventEmitter<CardEvent> for PictureCard {}
@@ -151,8 +153,19 @@ impl PictureCard {
         let CardPictures { shown: picture, small, .. } = pictures;
         let floating = Floating::in_corner(&system, monitor, cx);
         follow_stack(cx);
-        let mut card =
-            Self { studio, work, file, monitor, floating, picture, small, held: None, arriving, leave: None };
+        let mut card = Self {
+            studio,
+            work,
+            file,
+            monitor,
+            floating,
+            picture,
+            small,
+            held: None,
+            arriving,
+            leave: None,
+            near: false,
+        };
         card.stay(false, cx);
         if arriving {
             Self::wait_for_place(cx);
@@ -262,7 +275,12 @@ impl Render for PictureCard {
             .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
         let content = div()
             .id("card")
-            .on_hover(cx.listener(|card, over: &bool, _, cx| card.stay(*over, cx)))
+            .child(over(cx, |card: &mut Self, over, cx| {
+                if card.near != over {
+                    card.near = over;
+                    card.stay(over, cx);
+                }
+            }))
             .p(look.border.default)
             .when(self.arriving, Styled::invisible)
             .child(pull)
@@ -290,6 +308,8 @@ pub struct NoticeCard {
     floating: Rc<Floating>,
     /// Closes the card when its time is over; gone while the pointer is on it.
     leave: Option<Task<()>>,
+    /// The pointer is on the card.
+    near: bool,
 }
 
 impl EventEmitter<CardEvent> for NoticeCard {}
@@ -308,11 +328,11 @@ impl NoticeCard {
         follow_stack(cx);
         cx.observe(&told, |card: &mut Self, _, cx| {
             // something was added, and wants to be read as well
-            card.stay(false, cx);
+            card.stay(card.near, cx);
             cx.notify();
         })
         .detach();
-        let mut card = Self { studio, told, monitor, floating, leave: None };
+        let mut card = Self { studio, told, monitor, floating, leave: None, near: false };
         card.stay(false, cx);
         card
     }
@@ -349,7 +369,12 @@ impl Render for NoticeCard {
         };
         let content = div()
             .id("notice")
-            .on_hover(cx.listener(|card, over: &bool, _, cx| card.stay(*over, cx)))
+            .child(over(cx, |card: &mut Self, over, cx| {
+                if card.near != over {
+                    card.near = over;
+                    card.stay(over, cx);
+                }
+            }))
             .p(look.border.default)
             .child(card);
         let content = div().child(content);

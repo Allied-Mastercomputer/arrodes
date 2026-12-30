@@ -15,12 +15,12 @@ use arrodes_core::bitmap::Bitmap;
 use arrodes_core::camera::{Camera, CameraState, FaceLook, FaceShape};
 use arrodes_core::port::{Monitor, GLANCE, POLL};
 use gpui_kit::{
-    div, img, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, RenderImage,
-    StatefulInteractiveElement, Styled, Task, Window,
+    div, img, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, RenderImage, Styled,
+    Task, Window,
 };
 
 use super::place::physical;
-use super::support::{act, keep_out, stay_in_front, to_clear_image, Floating};
+use super::support::{act, keep_out, over, stay_in_front, to_clear_image, Floating};
 use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
 
@@ -254,9 +254,11 @@ impl Render for FaceScreen {
             .flex_col()
             .items_start()
             .gap(look.density.row_gap)
-            .on_hover(cx.listener(|screen, over: &bool, _, cx| {
-                screen.over = *over;
-                cx.notify();
+            .child(over(cx, |screen: &mut Self, over, cx| {
+                if screen.over != over {
+                    screen.over = over;
+                    cx.notify();
+                }
             }))
             .child(face)
             .children(self.over.then(|| self.tools(words, cx)));

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use arrodes_core::drawing::scene::Writing;
 use arrodes_core::export::{Cut, Quality};
 use arrodes_core::health::bits_per_second;
-use arrodes_core::project::{Clip, Stretch};
+use arrodes_core::project::{Clip, Stretch, SCREEN};
 
 use super::*;
 

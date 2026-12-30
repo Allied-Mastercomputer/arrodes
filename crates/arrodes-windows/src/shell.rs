@@ -56,8 +56,12 @@ impl Menus {
         Ok(made)
     }
 
-    fn of(&self, state: TrayState) -> Box<Menu> {
-        Box::new(if state == TrayState::Recording { self.recording.clone() } else { self.waiting.clone() })
+    fn of(&self, state: TrayState) -> Menu {
+        if state == TrayState::Recording {
+            self.recording.clone()
+        } else {
+            self.waiting.clone()
+        }
     }
 }
 
@@ -140,13 +144,13 @@ impl Shell for WindowsShell {
     fn set_menus(&mut self, menus: TrayMenus) -> PortResult<()> {
         let menus = Menus::new(&menus)?;
         if let Some((tray, old)) = &mut self.tray {
-            tray.set_menu(Some(menus.of(self.state)));
+            tray.set_menu(Some(Box::new(menus.of(self.state))));
             *old = menus;
             return Ok(());
         }
         let tray = TrayIconBuilder::new()
             .with_tooltip("Arrodes")
-            .with_menu(menus.of(self.state))
+            .with_menu(Box::new(menus.of(self.state)))
             .with_menu_on_left_click(false)
             .with_icon(icon(self.state != TrayState::Waiting, self.bar.0)?)
             .build()
@@ -186,7 +190,7 @@ impl Shell for WindowsShell {
             return;
         }
         if let Some((tray, menus)) = &self.tray {
-            tray.set_menu(Some(menus.of(state)));
+            tray.set_menu(Some(Box::new(menus.of(state))));
         }
         self.show_icon();
     }

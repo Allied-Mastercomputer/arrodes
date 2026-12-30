@@ -1789,7 +1789,7 @@ fn a_notice_goes_by_itself_when_nobody_touches_it(cx: &mut TestAppContext) {
         User::starts("uc-notice", cx, |machine, _| machine.faults.no_screenshot.store(true, Ordering::Relaxed));
     user.takes_a_picture();
     user.sees(&["Home", "Notice"]);
-    // the pointer lies on it
+    user.enters(Slot::Notice);
     user.waits(20);
     user.sees(&["Home", "Notice"]);
     user.leaves(Slot::Notice);
@@ -2348,6 +2348,20 @@ fn throw_a_recording_away(cx: &mut TestAppContext) {
     assert!(!user.windows().contains("Done"));
 }
 
+/// Who points at the card wants to do something with it, so it does not go away meanwhile.
+#[gpui_kit::test]
+fn a_card_waits_as_long_as_it_is_pointed_at(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-card-waits", cx, nothing_wrong);
+    user.settings(|settings| settings.card_seconds = 6);
+    user.has_a_picture();
+    user.rests_on(Slot::Card, "Copy");
+    user.waits(20);
+    assert!(user.windows().contains("Card"), "it is pointed at");
+    user.leaves(Slot::Card);
+    user.waits(20);
+    assert!(!user.windows().contains("Card"), "nobody wants it any more");
+}
+
 #[gpui_kit::test]
 fn see_ones_own_face_while_recording(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-face", cx, nothing_wrong);
@@ -2357,6 +2371,14 @@ fn see_ones_own_face_while_recording(cx: &mut TestAppContext) {
     user.sees(&["Bar", "Face", "Frame"]);
     user.presses(Slot::Bar, "Start");
     user.got(&["show the face"]);
+    // the tools below the face stay while the pointer goes over them
+    user.enters(Slot::Face);
+    user.rests_on(Slot::Face, "Turn the camera off");
+    user.presses(Slot::Face, "Square");
+    assert_eq!(settings(&mut user).face.look.shape, FaceShape::Square);
+    assert!(user.can_press(Slot::Face, "Turn the camera off"));
+    user.leaves(Slot::Face);
+    assert!(!user.can_press(Slot::Face, "Turn the camera off"));
     user.presses(Slot::Bar, "Camera");
     user.sees(&["Bar", "Frame"]);
     user.got(&["no face"]);
@@ -2670,6 +2692,15 @@ fn pull_the_pressed_keys_somewhere_else_while_recording(cx: &mut TestAppContext)
     user.pulls(Slot::Keys, "the pressed keys", (700, 650), (-300, -400));
     let placed = settings(&mut user).keys_at.expect("they were pulled");
     assert!(placed.0 < 300 && placed.1 < 400, "they stand where they were let go: {placed:?}");
+    // the tools stay while the pointer goes over them
+    user.enters(Slot::Keys);
+    user.rests_on(Slot::Keys, "Hide the keys");
+    assert!(user.can_press(Slot::Keys, "Back to where they were"));
+    user.presses(Slot::Keys, "Back to where they were");
+    assert_eq!(settings(&mut user).keys_at, None);
+    user.presses(Slot::Keys, "Hide the keys");
+    user.settle();
+    assert!(!user.windows().contains("Keys"), "they are out of sight");
     user.presses(Slot::Bar, "Stop");
 }
 

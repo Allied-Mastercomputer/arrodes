@@ -16,11 +16,11 @@ use arrodes_core::settings::{KeysPlace, KeysStyle};
 use gpui_kit::{
     canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, CursorStyle, Entity,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, RenderImage, ScrollEvent, StatefulInteractiveElement, Styled, Task, Window,
+    Point, Render, RenderImage, ScrollEvent, Styled, Task, Window,
 };
 
 use super::place::{on_desktop, View};
-use super::support::{act, change, everywhere, keep_out, stay_in_front, to_clear_image, Floating};
+use super::support::{act, change, everywhere, keep_out, over, stay_in_front, to_clear_image, Floating};
 use crate::studio::Studio;
 use crate::words::Words;
 
@@ -154,6 +154,14 @@ impl KeysScreen {
         cx.notify();
     }
 
+    fn pointed_at(&mut self, over: bool, cx: &mut Context<'_, Self>) {
+        let near = over || self.held.is_some();
+        if self.near != near {
+            self.near = near;
+            cx.notify();
+        }
+    }
+
     fn let_go(&mut self, cx: &mut Context<'_, Self>) {
         self.held = None;
         if let Some(style) = self.wanted.take() {
@@ -200,10 +208,7 @@ impl KeysScreen {
         });
         #[allow(clippy::cast_precision_loss, reason = "from 50 to 300")]
         let room = (KeysStyle::PERCENT.0 as f32, KeysStyle::PERCENT.1 as f32);
-        let size = NumberField::new("keys-percent", words.keys_size(), percent, room, resize)
-            .step(10.0)
-            .unit("%")
-            .presets([50.0, 75.0, 100.0, 150.0, 200.0, 300.0]);
+        let size = NumberField::new("keys-percent", words.keys_size(), percent, room, resize).step(10.0).unit("%");
         let back = act(cx, |screen: &mut Self, _, cx| {
             screen.studio.update(cx, |studio, cx| studio.place_keys(None, None, cx));
         });
@@ -312,10 +317,7 @@ impl Render for KeysScreen {
             .flex_col()
             .gap(look.density.row_gap)
             .p(look.density.inset)
-            .on_hover(cx.listener(|screen: &mut Self, over: &bool, _, cx| {
-                screen.near = *over || screen.held.is_some();
-                cx.notify();
-            }))
+            .child(over(cx, Self::pointed_at))
             .map(|s| match across {
                 0..=150 => s.items_start(),
                 850.. => s.items_end(),

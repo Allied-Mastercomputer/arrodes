@@ -12,9 +12,9 @@ use arrodes_core::port::{Monitor, OwnWindows, System, POLL};
 use gpui_kit::component::window_paddings;
 use gpui_kit::{
     canvas, div, img, size, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, DisplayId, Div,
-    Entity, IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
-    Point, Render, RenderImage, SharedString, Size, Styled, StyledImage, Task, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowKind, WindowOptions,
+    Entity, IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, ObjectFit,
+    ParentElement, Pixels, Point, Render, RenderImage, SharedString, Size, Styled, StyledImage, Task, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -248,6 +248,25 @@ pub fn everywhere<E: MouseEvent>(heard: impl Fn(&E, &mut Window, &mut App) + 'st
         });
     };
     canvas(|_, _, _| {}, listen).absolute().size_0()
+}
+
+/// Tells whether the pointer is over the element this stands in, whatever else lies there. The hover of an element ends where a
+/// toolbar covers it, so tools that show themselves under the pointer would be gone the moment it reaches them.
+pub fn over<T: 'static>(cx: &Context<'_, T>, tell: fn(&mut T, bool, &mut Context<'_, T>)) -> impl IntoElement {
+    let (moves, leaves) = (cx.weak_entity(), cx.weak_entity());
+    let listen = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase.capture() {
+                let _ = moves.update(cx, |view, cx| tell(view, bounds.contains(&event.position), cx));
+            }
+        });
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            if phase.capture() {
+                let _ = leaves.update(cx, |view, cx| tell(view, false, cx));
+            }
+        });
+    };
+    canvas(|_, _, _| {}, listen).absolute().top_0().left_0().size_full()
 }
 
 /// The size a window is given so that its content has the wanted one. Where the system draws no frame the interface draws

@@ -318,6 +318,15 @@ impl<'a> User<'a> {
         self.waits(1);
     }
 
+    /// The pointer comes to the content of a small window, near its corner.
+    pub fn enters(&mut self, slot: Slot) {
+        let window = self.window(slot);
+        let inside = self.cx.update(|cx| Look::of(cx).density.control_height);
+        let at = gpui_kit::point(inside, inside);
+        VisualTestContext::from_window(window, self.cx).simulate_mouse_move(at, None, Modifiers::default());
+        self.settle();
+    }
+
     /// The pointer goes far away from everything in the window.
     #[track_caller]
     pub fn leaves(&mut self, slot: Slot) {
