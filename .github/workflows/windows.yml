@@ -42,6 +42,10 @@ jobs:
             echo "::error::v$version is released already; raise the version in Cargo.toml"
             exit 1
           fi
+          if ! grep -qF "## [$version] - " CHANGELOG.md; then
+            echo "::error::CHANGELOG.md does not say what $version changes"
+            exit 1
+          fi
 
   windows:
     needs: version
@@ -113,10 +117,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: arrodes-*
           merge-multiple: true
       - run: |
           mv arrodes.deb "arrodes_${VERSION#v}_amd64.deb"
-          gh release create "$VERSION" arrodes.exe "arrodes_${VERSION#v}_amd64.deb" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Arrodes $VERSION" --generate-notes
+          # what the changelog says about this version
+          awk -v head="## [${VERSION#v}]" 'index($0, "## [") == 1 { on = index($0, head) == 1; next } on' CHANGELOG.md > notes.md
+          gh release create "$VERSION" arrodes.exe "arrodes_${VERSION#v}_amd64.deb" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Arrodes $VERSION" --notes-file notes.md

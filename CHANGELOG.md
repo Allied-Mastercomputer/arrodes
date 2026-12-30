@@ -1,0 +1,146 @@
+# Changelog
+
+What each version changed for the person who uses it. The newest stands first. What is still wrong is in the
+[open issues](https://github.com/Allied-Mastercomputer/arrodes/issues?q=is%3Aissue+is%3Aopen+label%3Abug).
+
+A change is written here in the commit that makes it, under "Unreleased", with the issue it closes. When the version is raised, that
+part gets its number and its date.
+
+## [Unreleased]
+
+Known faults: #3, #4, #5, #6, #7, #8
+
+## [0.3.8] - 2026-12-30
+
+### Fixed
+- A setting that this version cannot read costs only itself. Before, one bad line put every setting back ([75d22dc](https://github.com/Allied-Mastercomputer/arrodes/commit/75d22dc))
+- "Start with Windows" opens the version that was used last, also when it lies in another folder ([75d22dc](https://github.com/Allied-Mastercomputer/arrodes/commit/75d22dc))
+
+## [0.3.7] - 2026-12-30
+
+### Fixed
+- Recording a browser tab: everything after the first moment was garbage ([93017fa](https://github.com/Allied-Mastercomputer/arrodes/commit/93017fa))
+- Recording an app: 7 to 20 pictures a second instead of 30 ([e42944d](https://github.com/Allied-Mastercomputer/arrodes/commit/e42944d))
+- Recording with the camera on: 7 to 16 pictures of the screen a second instead of 30 ([73ce2cf](https://github.com/Allied-Mastercomputer/arrodes/commit/73ce2cf))
+- Recording a whole screen: the bar and the pressed keys lay over each other, and neither could be reached ([a842273](https://github.com/Allied-Mastercomputer/arrodes/commit/a842273))
+- The window that opens after a recording is seen in front of the program that is used ([73ce2cf](https://github.com/Allied-Mastercomputer/arrodes/commit/73ce2cf))
+- The window of the steps is not in the pictures of the steps ([7e7d1af](https://github.com/Allied-Mastercomputer/arrodes/commit/7e7d1af))
+- A recording to edit begins with the first picture of the camera, and not with black ([7e7d1af](https://github.com/Allied-Mastercomputer/arrodes/commit/7e7d1af))
+- A video that came to its end can be played again ([7e7d1af](https://github.com/Allied-Mastercomputer/arrodes/commit/7e7d1af))
+
+## [0.3.6] - 2026-12-30
+
+### Added
+- Print Screen and other keys behind Fn can be shortcuts. The app takes Print Screen from Windows when asked, and gives it back ([0e80130](https://github.com/Allied-Mastercomputer/arrodes/commit/0e80130))
+
+### Changed
+- The main window has the size of its design ([561bec1](https://github.com/Allied-Mastercomputer/arrodes/commit/561bec1))
+
+### Fixed
+- Typing a new shortcut ends when the person presses elsewhere, and the shortcuts work again ([0e80130](https://github.com/Allied-Mastercomputer/arrodes/commit/0e80130))
+- The machine stays awake while it records ([eb31fcd](https://github.com/Allied-Mastercomputer/arrodes/commit/eb31fcd))
+- Windows asks before a file is gone for good on a drive without a bin ([eb31fcd](https://github.com/Allied-Mastercomputer/arrodes/commit/eb31fcd))
+
+## [0.3.5] - 2026-12-30
+
+### Added
+- One main window for recording, pictures, editing, the library and the settings ([8ba9522](https://github.com/Allied-Mastercomputer/arrodes/commit/8ba9522))
+- The editor cuts, zooms, hides, writes and sets a ground, also in a video from elsewhere ([8ba9522](https://github.com/Allied-Mastercomputer/arrodes/commit/8ba9522))
+- Drawings are opened, saved and saved with their layers ([8ba9522](https://github.com/Allied-Mastercomputer/arrodes/commit/8ba9522))
+- The pressed keys can be moved and made larger, also while recording ([8ba9522](https://github.com/Allied-Mastercomputer/arrodes/commit/8ba9522))
+- Linux: any video in the editor, drawings with layers, the pointer and clicks in recordings ([3cd78e7](https://github.com/Allied-Mastercomputer/arrodes/commit/3cd78e7))
+
+### Changed
+- An export is never more than what was recorded, and has the same choices everywhere ([8ba9522](https://github.com/Allied-Mastercomputer/arrodes/commit/8ba9522))
+
+### Fixed
+- The tools of the pressed keys and of the camera stay while the pointer is on them, and so does a card ([b1f18a6](https://github.com/Allied-Mastercomputer/arrodes/commit/b1f18a6))
+- The taskbar and the desktop are not offered as apps ([3c806f8](https://github.com/Allied-Mastercomputer/arrodes/commit/3c806f8))
+
+## [0.3.4] - 2026-12-28
+
+### Added
+- Linux: a package for Debian and Ubuntu ([c3b1e75](https://github.com/Allied-Mastercomputer/arrodes/commit/c3b1e75))
+- A region over several screens is recorded whole ([1a5f2ed](https://github.com/Allied-Mastercomputer/arrodes/commit/1a5f2ed))
+
+### Changed
+- Windows have the title bar of the system ([00728bb](https://github.com/Allied-Mastercomputer/arrodes/commit/00728bb))
+
+### Fixed
+- A pause no longer moves the sound ([1a5f2ed](https://github.com/Allied-Mastercomputer/arrodes/commit/1a5f2ed))
+
+## [0.3.3] - 2026-12-28
+
+### Added
+- Linux (Wayland), for the first time ([200d9be](https://github.com/Allied-Mastercomputer/arrodes/commit/200d9be))
+- 24, 30 or 60 pictures a second ([f310c7f](https://github.com/Allied-Mastercomputer/arrodes/commit/f310c7f))
+
+### Fixed
+- Exported videos are as sharp and as even as the recording ([f310c7f](https://github.com/Allied-Mastercomputer/arrodes/commit/f310c7f))
+- What is typed in a pause stays out of the video ([fe8c888](https://github.com/Allied-Mastercomputer/arrodes/commit/fe8c888))
+
+## [0.3.2] - 2026-12-27
+
+### Changed
+- Camera, sound, keys and the rate can be changed while recording ([220db4d](https://github.com/Allied-Mastercomputer/arrodes/commit/220db4d))
+
+## [0.3.1] - 2026-12-27
+
+### Added
+- Sound in the editor, a choice of the microphone, and looks for the pressed keys ([f79208d](https://github.com/Allied-Mastercomputer/arrodes/commit/f79208d))
+
+## [0.3.0] - 2026-12-27
+
+### Added
+- Recording an app ([24247e2](https://github.com/Allied-Mastercomputer/arrodes/commit/24247e2))
+- The editor for recordings, and a new interface ([a064bc5](https://github.com/Allied-Mastercomputer/arrodes/commit/a064bc5))
+- Marks are resized and turned by their handles ([36b3dde](https://github.com/Allied-Mastercomputer/arrodes/commit/36b3dde))
+
+### Fixed
+- A recording goes on when Windows ends the capture or the sound device changes ([24247e2](https://github.com/Allied-Mastercomputer/arrodes/commit/24247e2))
+
+## [0.2.3] - 2026-12-26
+
+### Fixed
+- The bar of a recording can always be reached, and Escape always leads out ([8749d17](https://github.com/Allied-Mastercomputer/arrodes/commit/8749d17))
+
+## [0.2.2] - 2026-12-26
+
+### Added
+- The last moments of a screen or a region that is chosen
+
+### Fixed
+- Typing with a keyboard for Vietnamese no longer ends the app
+
+## [0.2.1] - 2026-12-26
+
+### Added
+- Marks can be moved and removed; taking a picture and recording can be heard
+
+### Fixed
+- Play and Folder no longer end the app, and a recording stays within limits ([006f390](https://github.com/Allied-Mastercomputer/arrodes/commit/006f390))
+
+## [0.2.0] - 2026-12-26
+
+### Fixed
+- What was found by pressing every button of every use case ([8207114](https://github.com/Allied-Mastercomputer/arrodes/commit/8207114))
+
+## [0.1.0] - 2026-12-26
+
+The first version.
+
+[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/75d22dc...main
+[0.3.8]: https://github.com/Allied-Mastercomputer/arrodes/compare/7e7d1af...75d22dc
+[0.3.7]: https://github.com/Allied-Mastercomputer/arrodes/compare/eb31fcd...7e7d1af
+[0.3.6]: https://github.com/Allied-Mastercomputer/arrodes/compare/b1f18a6...eb31fcd
+[0.3.5]: https://github.com/Allied-Mastercomputer/arrodes/compare/c3b1e75...b1f18a6
+[0.3.4]: https://github.com/Allied-Mastercomputer/arrodes/compare/cf3d4fb...c3b1e75
+[0.3.3]: https://github.com/Allied-Mastercomputer/arrodes/compare/220db4d...cf3d4fb
+[0.3.2]: https://github.com/Allied-Mastercomputer/arrodes/compare/f79208d...220db4d
+[0.3.1]: https://github.com/Allied-Mastercomputer/arrodes/compare/8e1358a...f79208d
+[0.3.0]: https://github.com/Allied-Mastercomputer/arrodes/compare/v0.2.3...8e1358a
+[0.2.3]: https://github.com/Allied-Mastercomputer/arrodes/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/Allied-Mastercomputer/arrodes/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/Allied-Mastercomputer/arrodes/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/Allied-Mastercomputer/arrodes/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/Allied-Mastercomputer/arrodes/releases/tag/v0.1.0
