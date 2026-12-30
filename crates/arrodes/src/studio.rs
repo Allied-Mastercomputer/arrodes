@@ -375,6 +375,15 @@ impl Studio {
             _poll: poll,
         };
         studio.set_hotkeys();
+        if studio.settings.open_at_login {
+            // the system knows a program by its place, and a new version may lie in another one
+            let set = studio.shell.set_open_at_login(true);
+            if let Err(error) = set {
+                arrodes_core::log::note(format_args!(
+                    "the start with the system still opens the program of before: {error}"
+                ));
+            }
+        }
         studio.menus = studio.words().tray(&studio.settings, false);
         let words = studio.shell.set_menus(studio.menus.clone());
         // nobody listens yet

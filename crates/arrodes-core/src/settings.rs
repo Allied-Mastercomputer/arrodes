@@ -560,6 +560,23 @@ pub struct Settings {
     pub last_region: Option<Region>,
 }
 
+/// What of the settings can be read. A value that means nothing to this version costs only itself, and not everything the person has
+/// ever set.
+fn readable(table: toml::Table) -> toml::Table {
+    let reads = |table: toml::Table| table.try_into::<Settings>().is_ok();
+    let one = |key: &str, value: toml::Value| toml::Table::from_iter([(key.to_owned(), value)]);
+    let mut kept = toml::Table::new();
+    for (key, value) in table {
+        if reads(one(&key, value.clone())) {
+            kept.insert(key, value);
+        } else if let toml::Value::Table(inner) = value {
+            let inner = inner.into_iter().filter(|(name, value)| reads(one(&key, one(name, value.clone()).into())));
+            kept.insert(key.clone(), inner.collect::<toml::Table>().into());
+        }
+    }
+    kept
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -636,7 +653,10 @@ impl Settings {
     /// # Errors
     /// When it is not such a text.
     pub fn from_text(text: &str) -> Result<Self, toml::de::Error> {
-        let settings: Self = toml::from_str(text)?;
+        let settings: Self = match toml::from_str(text) {
+            Ok(settings) => settings,
+            Err(_) => readable(toml::from_str(text)?).try_into()?,
+        };
         // it may be from a version that offered other rates
         Ok(Self { fps: usual_rate(settings.fps), ..settings })
     }
@@ -686,6 +706,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_bad_value_costs_only_itself() {
+        let text = "fps = 24\nkeep_days = \"soon\"\ntheme = \"nord\"\nsource = \"moon\"\n[hotkeys]\nreplay = false\nvideo = \"F9\"";
+        let settings = Settings::from_text(text).unwrap();
+        assert_eq!((settings.fps, settings.theme.as_str(), settings.hotkeys.video.as_str()), (24, "nord", "F9"));
+        let usual = Settings::default();
+        assert_eq!((settings.keep_days, settings.source), (usual.keep_days, usual.source));
+        assert_eq!(settings.hotkeys.replay, usual.hotkeys.replay);
+        assert!(Settings::from_text("fps = [").is_err(), "this is no such text at all");
+    }
 
     #[test]
     fn an_old_file_with_few_entries_opens() {
