@@ -11,7 +11,7 @@ use am_tokens::Shade;
 use arrodes_common::easel::render;
 use arrodes_core::area::Area;
 use arrodes_core::drawing::work::Work;
-use arrodes_core::library::Kind;
+use arrodes_core::library::{Kind, VIDEOS};
 use arrodes_core::pieces::pieces;
 use arrodes_core::port::{Monitor, Program, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
@@ -29,8 +29,8 @@ use super::card::{CardEvent, CardPictures, Made, NoticeCard, PictureCard, Replay
 use super::choose::{ChooseEvent, ChooseScreen};
 use super::done::{DoneEvent, DoneScreen};
 use super::draw::{DrawEvent, DrawScreen, Place};
-use super::editor::{EditorEvent, EditorScreen};
 use super::face::FaceScreen;
+use super::files::{FilesEvent, FilesScreen, NewFile};
 use super::fly::{FlyScreen, Landed};
 use super::halo::HaloScreen;
 use super::home::{HomeEvent, HomeScreen, Place as At};
@@ -136,8 +136,13 @@ enum Slot {
     Done,
     /// The tools over the desktop, where a picture was just taken.
     Edit,
-    /// A drawing in a window of its own.
+    /// The pictures and videos that are edited.
+    Files,
+    /// What a test calls the tab of a picture, and that of the video.
+    #[cfg(test)]
     Drawing(u64),
+    #[cfg(test)]
+    Editor,
     Pinned(u64),
     Say,
     Card,
@@ -154,7 +159,6 @@ enum Slot {
     Bar,
     Choose,
     Camera,
-    Editor,
     /// The face, the app that is recorded, and what is drawn on the screen with its tools.
     Face,
     Keys,
@@ -177,6 +181,7 @@ fn taken_from(work: &Work) -> Option<Area> {
     Some(Area { left: shot.left + frame.left, top: shot.top + frame.top, ..frame })
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own")]
 pub struct Desk {
     studio: Entity<Studio>,
     thumbs: Entity<Thumbs>,
@@ -186,7 +191,11 @@ pub struct Desk {
     /// The drawings in windows, the last one at the end.
     /// The picture that was just taken, with the tools over it.
     edit: Option<WeakEntity<DrawScreen>>,
-    drawings: Vec<(u64, WeakEntity<DrawScreen>)>,
+    files: Option<WeakEntity<FilesScreen>>,
+    /// What waits to be opened there.
+    unopened: Vec<NewFile>,
+    /// Something is taken or recorded for the files that are open, and comes to them.
+    taking: bool,
     /// The next picture belongs to this drawing.
     adding: Option<u64>,
     /// Counts the windows that can stand beside each other.
@@ -229,7 +238,6 @@ impl Desk {
                 let there = cx.windows();
                 let _ = desk.update(cx, |desk: &mut Self, _| {
                     desk.windows.retain(|_, window| there.contains(window));
-                    desk.drawings.retain(|(_, drawing)| drawing.upgrade().is_some());
                 });
             });
         })
@@ -245,7 +253,9 @@ impl Desk {
             windows: HashMap::new(),
             opening: HashSet::new(),
             edit: None,
-            drawings: Vec::new(),
+            files: None,
+            unopened: Vec::new(),
+            taking: false,
             adding: None,
             count: 0,
             say: None,
@@ -296,13 +306,16 @@ impl Desk {
             StudioEvent::NoTab(browser) => self.ask(Ask::NoTab(browser.clone()), cx),
             StudioEvent::NotStarted(why) => {
                 self.from_home = false;
+                self.end_taking(cx);
                 self.ask(Ask::NotStarted(why.clone()), cx);
             }
             StudioEvent::PreviewsWanted(source, part) => self.open_chooser(*source, part.clone(), cx),
             StudioEvent::RecordingChanged => self.follow_recording(cx),
             StudioEvent::Recorded(path) => {
                 self.go_home_quietly(cx);
-                if self.studio.read(cx).settings().card_after_video {
+                if self.end_taking(cx) {
+                    self.edit_video(path.clone(), cx);
+                } else if self.studio.read(cx).settings().card_after_video {
                     self.open_replay(path.clone(), Made::Recorded, cx);
                 } else {
                     self.open_done(path.clone(), cx);
@@ -310,6 +323,7 @@ impl Desk {
             }
             StudioEvent::RecordedToEdit(folder) => {
                 self.go_home_quietly(cx);
+                self.end_taking(cx);
                 self.open_editor(folder.clone(), cx);
             }
             StudioEvent::ReadyToEdit(folder) => self.open_editor(folder.clone(), cx),
@@ -324,7 +338,9 @@ impl Desk {
                 }
             }
             StudioEvent::ReplayWanted => self.open_at(At::Moments, None, cx),
+            StudioEvent::ExportChanged => self.tell_of_export(cx),
             StudioEvent::CountGivenUp => {
+                self.end_taking(cx);
                 self.follow_waiting(cx);
                 self.go_home(cx);
             }
@@ -352,7 +368,6 @@ impl Desk {
             StudioEvent::StepsChanged
             | StudioEvent::LibraryChanged
             | StudioEvent::CameraChanged
-            | StudioEvent::ExportChanged
             | StudioEvent::KeyTyped(..)
             | StudioEvent::Dropped(_) => {}
         }
@@ -530,6 +545,10 @@ impl Desk {
                             }
                             if slot == Slot::Frame {
                                 desk.open_bar(cx);
+                            }
+                            // it was asked for while the window was on its way
+                            if slot == Slot::Files && !desk.unopened.is_empty() {
+                                desk.open_files(cx);
                             }
                         } else {
                             tracing::debug!(?slot, "the window is not wanted any more");
@@ -782,12 +801,19 @@ impl Desk {
         if !edit {
             self.go_home_quietly(cx);
         }
-        let wanted = self.adding.take().and_then(|number| self.drawing(number));
+        let wanted = self.adding.take().and_then(|number| self.drawing(number, cx));
         if let Some((number, drawing)) = wanted {
             let picture = render(work, &*self.studio.read(cx).system().writer);
+            self.end_taking(cx);
             drawing.update(cx, |drawing, cx| drawing.receive(picture, cx));
-            self.raise(Slot::Drawing(number), cx);
+            if let Some(files) = self.files.as_ref().and_then(WeakEntity::upgrade) {
+                files.update(cx, |files, cx| files.show_picture(number, cx));
+            }
             self.let_go(cx);
+        } else if self.end_taking(cx) {
+            // it was wanted from there, however pictures are usually gone on with
+            let unsaved = file.is_none();
+            self.open_file_tab(work.clone(), file, false, unsaved, cx);
         } else if edit && work.is_taken() {
             self.open_edit(work.clone(), cx);
         } else if edit {
@@ -799,9 +825,8 @@ impl Desk {
         }
     }
 
-    fn drawing(&self, number: u64) -> Option<(u64, Entity<DrawScreen>)> {
-        let found = self.drawings.iter().find(|(other, _)| *other == number)?;
-        Some((number, found.1.upgrade()?))
+    fn drawing(&self, number: u64, cx: &App) -> Option<(u64, Entity<DrawScreen>)> {
+        self.files.as_ref()?.upgrade()?.read(cx).picture(number).map(|drawing| (number, drawing))
     }
 
     /// The next picture is wanted while the last one is still open: it was neither copied nor saved, and is not lost by that.
@@ -824,7 +849,7 @@ impl Desk {
             let screen = cx.new(|cx| DrawScreen::new(studio, work, Place::There(monitor), false, window, cx));
             let _ = desk.update(cx, |desk, _| desk.edit = Some(screen.downgrade()));
             cx.subscribe(&screen, move |_, event: &DrawEvent, cx| {
-                let _ = desk.update(cx, |desk, cx| desk.follow_drawing(Slot::Edit, event, cx));
+                let _ = desk.update(cx, |desk, cx| desk.follow_drawing(None, event, cx));
             })
             .detach();
             screen
@@ -838,21 +863,161 @@ impl Desk {
 
     /// The same for one that was read from a file, which it can be saved to again.
     fn open_drawing_of(&mut self, work: Work, file: Option<PathBuf>, join: bool, cx: &mut Context<'_, Self>) {
+        self.open_file_tab(work, file, join, false, cx);
+    }
+
+    fn open_file_tab(
+        &mut self,
+        work: Work,
+        file: Option<PathBuf>,
+        join: bool,
+        unsaved: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.count += 1;
-        let (number, slot) = (self.count, Slot::Drawing(self.count));
+        let work = Box::new(work);
+        self.unopened.push(NewFile::Picture { number: self.count, work, file, join, unsaved });
+        self.open_files(cx);
+    }
+
+    /// The files that are open, by the names a test has for them.
+    #[cfg(test)]
+    fn tabs(&self, cx: &App) -> Vec<Slot> {
+        let files =
+            self.files.as_ref().and_then(WeakEntity::upgrade).filter(|_| self.windows.contains_key(&Slot::Files));
+        let named = |number: Option<u64>| number.map_or(Slot::Editor, Slot::Drawing);
+        files.map_or_default(|files| files.read(cx).numbers().into_iter().map(named).collect())
+    }
+
+    #[cfg(test)]
+    fn window_of(slot: Slot) -> Slot {
+        if matches!(slot, Slot::Drawing(_) | Slot::Editor) {
+            Slot::Files
+        } else {
+            slot
+        }
+    }
+
+    /// Opens what waits for it in the one window for all files.
+    fn open_files(&mut self, cx: &mut Context<'_, Self>) {
+        let there = self.files.as_ref().and_then(WeakEntity::upgrade);
+        if let Some((window, files)) = self.windows.get(&Slot::Files).copied().zip(there) {
+            let desk = cx.weak_entity();
+            // the window may be the one that asks for it, and is busy until that is done
+            cx.defer(move |cx| {
+                let new = desk.update(cx, |desk: &mut Self, _| std::mem::take(&mut desk.unopened)).unwrap_or_default();
+                let _ = cx.update_window(window, |_, window, cx| {
+                    files.update(cx, |files, cx| new.into_iter().for_each(|new| files.add(new, window, cx)));
+                });
+                let _ = desk.update(cx, |desk: &mut Self, cx| {
+                    desk.raise(Slot::Files, cx);
+                    desk.let_go(cx);
+                });
+            });
+            return;
+        }
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open_titled(slot, Self::workshop(cx), cx, move |window, cx| {
-            let screen = cx.new(|cx| DrawScreen::new(studio, work, Place::Window, join, window, cx));
-            if let Some(file) = file {
-                screen.update(cx, |screen, _| screen.of_file(file));
-            }
-            let _ = desk.update(cx, |desk, _| desk.drawings.push((number, screen.downgrade())));
-            cx.subscribe(&screen, move |_, event: &DrawEvent, cx| {
-                let _ = desk.update(cx, |desk, cx| desk.follow_drawing(slot, event, cx));
+        self.open_titled(Slot::Files, Self::workshop(cx), cx, move |window, cx| {
+            let screen = cx.new(|cx| FilesScreen::new(studio, cx));
+            let own = screen.downgrade();
+            let new = desk.update(cx, |desk: &mut Self, _| {
+                desk.files = Some(own);
+                std::mem::take(&mut desk.unopened)
+            });
+            screen.update(cx, |files, cx| {
+                new.unwrap_or_default().into_iter().for_each(|new| files.add(new, window, cx));
+            });
+            cx.subscribe(&screen, move |_, event: &FilesEvent, cx| {
+                let _ = desk.update(cx, |desk, cx| desk.follow_files(event, cx));
             })
             .detach();
             screen
         });
+    }
+
+    fn follow_files(&mut self, event: &FilesEvent, cx: &mut Context<'_, Self>) {
+        match event {
+            FilesEvent::Begin(purpose, source) => {
+                if let Some(source) = *source {
+                    self.studio.update(cx, |studio, cx| studio.set_source(source, cx));
+                }
+                self.put_files_away(cx);
+                if *purpose == Purpose::Video {
+                    if self.windows.contains_key(&Slot::Home) {
+                        self.put_home_away(cx);
+                    }
+                    self.start(Start::Begin(*purpose), false, cx);
+                } else {
+                    self.studio.update(cx, |studio, cx| studio.begin(*purpose, cx));
+                }
+            }
+            FilesEvent::Draw(number, event) => self.follow_drawing(Some(*number), event, cx),
+            FilesEvent::NewSheet => self.open_drawing(Work::sheet(), true, cx),
+            FilesEvent::Pasted(picture) => {
+                self.open_file_tab(Work::of_picture((**picture).clone()), None, false, true, cx);
+            }
+            FilesEvent::Together(picture) => {
+                let mut work = Work::sheet();
+                work.add_picture((**picture).clone());
+                self.open_file_tab(work, None, true, true, cx);
+            }
+            FilesEvent::Open(path) => {
+                let ending = path.extension().map(|ending| ending.to_string_lossy().to_ascii_lowercase());
+                if path.is_dir() || ending.is_some_and(|ending| VIDEOS.contains(&&*ending)) {
+                    self.edit_video(path.clone(), cx);
+                } else {
+                    self.studio.update(cx, |studio, cx| studio.open_picture(path.clone(), cx));
+                }
+            }
+            FilesEvent::Watch(path) => self.open_done(path.clone(), cx),
+            FilesEvent::Closed => {
+                self.close(Slot::Files, cx);
+                self.go_home(cx);
+            }
+        }
+    }
+
+    /// The files are not seen while something is taken for them. The window stays as it is: nothing in it is closed.
+    fn put_files_away(&mut self, cx: &mut Context<'_, Self>) {
+        self.taking = true;
+        self.veil_files(true, cx);
+    }
+
+    /// Whether something was taken for them. They are seen again.
+    fn end_taking(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let taking = std::mem::take(&mut self.taking);
+        if taking {
+            self.veil_files(false, cx);
+            self.raise(Slot::Files, cx);
+        }
+        taking
+    }
+
+    fn veil_files(&self, veiled: bool, cx: &mut Context<'_, Self>) {
+        let own_windows = self.studio.read(cx).system().own_windows.clone();
+        let Some(window) = self.windows.get(&Slot::Files).copied() else { return };
+        let desk = cx.weak_entity();
+        // the press that led here may come from this very window
+        cx.defer(move |cx| {
+            // it may be over by now
+            if veiled && !desk.read_with(cx, |desk, _| desk.taking).unwrap_or_default() {
+                return;
+            }
+            if let Ok(Some(number)) = cx.update_window(window, |_, window, _| number(window)) {
+                own_windows.veil(number, veiled);
+            }
+        });
+    }
+
+    /// A video that is done while nobody has it open is told of.
+    fn tell_of_export(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((of, path)) = self.studio.read(cx).exported() else { return };
+        let files = self.files.as_ref().and_then(WeakEntity::upgrade);
+        let open = files.is_some_and(|files| files.read(cx).shows_video(&of, cx));
+        if !open && !self.windows.contains_key(&Slot::Done) {
+            self.studio.update(cx, Studio::forget_export);
+            self.open_replay(path, Made::Recorded, cx);
+        }
     }
 
     fn merge_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
@@ -873,7 +1038,9 @@ impl Desk {
         .detach();
     }
 
-    fn follow_drawing(&mut self, slot: Slot, event: &DrawEvent, cx: &mut Context<'_, Self>) {
+    /// `number`: which of the open pictures it is about; none for the one that was just taken.
+    fn follow_drawing(&mut self, number: Option<u64>, event: &DrawEvent, cx: &mut Context<'_, Self>) {
+        let slot = Slot::Edit;
         match event {
             DrawEvent::Copy(work) => {
                 self.close(slot, cx);
@@ -893,18 +1060,18 @@ impl Desk {
                 self.open_drawing(work.clone(), false, cx);
             }
             DrawEvent::Pin(work) => {
-                if slot == Slot::Edit {
+                if number.is_none() {
                     self.close(slot, cx);
                     self.go_home_quietly(cx);
                 }
                 self.pin(work, cx);
             }
             DrawEvent::TakeOne => {
-                if let Slot::Drawing(number) = slot {
-                    self.adding = Some(number);
-                }
+                self.adding = number;
+                self.put_files_away(cx);
                 self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
             }
+            DrawEvent::Open(_) => {}
             DrawEvent::Another => self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx)),
             DrawEvent::Close => {
                 self.close(slot, cx);
@@ -938,11 +1105,7 @@ impl Desk {
     /// Whether a window is one with a title, in which something can be said for a moment.
     fn can_toast(&self, window: AnyWindowHandle) -> bool {
         self.windows.iter().any(|(slot, other)| {
-            *other == window
-                && matches!(
-                    slot,
-                    Slot::Home | Slot::Steps | Slot::Done | Slot::Drawing(_) | Slot::Editor | Slot::Camera
-                )
+            *other == window && matches!(slot, Slot::Home | Slot::Steps | Slot::Done | Slot::Files | Slot::Camera)
         })
     }
 
@@ -1161,6 +1324,9 @@ impl Desk {
     }
 
     fn follow_answer(&mut self, ask: Ask, goes_on: bool, cx: &mut Context<'_, Self>) {
+        if !goes_on {
+            self.end_taking(cx);
+        }
         match (ask, goes_on) {
             (Ask::Recording | Ask::Exporting, true) => self.quit_now(cx),
             (Ask::Recording | Ask::Exporting | Ask::Loss { .. }, false) => {}
@@ -1203,7 +1369,8 @@ impl Desk {
 
     fn start_now(&mut self, start: Start, cx: &mut Context<'_, Self>) {
         self.last = Some(start.clone());
-        self.from_home = true;
+        // the files come back by themselves
+        self.from_home |= !self.taking;
         self.studio.update(cx, |studio, cx| match start {
             Start::Begin(purpose) => studio.begin(purpose, cx),
             Start::Record(choice) => studio.record(choice, cx),
@@ -1259,6 +1426,7 @@ impl Desk {
             self.let_go(cx);
         }
         if end == PickingEnd::Cancelled {
+            self.end_taking(cx);
             self.go_home(cx);
         }
     }
@@ -1474,6 +1642,7 @@ impl Desk {
             if self.quitting {
                 cx.quit();
             } else if !studio_picks {
+                self.end_taking(cx);
                 self.go_home(cx);
             }
             return;
@@ -1639,20 +1808,8 @@ impl Desk {
 
     /// The recording in this folder, to be cut and changed.
     fn open_editor(&mut self, folder: PathBuf, cx: &mut Context<'_, Self>) {
-        self.close(Slot::Editor, cx);
-        let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open_titled(Slot::Editor, Self::workshop(cx), cx, move |window, cx| {
-            let screen = cx.new(|cx| EditorScreen::new(studio, folder, window, cx));
-            cx.subscribe(&screen, move |_, event: &EditorEvent, cx| {
-                let _ = desk.update(cx, |desk, cx| match event {
-                    EditorEvent::Closed => desk.close(Slot::Editor, cx),
-                    EditorEvent::Watch(path) => desk.open_done(path.clone(), cx),
-                    EditorEvent::Open(path) => desk.edit_video(path.clone(), cx),
-                });
-            })
-            .detach();
-            screen
-        });
+        self.unopened.push(NewFile::Video(folder));
+        self.open_files(cx);
     }
 
     fn open_camera(&mut self, cx: &mut Context<'_, Self>) {

@@ -94,26 +94,46 @@ impl<'a> User<'a> {
         self.waits(1);
     }
 
+    /// The windows, and in place of the one for all files each file that is open in it.
     pub fn windows(&mut self) -> BTreeSet<String> {
-        self.desk.read_with(self.cx, |desk, _| desk.windows.keys().map(|slot| format!("{slot:?}")).collect())
+        self.desk.read_with(self.cx, |desk, cx| {
+            let slots = desk.windows.keys().filter(|slot| **slot != Slot::Files).copied();
+            slots.chain(desk.tabs(cx)).map(|slot| format!("{slot:?}")).collect()
+        })
     }
 
     /// Exactly these windows are open, and none that the desk has lost.
     #[track_caller]
     pub fn sees(&mut self, wanted: &[&str]) {
         let (open, there) = (self.windows(), self.cx.windows().len());
+        let known = self.desk.read_with(self.cx, |desk, _| desk.windows.len());
         let mut wanted: BTreeSet<String> = wanted.iter().map(|&name| name.to_owned()).collect();
         // the pressed keys are shown beside every recording
         if wanted.contains("Bar") && open.contains("Keys") {
             wanted.insert("Keys".to_owned());
         }
         assert_eq!(open, wanted);
-        assert_eq!(there, wanted.len(), "a window is open that nothing closes any more");
+        assert_eq!(there, known, "a window is open that nothing closes any more");
+    }
+
+    /// Presses the tab of a file, unless it is seen already.
+    fn turns_to(&mut self, slot: Slot) {
+        let files = self.desk.read_with(self.cx, |desk, _| desk.files.as_ref().and_then(WeakEntity::upgrade));
+        let index = self.desk.read_with(self.cx, |desk, cx| desk.tabs(cx).iter().position(|tab| *tab == slot));
+        if let Some((files, index)) = files.zip(index) {
+            let turned = files.update(self.cx, |files, cx| files.is_turned_to(index, cx));
+            if turned {
+                self.cx.run_until_parked();
+            }
+        }
     }
 
     #[track_caller]
     fn window(&mut self, slot: Slot) -> AnyWindowHandle {
-        let window = self.desk.read_with(self.cx, |desk, _| desk.windows.get(&slot).copied());
+        if matches!(slot, Slot::Drawing(_) | Slot::Editor) {
+            self.turns_to(slot);
+        }
+        let window = self.desk.read_with(self.cx, |desk, _| desk.windows.get(&Desk::window_of(slot)).copied());
         window.unwrap_or_else(|| panic!("{slot:?} is not open; there is {:?}", self.windows()))
     }
 

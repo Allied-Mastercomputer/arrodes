@@ -1,4 +1,4 @@
-//! The file of a drawing: a new one, another one, saving it under a name, and the questions before something would be lost.
+//! The file of a drawing: saving it under a name, and the questions before something would be lost.
 
 use std::path::{Path, PathBuf};
 
@@ -7,15 +7,11 @@ use allied_gpui::{
 };
 use arrodes_core::drawing::work::Work;
 use arrodes_core::library::{is_layered, is_unsaved, Kind, LAYERS};
-use gpui_kit::{
-    deferred, div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Styled,
-    Window,
-};
+use gpui_kit::{deferred, div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window};
 
 use super::{DrawEvent, DrawScreen, Place};
 use crate::screens::support::act;
 use crate::screens::tools;
-use crate::studio::Studio;
 use crate::words::Words;
 
 /// How many pictures that were made last the menu offers.
@@ -23,22 +19,12 @@ const RECENT: usize = 5;
 /// The endings of pictures that can be written. Every other name gets the usual one.
 const ENDINGS: [&str; 3] = ["png", "jpg", "jpeg"];
 
-/// What is done once nothing can be lost any more.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Then {
-    Close,
-    New,
-    /// Asks which file is to be opened.
-    Choose,
-    Open(PathBuf),
-}
-
 /// What has to be answered before anything else.
 enum Asked {
-    /// The changes would be lost by it.
-    Loss(Then),
-    /// The file of another picture would be written over. What was to be done after that is done after it.
-    Over(PathBuf, Option<Then>),
+    /// The changes would be lost by closing it.
+    Loss,
+    /// The file of another picture would be written over. Whether it was to be closed after that.
+    Over(PathBuf, bool),
     /// What was put over a secret can be taken away again in a file with layers.
     Bare,
 }
@@ -89,7 +75,7 @@ impl DrawScreen {
     }
 
     /// The name of the drawing: that of its file, or what it is.
-    pub(super) fn name(&self, words: Words) -> String {
+    pub fn name(&self, words: Words) -> String {
         match &self.file.path {
             Some(path) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             None if self.work.is_sheet() => words.new_sheet().to_owned(),
@@ -97,69 +83,54 @@ impl DrawScreen {
         }
     }
 
-    /// Does it at once, or asks first when changes would be lost.
-    pub(super) fn leave(&mut self, then: Then, cx: &mut Context<'_, Self>) {
+    /// Closes it at once, or asks first when changes would be lost.
+    pub(super) fn leave(&mut self, cx: &mut Context<'_, Self>) {
         self.file.menu = false;
         if self.changed {
-            self.file.asked = Some(Asked::Loss(then));
+            self.file.asked = Some(Asked::Loss);
             cx.notify();
         } else {
-            self.go(then, cx);
+            self.go(cx);
         }
     }
 
-    fn go(&mut self, then: Then, cx: &mut Context<'_, Self>) {
+    fn go(&mut self, cx: &mut Context<'_, Self>) {
         self.file.asked = None;
-        match then {
-            Then::Close => cx.emit(DrawEvent::Close),
-            Then::New => self.begin(Work::sheet(), None, cx),
-            Then::Choose => {
-                let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: None };
-                let answer = cx.prompt_for_paths(options);
-                cx.spawn(async move |screen, cx| {
-                    let Ok(Ok(Some(mut paths))) = answer.await else { return };
-                    let Some(path) = paths.pop() else { return };
-                    let _ = screen.update(cx, |screen: &mut Self, cx| screen.go(Then::Open(path), cx));
-                })
-                .detach();
-            }
-            Then::Open(path) => {
-                let files = self.studio.read(cx).system().files.clone();
-                let file = path.clone();
-                let job = cx.background_executor().spawn(async move {
-                    if is_layered(&path) {
-                        files.load_layers(&path)
-                    } else {
-                        files.load_picture(&path).map(Work::of_picture)
-                    }
-                });
-                cx.spawn(async move |screen, cx| {
-                    let work = job.await;
-                    let _ = screen.update(cx, |screen: &mut Self, cx| match work {
-                        Ok(work) => screen.begin(work, Some(file), cx),
-                        Err(error) => screen.studio.update(cx, |_, cx| Studio::tell(error.to_string(), cx)),
-                    });
-                })
-                .detach();
-            }
-        }
+        cx.emit(DrawEvent::Close);
         cx.notify();
     }
 
-    /// Goes on with another drawing in this window.
-    fn begin(&mut self, mut work: Work, file: Option<PathBuf>, cx: &mut Context<'_, Self>) {
-        work.hand.draw_like(&self.work.hand);
-        self.panel = work.is_sheet();
-        self.work = work;
-        self.file = FileOf::default();
-        if let Some(file) = file {
-            self.of_file(file);
-        }
-        self.since = crate::clock::time_of_day();
-        (self.words, self.open, self.crop, self.drag, self.replacing) = (None, None, None, None, None);
-        self.reground(cx);
-        self.fit(cx);
-        self.changed = false;
+    /// The file it is kept in; none before it was saved.
+    #[must_use]
+    pub fn file(&self) -> Option<&PathBuf> {
+        self.file.path.as_ref()
+    }
+
+    #[must_use]
+    pub fn is_changed(&self) -> bool {
+        self.changed
+    }
+
+    /// It was just taken: closing it loses it, although nothing was drawn yet.
+    pub fn is_in_no_file(&mut self) {
+        self.changed = true;
+    }
+
+    /// Whether it is an empty sheet that nobody has done anything with.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        self.work.is_sheet() && self.work.hand.sheet.items().is_empty() && !self.changed && self.file.path.is_none()
+    }
+
+    pub fn save_it(&mut self, cx: &mut Context<'_, Self>) {
+        self.save(false, cx);
+    }
+
+    /// Without a question: the file somebody else made is left as it is, and the picture gets one of its own beside the others.
+    pub fn save_and_close(&mut self, cx: &mut Context<'_, Self>) {
+        let own = self.file.path.clone().filter(|_| self.file.own);
+        let path = own.unwrap_or_else(|| self.studio.read(cx).picture_path());
+        self.write(path, true, cx);
     }
 
     /// Everything goes from the sheet; a step back brings it again.
@@ -173,24 +144,24 @@ impl DrawScreen {
 
     /// Into its own file. One that somebody else made is written over only after a question, for the original would be gone; a
     /// drawing without a file gets one beside the other pictures.
-    pub(super) fn save(&mut self, then: Option<Then>, cx: &mut Context<'_, Self>) {
+    pub(super) fn save(&mut self, closes: bool, cx: &mut Context<'_, Self>) {
         self.file.menu = false;
         match self.file.path.clone() {
-            Some(path) if self.file.own => self.write(path, then, cx),
+            Some(path) if self.file.own => self.write(path, closes, cx),
             Some(path) => {
-                self.file.asked = Some(Asked::Over(path, then));
+                self.file.asked = Some(Asked::Over(path, closes));
                 cx.notify();
             }
             // a sheet has no name yet, and nobody would find it again under a time
-            None if self.work.is_sheet() => self.ask_name(then, cx),
+            None if self.work.is_sheet() => self.ask_name(closes, cx),
             None => {
                 let path = self.studio.read(cx).picture_path();
-                self.write(path, then, cx);
+                self.write(path, closes, cx);
             }
         }
     }
 
-    fn write(&mut self, path: PathBuf, then: Option<Then>, cx: &mut Context<'_, Self>) {
+    fn write(&mut self, path: PathBuf, closes: bool, cx: &mut Context<'_, Self>) {
         self.file.asked = None;
         let (screen, changes, file) = (cx.weak_entity(), self.file.changes, path.clone());
         self.studio.update(cx, |studio, cx| {
@@ -211,10 +182,10 @@ impl DrawScreen {
                     if screen.file.changes == changes {
                         screen.changed = false;
                     }
-                    if let Some(then) = then {
+                    if closes {
                         // the studio is busy with telling this, and what comes next asks it for something
                         let screen = cx.weak_entity();
-                        cx.defer(move |cx| drop(screen.update(cx, |screen, cx| screen.go(then, cx))));
+                        cx.defer(move |cx| drop(screen.update(cx, Self::go)));
                     }
                     cx.notify();
                 });
@@ -224,8 +195,8 @@ impl DrawScreen {
     }
 
     /// One picture with everything in it, under any name in any folder: the system asks for both.
-    pub(super) fn ask_name(&mut self, then: Option<Then>, cx: &mut Context<'_, Self>) {
-        self.ask_path(if self.studio.read(cx).settings().jpeg { "jpg" } else { "png" }, then, cx);
+    pub(super) fn ask_name(&mut self, closes: bool, cx: &mut Context<'_, Self>) {
+        self.ask_path(if self.studio.read(cx).settings().jpeg { "jpg" } else { "png" }, closes, cx);
     }
 
     /// With its layers, to go on with it another day.
@@ -235,11 +206,11 @@ impl DrawScreen {
             self.file.asked = Some(Asked::Bare);
             cx.notify();
         } else {
-            self.ask_path(LAYERS, None, cx);
+            self.ask_path(LAYERS, false, cx);
         }
     }
 
-    fn ask_path(&mut self, ending: &'static str, then: Option<Then>, cx: &mut Context<'_, Self>) {
+    fn ask_path(&mut self, ending: &'static str, closes: bool, cx: &mut Context<'_, Self>) {
         (self.file.menu, self.file.asked) = (false, None);
         let studio = self.studio.read(cx);
         let now = self.file.path.as_deref();
@@ -260,7 +231,7 @@ impl DrawScreen {
                 }
             };
             let path = with_ending(chosen, ending);
-            let _ = screen.update(cx, |screen: &mut Self, cx| screen.write(path, then, cx));
+            let _ = screen.update(cx, |screen: &mut Self, cx| screen.write(path, closes, cx));
         })
         .detach();
         cx.notify();
@@ -276,10 +247,9 @@ impl DrawScreen {
     pub(super) fn answer_by_key(&mut self, cx: &mut Context<'_, Self>) {
         match &self.file.asked {
             Some(Asked::Bare) => self.keep_layers(cx),
-            Some(Asked::Loss(then)) => {
-                let then = then.clone();
+            Some(Asked::Loss) => {
                 self.file.asked = None;
-                self.save(Some(then), cx);
+                self.save(true, cx);
             }
             _ => {}
         }
@@ -303,12 +273,18 @@ impl DrawScreen {
     }
 
     fn file_menu(&self, words: Words, cx: &Context<'_, Self>) -> Menu {
-        let leave = |then: Then| act(cx, move |screen: &mut Self, _, cx| screen.leave(then.clone(), cx));
+        let open = |path: Option<PathBuf>| {
+            act(cx, move |screen: &mut Self, _, cx| {
+                screen.file.menu = false;
+                cx.emit(DrawEvent::Open(path.clone()));
+                cx.notify();
+            })
+        };
         let entries = self.studio.read(cx).entries().iter();
         let entries =
             entries.filter(|entry| entry.kind == Kind::Picture && Some(&entry.path) != self.file.path.as_ref());
         let recent = entries.take(RECENT).enumerate().map(|(i, entry)| {
-            MenuItem::new(("recent", i), entry.name.clone(), leave(Then::Open(entry.path.clone()))).icon(Icon::History)
+            MenuItem::new(("recent", i), entry.name.clone(), open(Some(entry.path.clone()))).icon(Icon::History)
         });
         let recent: Vec<MenuItem> = recent.collect();
         let add = act(cx, |screen: &mut Self, _, cx| {
@@ -320,8 +296,8 @@ impl DrawScreen {
             screen.file.menu = false;
             screen.take_one(None, cx);
         });
-        let save = act(cx, |screen: &mut Self, _, cx| screen.save(None, cx));
-        let save_as = act(cx, |screen: &mut Self, _, cx| screen.ask_name(None, cx));
+        let save = act(cx, |screen: &mut Self, _, cx| screen.save(false, cx));
+        let save_as = act(cx, |screen: &mut Self, _, cx| screen.ask_name(false, cx));
         let layers = act(cx, |screen: &mut Self, _, cx| screen.keep_layers(cx));
         let copy = act(cx, |screen: &mut Self, _, cx| {
             screen.file.menu = false;
@@ -332,10 +308,7 @@ impl DrawScreen {
             MenuItem::new("clear", words.clear_everything(), wipe).icon(Icon::Eraser).detail(words.comes_back());
         let empty = self.work.is_sheet() && self.work.hand.sheet.items().is_empty();
         Menu::new()
-            .child(MenuItem::new("new", words.new_file(), leave(Then::New)).icon(Icon::Plus).keys(["Ctrl", "N"]))
-            .child(
-                MenuItem::new("open", words.open_a_video(), leave(Then::Choose)).icon(Icon::Folder).keys(["Ctrl", "O"]),
-            )
+            .child(MenuItem::new("open", words.open_a_video(), open(None)).icon(Icon::Folder).keys(["Ctrl", "O"]))
             .children(recent)
             .child(MenuSeparator)
             .child(MenuItem::new("add", words.add_picture(), add).icon(Icon::Images))
@@ -357,15 +330,14 @@ impl DrawScreen {
             Button::new("give-up", words.cancel()).tone(Tone::Ghost).on_click(act)
         };
         let question = match self.file.asked.as_ref()? {
-            Asked::Loss(then) => {
-                let (lost, kept) = (then.clone(), then.clone());
-                let drop = act(cx, move |screen: &mut Self, _, cx| {
+            Asked::Loss => {
+                let drop = act(cx, |screen: &mut Self, _, cx| {
                     screen.changed = false;
-                    screen.go(lost.clone(), cx);
+                    screen.go(cx);
                 });
-                let save = act(cx, move |screen: &mut Self, _, cx| {
+                let save = act(cx, |screen: &mut Self, _, cx| {
                     screen.file.asked = None;
-                    screen.save(Some(kept.clone()), cx);
+                    screen.save(true, cx);
                 });
                 Question::new(Icon::Download, words.save_the_changes(&self.name(words)), words.they_are_lost())
                     .tone(NoteTone::Warning)
@@ -373,11 +345,11 @@ impl DrawScreen {
                     .answer(Button::new("do-not-save", words.do_not_save()).tone(Tone::Secondary).on_click(drop))
                     .answer(Button::new("save-first", words.save()).tone(Tone::Accent).on_click(save))
             }
-            Asked::Over(path, then) => {
-                let (path, over, other) = (path.clone(), then.clone(), then.clone());
+            Asked::Over(path, closes) => {
+                let (path, closes) = (path.clone(), *closes);
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let write = act(cx, move |screen: &mut Self, _, cx| screen.write(path.clone(), over.clone(), cx));
-                let save_as = act(cx, move |screen: &mut Self, _, cx| screen.ask_name(other.clone(), cx));
+                let write = act(cx, move |screen: &mut Self, _, cx| screen.write(path.clone(), closes, cx));
+                let save_as = act(cx, move |screen: &mut Self, _, cx| screen.ask_name(closes, cx));
                 Question::new(Icon::Download, words.write_over(&name), words.drawings_become_part())
                     .tone(NoteTone::Warning)
                     .answer(give_up())

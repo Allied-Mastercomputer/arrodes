@@ -154,7 +154,6 @@ words! {
     as_at_first: "Như ban đầu", "As at first";
     file_names: "Tên file", "Names";
     video: "Video", "Video";
-    look_at_it: "Xem", "Look at it";
     show_files: "Hiện", "Show";
     by_itself: "Tự động", "By itself";
     tracks_go_hint: "Không cần dọn tay nữa", "Nothing has to be cleaned by hand";
@@ -231,12 +230,26 @@ words! {
     all_is_safe: "Bản quay và những gì bạn đã sửa vẫn còn nguyên", "The recording and your changes are safe";
     back_to_editing: "Quay lại chỉnh sửa", "Back to editing";
     the_file: "File", "The file";
-    new_file: "Mới", "New";
+    new_picture: "Ảnh mới", "New picture";
+    new_video: "Video mới", "New video";
+    other_ways_to_start: "Cách khác để bắt đầu", "Other ways to start";
+    record_a_video: "Quay video", "Record a video";
+    what_was_copied: "Từ ảnh đã copy", "From the clipboard";
+    not_made_it: "Lỗi", "Failed";
+    on_another_sheet: "Đặt lên một trang khác", "Put it on another sheet";
+    close_it: "Đóng", "Close";
+    close_the_others: "Đóng các file khác", "Close the others";
+    close_the_saved: "Đóng các file đã lưu", "Close those that are saved";
+    look_at_it: "Xem", "Look at it";
+    what_was_drawn_is_lost: "Không lưu thì những gì đã vẽ sẽ mất", "Without saving, what was drawn on them is lost";
+    close_without_saving: "Đóng, không lưu", "Close without saving";
+    save_all: "Lưu hết", "Save all";
+    another_is_exported: "Đang xuất một video khác", "Another video is being exported";
     save_as: "Lưu thành", "Save as";
     save_to_edit_later: "Lưu để sửa tiếp sau", "Save to edit later";
     clear_everything: "Xóa hết", "Clear everything";
     comes_back: "Ctrl Z để lấy lại", "Ctrl Z brings it back";
-    they_are_lost: "Đóng cửa sổ hoặc mở file khác thì những thay đổi này mất", "They are lost when this window closes or another file opens";
+    they_are_lost: "Đóng tab này thì những thay đổi này mất. Các file khác vẫn mở", "They are lost when this tab closes. The other files stay open";
     do_not_save: "Không lưu", "Do not save";
     drawings_become_part: "Hình vẽ sẽ dính vào ảnh, và không lấy lại được ảnh gốc", "The drawings become part of the picture, and the original cannot be brought back";
     write_it_over: "Ghi đè", "Write over";
@@ -989,6 +1002,28 @@ impl Words {
     #[must_use]
     pub fn recorded_behind_others(self, browser: &str) -> String {
         say!(self, "Trong {browser}. Sang tab hay app khác vẫn quay", "In {browser}, also while you are elsewhere")
+    }
+
+    #[must_use]
+    pub fn open_files(self, count: usize) -> String {
+        say!(self, "{count} file đang mở", "{count} open files")
+    }
+
+    #[must_use]
+    pub fn save_so_many(self, count: usize) -> String {
+        if count == 1 {
+            return say!(self, "Lưu ảnh này trước khi đóng?", "Save this picture before closing?");
+        }
+        say!(self, "Lưu {count} ảnh trước khi đóng?", "Save {count} pictures before closing?")
+    }
+
+    #[must_use]
+    pub fn goes_on_exporting(self, name: &str) -> String {
+        say!(
+            self,
+            "Video “{name}” vẫn đang xuất. Nó chạy tiếp, xong sẽ có thông báo",
+            "The video “{name}” is still being exported. It goes on, and a message comes when it is done"
+        )
     }
 
     #[must_use]

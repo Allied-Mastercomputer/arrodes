@@ -214,7 +214,7 @@ impl DrawScreen {
             hint(note, cx).into_any_element(),
         ];
         let pin = act(cx, |screen: &mut Self, _, cx| cx.emit(DrawEvent::Pin(screen.work.clone())));
-        let save = act(cx, |screen: &mut Self, _, cx| screen.save(None, cx));
+        let save = act(cx, |screen: &mut Self, _, cx| screen.save(false, cx));
         let copy = act(cx, |screen: &mut Self, _, cx| screen.copy(cx));
         WindowBar::bottom()
             .children(looking)

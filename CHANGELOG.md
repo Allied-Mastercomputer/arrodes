@@ -11,6 +11,9 @@ part gets its number and its date.
 Known faults: #2
 
 ### Added
+- Several pictures and videos are open in one window at the same time, each in a tab of its own
+- "New picture" and "New video" in that window begin at once (Ctrl N), and the result comes as one more tab. The arrow beside
+  them has the other ways: a region, an app, the screen, an empty sheet, what was copied, or a file
 - "Take another" after a picture was taken, and the hotkey does the same. The last picture waits in the Library with its marks
 - "Save to edit later" in the picture editor keeps every mark movable, in a file of this app
 

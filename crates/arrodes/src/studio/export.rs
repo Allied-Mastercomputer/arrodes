@@ -46,6 +46,15 @@ impl Studio {
         self.export.state.as_ref().filter(|_| self.export.of == of)
     }
 
+    /// The video that was made last, and of what.
+    #[must_use]
+    pub fn exported(&self) -> Option<(PathBuf, PathBuf)> {
+        match &self.export.state {
+            Some(Export::Done { path, .. }) => Some((self.export.of.clone(), path.clone())),
+            _ => None,
+        }
+    }
+
     /// Whether any video is being made. There is one at a time: two would each take twice as long.
     #[must_use]
     pub fn is_exporting(&self) -> bool {

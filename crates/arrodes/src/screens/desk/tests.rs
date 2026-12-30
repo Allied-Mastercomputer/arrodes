@@ -80,7 +80,7 @@ impl<'a> Walk<'a> {
     }
 
     fn draws(&mut self, event: &DrawEvent) {
-        self.desk(|desk, cx| desk.follow_drawing(Slot::Edit, event, cx));
+        self.desk(|desk, cx| desk.follow_drawing(None, event, cx));
     }
 }
 

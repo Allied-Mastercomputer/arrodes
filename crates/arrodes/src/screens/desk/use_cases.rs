@@ -2869,6 +2869,65 @@ fn go_from_picking_to_a_tab_and_give_it_up(cx: &mut TestAppContext) {
     assert!(!user.windows().contains("Bar"));
 }
 
+/// New takes a picture at once and the result comes as one more tab. Giving up leaves everything as it was.
+#[gpui_kit::test]
+fn take_new_pictures_from_the_editor(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-new-tab", cx, nothing_wrong);
+    user.presses(Slot::Home, "Edit a picture");
+    user.presses(Slot::Home, "New sheet");
+    let veiled = |user: &User<'_>| user.machine.veiled.lock().unwrap().0.len();
+    user.presses(Slot::Drawing(1), "New picture");
+    user.sees(&["Drawing(1)", "Home", "Pick(1)"]);
+    assert_eq!(veiled(&user), 1, "the editor is not in the way");
+    user.types(PICK, "escape");
+    user.sees(&["Drawing(1)", "Home"]);
+    assert_eq!(veiled(&user), 0, "and is there again");
+    user.types(Slot::Drawing(1), "ctrl-n");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    // the sheet was never used, so the picture takes its tab
+    user.sees(&["Drawing(2)", "Home"]);
+    user.types(Slot::Drawing(2), "ctrl-n");
+    user.drags(PICK, (300.0, 200.0), (600.0, 400.0));
+    user.sees(&["Drawing(2)", "Drawing(3)", "Home"]);
+    user.presses(Slot::Drawing(3), "Other ways to start");
+    user.presses(Slot::Drawing(3), "Screen");
+    user.sees(&["Drawing(2)", "Drawing(3)", "Drawing(4)", "Home"]);
+    user.types(Slot::Drawing(4), "ctrl-shift-n");
+    user.sees(&["Drawing(2)", "Drawing(3)", "Drawing(4)", "Drawing(5)", "Home"]);
+    user.types(Slot::Drawing(5), "ctrl-w");
+    user.sees(&["Drawing(2)", "Drawing(3)", "Drawing(4)", "Home"]);
+    // one that is not saved asks, and only it goes
+    user.types(Slot::Drawing(3), "ctrl-w");
+    user.presses(Slot::Drawing(3), "Do not save");
+    user.sees(&["Drawing(2)", "Drawing(4)", "Home"]);
+    let before = count(&mut user);
+    user.presses(Slot::Drawing(2), "window-close");
+    user.presses(Slot::Drawing(2), "Cancel");
+    user.sees(&["Drawing(2)", "Drawing(4)", "Home"]);
+    user.presses(Slot::Drawing(2), "window-close");
+    user.presses(Slot::Drawing(2), "Save all");
+    user.waits(1);
+    user.sees(&["Home"]);
+    assert_eq!(count(&mut user), before + 2, "both are there as pictures");
+}
+
+/// Pictures and videos stand side by side, and a video that is made goes on whatever is looked at.
+#[gpui_kit::test]
+fn a_picture_and_a_video_are_open_at_the_same_time(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-two-kinds", cx, nothing_wrong);
+    records_to_edit(&mut user);
+    user.presses(Slot::Home, "Edit a picture");
+    user.presses(Slot::Home, "New sheet");
+    user.sees(&["Drawing(1)", "Editor", "Home"]);
+    // New makes the kind that is looked at
+    user.presses(Slot::Editor, "New video");
+    user.sees(&["Drawing(1)", "Editor", "Pick(1)"]);
+    user.types(PICK, "escape");
+    user.sees(&["Drawing(1)", "Editor", "Home"]);
+    user.presses(Slot::Drawing(1), "window-close");
+    user.sees(&["Home"]);
+}
+
 /// The next picture is one press away, with the button or the hotkey, and the last one waits in the library with its marks until it
 /// is saved.
 #[gpui_kit::test]
@@ -2922,12 +2981,12 @@ fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
     let drawing = Slot::Drawing(1);
     let room = |user: &mut User<'_>| {
         user.settle();
-        let screen = user.desk.read_with(user.cx, |desk, _| desk.drawings[0].1.upgrade().unwrap());
+        let screen = user.desk.read_with(user.cx, |desk, cx| desk.drawing(1, cx).unwrap().1);
         screen.read_with(user.cx, |screen, _| screen.room)
     };
     for narrow in [false, true] {
         if narrow {
-            let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&drawing]);
+            let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Files]);
             let least = user.cx.update(|cx| {
                 let part = &Look::of(cx).part;
                 size(part.window_page_width, part.window_page_height)

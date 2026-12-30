@@ -79,13 +79,10 @@ impl EditorScreen {
             .child(entry("menu-export", Icon::Download, words.export(), Self::begin_export).keys(["Ctrl", "E"]))
     }
 
-    /// Goes on with another one in this window. What was done here is kept before.
+    /// Another one is opened beside this one.
     fn leave_for(&mut self, path: std::path::PathBuf, cx: &mut Context<'_, Self>) {
         self.filing = false;
-        if self.save.take().is_some() {
-            self.write(cx);
-        }
-        (self.playing, self.sound) = (None, None);
+        self.rest(cx);
         cx.emit(EditorEvent::Open(path));
     }
 

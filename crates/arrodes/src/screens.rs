@@ -13,6 +13,7 @@ mod draw;
 mod editor;
 mod face;
 mod file_side;
+mod files;
 mod fly;
 mod halo;
 mod home;

@@ -19,7 +19,7 @@ use kurbo::{Rect, Vec2};
 use super::bars::RATIOS;
 use super::{Drag, DrawScreen, Place};
 use crate::screens::ink;
-use crate::screens::support::{act, change, everywhere, hint, title_bar, Titled};
+use crate::screens::support::{act, change, everywhere, hint, Titled};
 use crate::screens::tools::Open;
 use crate::words::Words;
 
@@ -392,14 +392,12 @@ impl DrawScreen {
             .gap(d.row_gap)
             .child(upper)
             .child(div().flex().flex_1().min_h_0().items_start().gap(d.row_gap).child(tools).child(seen));
-        let title = title_bar(self, window, cx);
         let panel = match self.details(words, cx).filter(|_| self.open == Some(Open::More)) {
             Some(details) => Some(details),
             None => self.panel.then(|| self.side_panel(words, window, cx)),
         };
         let question = self.question(words, cx);
         let frame = WindowFrame::new()
-            .children(title)
             .child(div().flex().flex_1().min_h_0().child(WindowStage::new(stage)).children(panel))
             .child(self.foot(words, cx));
         div().relative().size_full().child(frame).children(question).into_any_element()

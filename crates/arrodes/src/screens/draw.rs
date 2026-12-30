@@ -53,6 +53,8 @@ pub enum DrawEvent {
     TakeOne,
     /// Another picture is taken instead of going on with this one, which is put aside.
     Another,
+    /// Another file is wanted beside this one; which one is asked when there is no path.
+    Open(Option<PathBuf>),
     /// Nothing is kept.
     Close,
 }
@@ -629,13 +631,18 @@ impl DrawScreen {
 
     // ---- the ends ----
 
+    #[must_use]
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     /// What was drawn so far.
     #[must_use]
     pub fn drawn(&self) -> Work {
         self.work.clone()
     }
 
-    fn copy(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn copy(&mut self, cx: &mut Context<'_, Self>) {
         self.changed = false;
         if self.place == Place::Window {
             self.studio.update(cx, |studio, cx| studio.copy_work(&self.work, cx));
@@ -646,9 +653,9 @@ impl DrawScreen {
 
     /// Goes at once when nothing would be lost. A window asks what is to become of the changes; over the desktop a second time is
     /// enough.
-    fn close(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn close(&mut self, cx: &mut Context<'_, Self>) {
         if self.has_file() {
-            self.leave(file::Then::Close, cx);
+            self.leave(cx);
             return;
         }
         if self.changed && !std::mem::replace(&mut self.warned, true) {
@@ -716,17 +723,15 @@ impl DrawScreen {
             (true, "z") => self.undo(cx),
             (true, "y") => self.redo(cx),
             (true, "s") if !self.has_file() => cx.emit(DrawEvent::Save(self.work.clone())),
-            (true, "s") if keys.shift => self.ask_name(None, cx),
-            (true, "s") => self.save(None, cx),
-            (true, "n") if self.has_file() => self.leave(file::Then::New, cx),
-            (true, "o") if self.has_file() => self.leave(file::Then::Choose, cx),
+            (true, "s") if keys.shift => self.ask_name(false, cx),
+            (true, "s") => self.save(false, cx),
             (true, "c") => {
                 self.kept = self.work.hand.sheet.taken_along();
                 if self.kept.is_empty() {
                     self.copy(cx);
                 }
             }
-            (true, "v") => self.paste(cx),
+            (true, "v") if !keys.shift => self.paste(cx),
             (true, "d") => self.change_sheet(|work| work.hand.sheet.duplicate_chosen(), cx),
             (true, "a") => {
                 let all: Vec<Id> = self.work.hand.sheet.items().iter().map(|item| item.id).collect();

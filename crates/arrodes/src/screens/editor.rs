@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 use kurbo::Rect;
 
-use super::support::{everywhere, title_bar, to_image, Titled};
+use super::support::{everywhere, to_image, Titled};
 use crate::studio::{Export, Studio, StudioEvent};
 use crate::words::Words;
 
@@ -47,7 +47,7 @@ pub enum EditorEvent {
     Closed,
     /// The finished video is to be watched.
     Watch(PathBuf),
-    /// Another recording or video is to be edited in place of this one.
+    /// Another recording or video is to be edited beside this one.
     Open(PathBuf),
 }
 
@@ -636,7 +636,6 @@ impl EditorScreen {
         let main = keys.control || keys.platform;
         let step = if keys.shift { 10 } else { 1 };
         match (main, key) {
-            (true, "o") => self.open_another(cx),
             (true, "e") => self.begin_export(cx),
             (true, "s") if keys.shift => self.save_copy(cx),
             (true, "z") if keys.shift => self.redo(cx),
@@ -667,12 +666,28 @@ impl EditorScreen {
     }
 
     /// The name of what is edited: the recording, or the video from elsewhere.
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         let source = self.film.as_ref().and_then(|film| film.project.source.as_deref());
         source.unwrap_or(&self.folder).file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
 
-    fn close(&mut self, cx: &mut Context<'_, Self>) {
+    /// The person looks at something else, so it neither plays nor sounds.
+    pub fn rest(&mut self, cx: &mut Context<'_, Self>) {
+        (self.playing, self.sound) = (None, None);
+        cx.notify();
+    }
+
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    #[must_use]
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    pub fn close(&mut self, cx: &mut Context<'_, Self>) {
         let studio = self.studio.read(cx);
         let gone = studio.settings().tracks_go && self.film.as_ref().is_some_and(|film| film.project.exported);
         // what still waits to be written belongs to a folder that goes
@@ -715,7 +730,7 @@ impl Render for EditorScreen {
         }
         self.follow_letters(window, cx);
         let words = self.studio.read(cx).words();
-        let mut frame = WindowFrame::new().children(title_bar(self, window, cx));
+        let mut frame = WindowFrame::new();
         frame = if let Some(crop) = self.crop {
             let (above, below) = self.crop_bars(crop, words, cx);
             frame.child(above).child(self.stage(cx)).child(below)

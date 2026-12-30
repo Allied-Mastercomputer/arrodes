@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use allied_gpui::{
-    Button, Icon, Look, OptionList, OptionRow, PanelSide, Styling, Tone, ToolButton, Toolbar, ToolbarStatus, WindowBar,
-    WindowPanel,
+    Button, Icon, Look, Note, NoteTone, OptionList, OptionRow, PanelSide, Styling, Tone, ToolButton, Toolbar,
+    ToolbarStatus, WindowBar, WindowPanel,
 };
 use arrodes_core::export::{Choice, Format};
 use gpui_kit::{div, AnyElement, Context, Entity, IntoElement, ParentElement, Styled};
@@ -128,6 +128,9 @@ impl EditorScreen {
         let begin = act(cx, |screen: &mut Self, _, cx| screen.make(cx));
         rows.push(div().flex_1().into_any_element());
         rows.push(OptionList::new([row]).into_any_element());
+        if studio.is_exporting() {
+            rows.push(Note::new(words.another_is_exported()).tone(NoteTone::Info).into_any_element());
+        }
         rows.push(
             Button::new("make", name)
                 .icon(Icon::Download)
