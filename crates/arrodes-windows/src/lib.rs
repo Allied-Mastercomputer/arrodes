@@ -2,6 +2,7 @@
 #![cfg(windows)]
 #![allow(unsafe_code, reason = "the Windows API is unsafe to call; each block says why it is sound")]
 
+mod awake;
 mod browsers;
 mod cameras;
 mod clip;

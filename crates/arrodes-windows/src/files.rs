@@ -24,8 +24,8 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CLSID_DragDropHelper, IDragSourceHelper, ILCreateFromPathW, ILFree,
     SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteExW,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHDRAGIMAGE,
-    SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SEE_MASK_FLAG_NO_UI,
+    SEE_MASK_NOASYNC, SHDRAGIMAGE, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, SendMessageW, ASFW_ANY, SW_SHOWNORMAL, WM_LBUTTONUP,
@@ -59,11 +59,14 @@ fn throw_away(path: &Path) -> PortResult<()> {
     let mut wish = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(names.as_ptr()),
-        fFlags: u16::try_from((FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0).unwrap_or_default(),
+        fFlags: u16::try_from((FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT).0)
+            .unwrap_or_default(),
         ..Default::default()
     };
     // SAFETY: `names` is alive for the call and ends with two zeros.
     match unsafe { SHFileOperationW(&raw mut wish) } {
+        // a drive without a bin would lose it for good: Windows asks first, and the person said no
+        0 if wish.fAnyOperationsAborted.as_bool() => Err(PortError::failed("recycle bin", "it was kept")),
         0 => Ok(()),
         code => Err(PortError::failed("recycle bin", format!("error {code}"))),
     }

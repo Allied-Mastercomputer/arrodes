@@ -33,7 +33,13 @@ pub const UNFINISHED: &str = ".unfinished ";
 #[must_use]
 pub fn clean_name(name: &str) -> Option<String> {
     let name: String = name.trim().chars().filter(|c| !c.is_control() && !"\\/:*?\"<>|".contains(*c)).collect();
-    let name = name.trim().trim_end_matches('.').to_owned();
+    let mut name = name.trim().trim_end_matches(['.', ' ']).to_owned();
+    // Windows has devices with these names and makes no file that is called like one, whatever its ending
+    let first = name.split('.').next().unwrap_or_default().trim().to_ascii_uppercase();
+    let numbered = |device: &str| first.strip_prefix(device).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    if ["CON", "PRN", "AUX", "NUL"].contains(&first.as_str()) || numbered("COM") || numbered("LPT") {
+        name.insert(0, '_');
+    }
     (!name.is_empty() && !name.starts_with('.')).then_some(name)
 }
 
@@ -142,6 +148,10 @@ mod tests {
 
     #[test]
     fn a_name_is_made_fit_for_every_system() {
+        assert_eq!(clean_name("con.report").as_deref(), Some("_con.report"));
+        assert_eq!(clean_name("COM3").as_deref(), Some("_COM3"));
+        assert_eq!(clean_name("Contact. ").as_deref(), Some("Contact"));
+        assert_eq!(clean_name("com30").as_deref(), Some("com30"));
         assert_eq!(file_name("a:b/c ", 1, "png"), "a-b-c.png");
         assert_eq!(file_name("Quay", 2, "mp4"), "Quay 2.mp4");
         assert_eq!(file_name("Đặt hàng", 1, ""), "Đặt hàng");

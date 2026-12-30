@@ -39,6 +39,7 @@ use windows_capture::settings::{
     MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
 };
 
+use crate::awake::Awake;
 use crate::encoder::{Encoder, Pixels, VideoWriter};
 use crate::hide::Hidden;
 use crate::input::{self, Input};
@@ -1107,7 +1108,7 @@ impl WindowsRecorder {
             Ok(capture) => {
                 let sight = Arc::<Mutex<Sight>>::default();
                 look_after(Arc::downgrade(&capture.health), writing.clone(), app, sight.clone());
-                Ok(Box::new(WindowsTake { capture, app, sight, writing, path, raw }))
+                Ok(Box::new(WindowsTake { capture, app, sight, writing, path, raw, _awake: Awake::hold() }))
             }
             Err(error) => {
                 let _ = std::fs::remove_file(&writing);
@@ -1226,6 +1227,7 @@ struct WindowsTake {
     path: PathBuf,
     /// The parts are edited afterwards.
     raw: bool,
+    _awake: Awake,
 }
 
 /// The folder of a recording that is edited afterwards, with its project written; else the video itself.
