@@ -1,6 +1,6 @@
 //! The two bars of the editor: the file and its export above, and the tools with the playing between the picture and the timeline.
 
-use allied_gpui::{Button, Icon, Look, Menu, MenuItem, MenuSeparator, SliderRow, Styling, Tone, WindowBar};
+use allied_gpui::{Button, Icon, Look, Menu, MenuItem, MenuSeparator, Slider, Styling, Tone, WindowBar};
 use arrodes_core::library::Kind;
 use arrodes_core::timeline::CLOSEST;
 use gpui_kit::{deferred, div, prelude::FluentBuilder, Context, ParentElement, PathPromptOptions, Styled, Window};
@@ -165,24 +165,7 @@ impl EditorScreen {
         let right = group()
             .justify_end()
             .child(quiet("longer", Icon::ZoomOut, words.longer_stretch(), |screen, cx| screen.look_closer(0.5, cx)))
-            .when(roomy, |s| {
-                s.child(
-                    // the line of words of the row is empty here, and stays out of sight
-                    div()
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .w(look.part.column_label)
-                        .h(look.density.icon_lg)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(look.density.inline_gap)
-                                .child(SliderRow::new("closer", "", "", part, slide)),
-                        ),
-                )
-            })
+            .when(roomy, |s| s.child(div().w(look.part.column_label).child(Slider::new("closer", part, slide))))
             .child(quiet("shorter", Icon::ZoomIn, words.shorter_stretch(), |screen, cx| screen.look_closer(2.0, cx)));
         WindowBar::bottom().child(
             div()

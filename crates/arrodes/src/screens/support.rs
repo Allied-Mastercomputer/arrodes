@@ -266,7 +266,16 @@ pub fn over<T: 'static>(cx: &Context<'_, T>, tell: fn(&mut T, bool, &mut Context
             }
         });
     };
-    canvas(|_, _, _| {}, listen).absolute().top_0().left_0().size_full()
+    let gone = cx.weak_entity();
+    // Windows sends no event when the pointer leaves the window: only the window itself is told, and drawn again
+    let look = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let inside = window.is_window_hovered();
+        let was = window.use_keyed_state("pointer-inside", cx, |_, _| Rc::new(Cell::new(false))).read(cx).clone();
+        if was.replace(inside) && !inside {
+            window.defer(cx, move |_, cx| drop(gone.update(cx, |view, cx| tell(view, false, cx))));
+        }
+    };
+    canvas(look, listen).absolute().top_0().left_0().size_full()
 }
 
 /// The size a window is given so that its content has the wanted one. Where the system draws no frame the interface draws

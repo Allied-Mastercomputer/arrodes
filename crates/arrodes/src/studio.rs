@@ -1862,10 +1862,10 @@ impl Studio {
         self.print_screen_is_held = needed && self.shell.has_print_screen_itself();
     }
 
-    /// The person wants Print Screen for this app, and not for the snipping tool of the system.
-    pub fn take_print_screen(&mut self, cx: &mut Context<'_, Self>) {
-        match self.shell.take_print_screen(true) {
-            Ok(()) => self.settings.took_print_screen = true,
+    /// The person wants Print Screen for this app and not for the snipping tool of the system, or gives it back.
+    pub fn take_print_screen(&mut self, take: bool, cx: &mut Context<'_, Self>) {
+        match self.shell.take_print_screen(take) {
+            Ok(()) => self.settings.took_print_screen = take,
             Err(error) => cx.emit(StudioEvent::Notice(Notice::Failed(error.to_string()))),
         }
         self.set_hotkeys();

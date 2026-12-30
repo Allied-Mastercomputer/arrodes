@@ -4,14 +4,14 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-allied-gpui = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.25.0" }
-am-tokens = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.25.0" }
+allied-gpui = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.26.0" }
+am-tokens = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.26.0" }
 arrodes-common = { path = "crates/arrodes-common" }
 arrodes-core = { path = "crates/arrodes-core" }
 arrodes-linux = { path = "crates/arrodes-linux" }

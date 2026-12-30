@@ -1552,9 +1552,14 @@ fn take_pictures_with_print_screen(cx: &mut TestAppContext) {
     user.waits(1);
     assert_eq!(settings(&mut user).hotkeys.get(Deed::Picture), "PrintScreen");
     assert!(user.tray.snips.get(), "nothing of the system is changed unasked");
-    user.presses(Slot::Home, "Use it for Arrodes");
+    user.presses(Slot::Home, "Use it here");
     assert!(!user.tray.snips.get());
-    assert!(!user.can_press(Slot::Home, "Use it for Arrodes"));
+    // given back, the shortcut stays and waits again
+    user.presses(Slot::Home, "Give it back");
+    assert!(user.tray.snips.get());
+    assert_eq!(settings(&mut user).hotkeys.get(Deed::Picture), "PrintScreen");
+    user.presses(Slot::Home, "Use it here");
+    assert!(!user.tray.snips.get());
     // with other keys for it the system has its own again
     user.presses(Slot::Home, "Print Screen");
     user.types(Slot::Home, "ctrl-alt-p");

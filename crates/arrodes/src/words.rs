@@ -161,8 +161,11 @@ words! {
     general: "Chung", "General";
     press_new_keys: "Gõ phím mới", "Press the keys now";
     keys_unfit: "Giữ thêm Ctrl, Alt hoặc Win, hoặc dùng F1 đến F24, Print Screen hay phím nhạc. Với Fn, app nhận phím mà nó tạo ra", "Hold Ctrl, Alt or Win as well, or use F1 to F24, Print Screen or a media key. With Fn, the app takes the key it turns into";
-    print_screen_is_held: "Windows đang dùng phím này để mở công cụ chụp của nó, nên Arrodes chưa nhận được", "Windows opens its own snipping tool with this key, so Arrodes does not get it yet";
-    take_print_screen: "Dùng cho Arrodes", "Use it for Arrodes";
+    print_screen_is_held: "Chưa có tác dụng: Windows đang giữ phím này", "Does nothing yet: Windows has this key";
+    system_has_print_screen: "Windows giữ Print Screen cho công cụ chụp của nó. Arrodes đổi được thiết lập đó cho bạn", "Windows keeps Print Screen for its own snipping tool. Arrodes can change that setting for you";
+    take_print_screen: "Dùng ở đây", "Use it here";
+    print_screen_is_ours: "Print Screen giờ mở Arrodes. Windows lấy lại phím khi bạn bỏ phím tắt này", "Print Screen opens Arrodes now. Windows gets it back when you remove the shortcut";
+    give_print_screen: "Trả lại", "Give it back";
     back_to_the_whole: "Về cả video", "Back to the whole video";
     sound_keeps_pitch: "Tiếng vẫn đúng giọng", "The sound keeps its pitch";
     part_of_the_video: "Đoạn video", "Part of the video";

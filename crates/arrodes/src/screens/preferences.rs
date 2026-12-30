@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use allied_gpui::{
-    Button, ButtonSize, ChipGroup, Icon, Kbd, Look, MediaTile, OptionList, OptionRow, Progress, ProgressTone,
-    SampleWords, Select, Styling, Switch, ThemeSample, Tone,
+    Button, ButtonSize, ChipGroup, Icon, Kbd, Look, MediaTile, Note, NoteTone, OptionList, OptionRow, Progress,
+    ProgressTone, SampleWords, Select, Styling, Switch, ThemeSample, Tone,
 };
 use am_tokens::window::THEMES;
 use am_tokens::Shade;
@@ -629,11 +629,6 @@ impl PreferencesScreen {
                 .when(typing, |s| s.on_mouse_down_out(cx.listener(|screen, _, _, cx| screen.await_keys(None, cx))))
                 .children(shown);
             let held = studio.print_screen_is_held() && keys == PRINT_SCREEN && !typing;
-            let take = held.then(|| {
-                let take = act(cx, |screen: &mut Self, _, cx| screen.studio.update(cx, Studio::take_print_screen));
-                Button::new("take-print-screen", words.take_print_screen()).tone(Tone::Secondary).on_click(take)
-            });
-            let control = div().flex().items_center().gap(d.row_gap).children(take).child(control);
             let row = OptionRow::new(words.deed_long(deed), control);
             match self.taken {
                 Some((wanted, other)) if wanted == deed => row.warning(words.keys_belong_to(other)),
@@ -657,8 +652,27 @@ impl PreferencesScreen {
             .child(Button::new("as-at-first", words.as_at_first()).tone(Tone::Link).on_click(first));
         vec![
             hint(words.click_hotkey(), cx).into_any_element(),
+            div().children(self.print_screen(words, cx)).into_any_element(),
             div().flex().flex_col().flex_none().gap(d.row_gap).child(title).child(rows).into_any_element(),
         ]
+    }
+
+    /// Who has Print Screen, once a hotkey needs it: the system until the person takes the key, then this app until it is given back.
+    fn print_screen(&self, words: Words, cx: &Context<'_, Self>) -> Option<Note> {
+        let studio = self.studio.read(cx);
+        let (held, mine) = (studio.print_screen_is_held(), studio.settings().took_print_screen);
+        let press = |id: &'static str, name: &'static str, take: bool| {
+            let act = act(cx, move |screen: &mut Self, _, cx| {
+                screen.studio.update(cx, |studio, cx| studio.take_print_screen(take, cx));
+            });
+            Button::new(id, name).size(ButtonSize::Small).tone(Tone::Secondary).on_click(act)
+        };
+        if held {
+            let take = press("take-print-screen", words.take_print_screen(), true);
+            return Some(Note::new(words.system_has_print_screen()).tone(NoteTone::Warning).action(take));
+        }
+        let back = || press("give-print-screen", words.give_print_screen(), false);
+        mine.then(|| Note::new(words.print_screen_is_ours()).action(back()))
     }
 
     fn files(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {

@@ -486,6 +486,12 @@ impl Desk {
         Self::windowed(size(look.part.dialog_width + around + around, look.part.window_page_height), cx)
     }
 
+    /// The one window with all the places at its side.
+    fn home(cx: &App) -> WindowOptions {
+        let look = Look::of(cx);
+        Self::windowed(size(look.part.window_home_width, look.part.window_home_height), cx)
+    }
+
     fn page(cx: &App) -> WindowOptions {
         let look = Look::of(cx);
         Self::windowed(size(look.part.window_page_width, look.part.window_page_height), cx)
@@ -538,7 +544,7 @@ impl Desk {
             screen.update(cx, show);
         }
         let (studio, thumbs, desk) = (self.studio.clone(), self.thumbs.clone(), cx.weak_entity());
-        self.open_titled(Slot::Home, Self::page(cx), cx, move |window, cx| {
+        self.open_titled(Slot::Home, Self::home(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| HomeScreen::new(studio, thumbs, place, window, cx));
             screen.update(cx, show);
             let _ = desk.update(cx, |desk, _| desk.home = Some(screen.downgrade()));

@@ -205,6 +205,7 @@ fn draw_all(album: &mut Album) {
     let around = look.density.card_padding;
     let dialog = size(part.dialog_width + around + around, part.window_page_height);
     let page_size = size(part.window_page_width, part.window_page_height);
+    let home_size = size(part.window_home_width, part.window_home_height);
     let workshop = size(part.window_page_width / 3.0 * 4.0, part.window_page_height / 2.0 * 3.0);
     let desktop = View::of_monitor(&MONITOR, (0, 0)).bounds(DESKTOP).size;
     let studio = album.studio.clone();
@@ -222,7 +223,7 @@ fn draw_all(album: &mut Album) {
     ];
     for (place, name) in places {
         let (s, t) = (studio.clone(), small.clone());
-        album.take(name, page_size, |window, cx| cx.new(|cx| home::HomeScreen::new(s, t, place, window, cx)));
+        album.take(name, home_size, |window, cx| cx.new(|cx| home::HomeScreen::new(s, t, place, window, cx)));
     }
     for (name, source, at) in [("02-pick", Source::Region, (420, 300)), ("12-monitors", Source::Monitor, (420, 300))] {
         let other = Monitor { id: 2, area: Area { left: 1280, ..DESKTOP }, primary: false, ..MONITOR };
@@ -361,7 +362,7 @@ fn draw_all(album: &mut Album) {
     ];
     for (page, name) in pages {
         let (s, t) = (studio.clone(), small.clone());
-        album.take(name, page_size, |window, cx| {
+        album.take(name, home_size, |window, cx| {
             cx.new(|cx| {
                 let mut screen = home::HomeScreen::new(s, t, home::Place::Settings, window, cx);
                 screen.settings(page, cx);
