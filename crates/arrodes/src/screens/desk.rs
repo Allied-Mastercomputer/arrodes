@@ -196,8 +196,10 @@ pub struct Desk {
     /// The windows that are not drawn in their place yet. The system shows a new window where and as large as it likes, and seen
     /// then, it would jump. No picking screen is seen before all are ready, or one monitor would turn dark after the other.
     veiled: HashMap<Slot, Veiled>,
-    /// Whether the main window began what is going on.
+    /// Whether the main window was put away for what is going on, and comes back after it.
     from_home: bool,
+    /// Where the person was in the main window when it was last seen.
+    place: At,
     quitting: bool,
     /// What the app is drawn on now, and whether its windows get no title bar from the system.
     shade: Shade,
@@ -248,6 +250,7 @@ impl Desk {
             leaving: Vec::new(),
             veiled: HashMap::new(),
             from_home: false,
+            place: At::Video,
             quitting: false,
             framed: None,
             shade: Shade::Dark,
@@ -295,7 +298,7 @@ impl Desk {
             StudioEvent::PreviewsWanted(source, part) => self.open_chooser(*source, part.clone(), cx),
             StudioEvent::RecordingChanged => self.follow_recording(cx),
             StudioEvent::Recorded(path) => {
-                self.from_home = false;
+                self.go_home_quietly(cx);
                 if self.studio.read(cx).settings().card_after_video {
                     self.open_replay(path.clone(), Made::Recorded, cx);
                 } else {
@@ -303,7 +306,7 @@ impl Desk {
                 }
             }
             StudioEvent::RecordedToEdit(folder) => {
-                self.from_home = false;
+                self.go_home_quietly(cx);
                 self.open_editor(folder.clone(), cx);
             }
             StudioEvent::ReadyToEdit(folder) => self.open_editor(folder.clone(), cx),
@@ -416,13 +419,13 @@ impl Desk {
         cx: &mut Context<'_, Self>,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     ) {
-        let desk = cx.weak_entity();
+        let (desk, in_front) = (cx.weak_entity(), options.focus);
         self.open(slot, options, cx, move |window, cx| {
             let view = build(window, cx);
             tend(&view, window, cx);
             // it is the answer to what the person did, and is seen although they are in another program by now
             let own_windows = desk.read_with(cx, |desk, cx| desk.studio.read(cx).system().own_windows.clone());
-            if let Some((own_windows, number)) = own_windows.ok().zip(number(window)) {
+            if let Some((own_windows, number)) = own_windows.ok().zip(number(window)).filter(|_| in_front) {
                 let shown = cx.background_executor().timer(DRAWN);
                 cx.foreground_executor()
                     .spawn(async move {
@@ -575,6 +578,9 @@ impl Desk {
     }
 
     fn close(&mut self, slot: Slot, cx: &mut Context<'_, Self>) {
+        if slot == Slot::Home {
+            self.remember_place(cx);
+        }
         self.veiled.remove(&slot);
         if let Some(window) = self.windows.remove(&slot) {
             tracing::debug!(?slot, "window closed");
@@ -656,12 +662,17 @@ impl Desk {
 
     pub fn open_home(&mut self, cx: &mut Context<'_, Self>) {
         if !self.raise(Slot::Home, cx) {
-            self.open_at(At::Video, None, cx);
+            self.open_at(self.place, None, cx);
         }
     }
 
     /// The main window at one of its places, and at a page of the settings.
     fn open_at(&mut self, place: At, page: Option<Page>, cx: &mut Context<'_, Self>) {
+        self.open_main(place, page, true, cx);
+    }
+
+    /// Without the keyboard when `focus` is off: the person goes on in the program that has it.
+    fn open_main(&mut self, place: At, page: Option<Page>, focus: bool, cx: &mut Context<'_, Self>) {
         let show = move |screen: &mut HomeScreen, cx: &mut Context<'_, HomeScreen>| match page {
             Some(page) => screen.settings(page, cx),
             None => screen.go(place, cx),
@@ -670,7 +681,7 @@ impl Desk {
             screen.update(cx, show);
         }
         let (studio, thumbs, desk) = (self.studio.clone(), self.thumbs.clone(), cx.weak_entity());
-        self.open_titled(Slot::Home, Self::home(cx), cx, move |window, cx| {
+        self.open_titled(Slot::Home, WindowOptions { focus, ..Self::home(cx) }, cx, move |window, cx| {
             let screen = cx.new(|cx| HomeScreen::new(studio, thumbs, place, window, cx));
             screen.update(cx, show);
             let _ = desk.update(cx, |desk, _| desk.home = Some(screen.downgrade()));
@@ -764,8 +775,10 @@ impl Desk {
     }
 
     fn follow_picture(&mut self, work: &Work, file: Option<PathBuf>, edit: bool, cx: &mut Context<'_, Self>) {
-        // with the tools it can still be given up, and then the main window comes back
-        self.from_home &= edit;
+        // with the tools something is still done with it, and the main window waits for that
+        if !edit {
+            self.go_home_quietly(cx);
+        }
         let wanted = self.adding.take().and_then(|number| self.drawing(number));
         if let Some((number, drawing)) = wanted {
             let picture = render(work, &*self.studio.read(cx).system().writer);
@@ -849,24 +862,26 @@ impl Desk {
     fn follow_drawing(&mut self, slot: Slot, event: &DrawEvent, cx: &mut Context<'_, Self>) {
         match event {
             DrawEvent::Copy(work) => {
-                self.from_home = false;
                 self.close(slot, cx);
+                self.go_home_quietly(cx);
                 self.studio.update(cx, |studio, cx| studio.copy_work(work, cx));
             }
             DrawEvent::Save(work) => {
-                self.from_home = false;
                 self.close(slot, cx);
+                self.go_home_quietly(cx);
                 self.studio.update(cx, |studio, cx| {
                     studio.save_work(work, cx);
                 });
             }
             DrawEvent::OpenWindow(work) => {
                 self.close(slot, cx);
+                self.go_home_quietly(cx);
                 self.open_drawing(work.clone(), false, cx);
             }
             DrawEvent::Pin(work) => {
                 if slot == Slot::Edit {
                     self.close(slot, cx);
+                    self.go_home_quietly(cx);
                 }
                 self.pin(work, cx);
             }
@@ -1051,11 +1066,14 @@ impl Desk {
     }
 
     fn begin_from_home(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
-        self.from_home = true;
-        self.leave_home(cx);
         if purpose == Purpose::Video {
+            self.put_home_away(cx);
             self.start(Start::Begin(purpose), false, cx);
         } else {
+            // it stays where it is when no picture shows it: nobody has closed it
+            if !self.studio.read(cx).system().own_windows.stays_out_of_pictures() {
+                self.put_home_away(cx);
+            }
             self.studio.update(cx, |studio, cx| studio.begin(purpose, cx));
         }
         if self.studio.read(cx).is_picking() {
@@ -1073,17 +1091,22 @@ impl Desk {
         .detach();
     }
 
-    /// The main window goes once the picking screens are seen, so that the bare desktop does not flash up between. Where it would be
-    /// in the picture, it goes at once.
-    fn leave_home(&mut self, cx: &mut Context<'_, Self>) {
-        let own_windows = self.studio.read(cx).system().own_windows.clone();
-        let home = self.windows.get(&Slot::Home).copied().filter(|_| own_windows.stays_out_of_pictures());
-        let Some(home) = home else {
+    /// The main window makes room for what begins, and comes back after it. Where no picture shows it, it goes only once something
+    /// else is seen, so that the bare desktop does not flash up between.
+    fn put_home_away(&mut self, cx: &mut Context<'_, Self>) {
+        self.from_home = true;
+        if !self.studio.read(cx).system().own_windows.stays_out_of_pictures() {
             self.close(Slot::Home, cx);
             return;
-        };
-        self.windows.remove(&Slot::Home);
-        self.leaving.push(home);
+        }
+        self.remember_place(cx);
+        self.leaving.extend(self.windows.remove(&Slot::Home));
+    }
+
+    fn remember_place(&mut self, cx: &App) {
+        if let Some(screen) = self.home.as_ref().and_then(WeakEntity::upgrade) {
+            self.place = screen.read(cx).stands_at();
+        }
     }
 
     /// Asks first when something would be cut off by it.
@@ -1198,6 +1221,14 @@ impl Desk {
         self.studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.knows_tray = true, cx));
     }
 
+    /// What the main window was put away for is over. Something else is looked at now, or the person goes on in another program, so it
+    /// comes back without the keyboard.
+    fn go_home_quietly(&mut self, cx: &mut Context<'_, Self>) {
+        if std::mem::take(&mut self.from_home) && !self.quitting && !self.windows.contains_key(&Slot::Home) {
+            self.open_main(self.place, None, false, cx);
+        }
+    }
+
     /// Nothing came of what the main window began, so it is there again.
     fn go_home(&mut self, cx: &mut Context<'_, Self>) {
         if std::mem::take(&mut self.from_home) {
@@ -1249,6 +1280,10 @@ impl Desk {
         let monitor = most_of(waiting.area, &studio.system().screen.monitors());
         let Some((monitor, options)) = self.on_monitor(monitor, overlay, cx) else { return };
         let options = WindowOptions { show: true, focus: false, ..options };
+        if self.windows.contains_key(&Slot::Home) {
+            // the time is there to put something in its place, and the main window would lie over it
+            self.put_home_away(cx);
+        }
         let studio = self.studio.clone();
         self.open(Slot::Wait, options, cx, move |window, cx| {
             cx.new(|cx| WaitScreen::new(studio, &monitor, window, cx))

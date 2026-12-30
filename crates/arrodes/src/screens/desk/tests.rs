@@ -71,6 +71,7 @@ impl<'a> Walk<'a> {
         self.desk(|desk, cx| desk.begin_from_home(purpose, cx));
     }
 
+    #[track_caller]
     fn see(&mut self, wanted: &[&str]) {
         let open: BTreeSet<String> =
             self.desk.read_with(self.cx, |desk, _| desk.windows.keys().map(|slot| format!("{slot:?}")).collect());
@@ -98,9 +99,9 @@ fn a_region_is_captured_and_marked(cx: &mut TestAppContext) {
     walk.see(&["Edit"]);
     walk.draws(&DrawEvent::Copy(work()));
     // one line says it, and goes by itself
-    walk.see(&["Say"]);
+    walk.see(&["Home", "Say"]);
     walk.wait(5);
-    walk.see(&[]);
+    walk.see(&["Home"]);
 }
 
 #[gpui_kit::test]
@@ -141,7 +142,7 @@ fn a_video_is_recorded_and_watched(cx: &mut TestAppContext) {
     walk.studio(Studio::start_recording);
     walk.see(&["Frame", "Bar", "Keys"]);
     walk.studio(Studio::stop_recording);
-    walk.see(&["Done"]);
+    walk.see(&["Done", "Home"]);
 }
 
 #[gpui_kit::test]

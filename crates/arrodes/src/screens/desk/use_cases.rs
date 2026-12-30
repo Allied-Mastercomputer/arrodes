@@ -34,12 +34,12 @@ fn capture_a_region_from_the_main_window(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-region", cx, nothing_wrong);
     user.presses(Slot::Home, "Take picture");
     user.presses(Slot::Home, "Take the picture");
-    user.sees(&["Pick(1)"]);
+    user.sees(&["Home", "Pick(1)"]);
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
-    user.sees(&["Edit"]);
+    user.sees(&["Edit", "Home"]);
     user.got_nothing_like("save");
     user.presses(Slot::Edit, "Save");
-    user.sees(&["Say"]);
+    user.sees(&["Home", "Say"]);
     user.got(&["save picture"]);
     assert_eq!(count(&mut user), 1);
 }
@@ -62,7 +62,7 @@ fn capture_the_window_in_use_without_picking(cx: &mut TestAppContext) {
     user.presses(Slot::Home, "App");
     user.targets(Target::FrontWindow);
     user.takes_a_picture();
-    user.sees(&["Edit"]);
+    user.sees(&["Edit", "Home"]);
     user.presses(Slot::Edit, "Save");
     user.got(&["save picture"]);
 }
@@ -73,7 +73,7 @@ fn capture_the_only_screen_at_once(cx: &mut TestAppContext) {
     user.presses(Slot::Home, "Take picture");
     user.presses(Slot::Home, "Screen");
     user.takes_a_picture();
-    user.sees(&["Edit"]);
+    user.sees(&["Edit", "Home"]);
     user.presses(Slot::Edit, "Copy");
     user.got(&["copy picture 1280x800"]);
 }
@@ -110,7 +110,7 @@ fn capture_with_a_delay_after_the_choice(cx: &mut TestAppContext) {
     user.presses(Slot::Home, "Take picture");
     user.presses(Slot::Home, "3 s");
     user.takes_a_picture();
-    user.sees(&["Pick(1)"]);
+    user.sees(&["Home", "Pick(1)"]);
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.sees(&["Wait"]);
     user.machine.did();
@@ -195,7 +195,7 @@ fn record_pause_and_stop(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Go on");
     user.got(&["pause", "go on"]);
     user.presses(Slot::Bar, "Stop");
-    user.sees(&["Done"]);
+    user.sees(&["Done", "Home"]);
     user.got(&["finish"]);
     assert_eq!(count(&mut user), 1);
 }
@@ -278,7 +278,7 @@ fn trim_and_send_a_video(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "Folder");
     user.got(&["show videos"]);
     user.presses(Slot::Done, "Record another");
-    user.sees(&["Pick(1)"]);
+    user.sees(&["Home", "Pick(1)"]);
 }
 
 #[gpui_kit::test]
@@ -489,7 +489,7 @@ fn a_recording_that_ends_by_itself_is_kept(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Start");
     user.machine.faults.recording_dies.store(true, Ordering::Relaxed);
     user.waits(1);
-    user.sees(&["Done", "Notice"]);
+    user.sees(&["Done", "Home", "Notice"]);
 }
 
 /// The window lies at 240, 160 and is 800 x 420 large.
@@ -562,7 +562,7 @@ fn a_recording_ends_and_is_kept_before_the_disk_is_full(cx: &mut TestAppContext)
     *user.machine.health.lock().unwrap() = Health { bytes: GB, free: Some(GB), ..Health::default() };
     user.waits(1);
     user.got(&["finish"]);
-    user.sees(&["Done", "Notice"]);
+    user.sees(&["Done", "Home", "Notice"]);
 }
 
 #[gpui_kit::test]
@@ -990,13 +990,13 @@ fn pick_with_the_keyboard_and_give_up_with_the_right_button(cx: &mut TestAppCont
     user.sees(&["Home"]);
     user.takes_a_picture();
     user.types(PICK, "enter");
-    user.sees(&["Edit"]);
+    user.sees(&["Edit", "Home"]);
     user.types(Slot::Edit, "enter");
     user.got(&["copy picture 800x420"]);
     user.waits(4);
     user.calls(Call::Deed(Deed::Picture));
     user.types(PICK, "space");
-    user.sees(&["Edit"]);
+    user.sees(&["Edit", "Home"]);
 }
 
 #[gpui_kit::test]
@@ -1041,7 +1041,7 @@ fn a_delay_with_every_kind_of_source(cx: &mut TestAppContext) {
         user.got_nothing_like("copy");
         user.waits(8);
         user.got(&[size]);
-        user.sees(&[]);
+        user.sees(&["Home"]);
         user.calls(Call::Open);
         user.presses(Slot::Home, "Take picture");
     }
@@ -1082,7 +1082,7 @@ fn marks_that_cannot_be_dropped_by_accident_with_the_button(cx: &mut TestAppCont
     user.presses(Slot::Edit, "Shape");
     user.drags(Slot::Edit, (400.0, 250.0), (600.0, 350.0));
     user.presses(Slot::Edit, "Close, keep nothing");
-    user.sees(&["Edit"]);
+    user.sees(&["Edit", "Home"]);
     user.presses(Slot::Edit, "Close, keep nothing");
     user.sees(&["Home"]);
 }
@@ -1137,10 +1137,10 @@ fn a_damaged_video_does_not_keep_the_person_waiting(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
-    user.sees(&["Done", "Notice"]);
+    user.sees(&["Done", "Home", "Notice"]);
     assert!(!user.can_press(Slot::Done, "Copied"));
     user.presses(Slot::Done, "Record another");
-    user.sees(&["Notice", "Pick(1)"]);
+    user.sees(&["Home", "Notice", "Pick(1)"]);
 }
 
 #[gpui_kit::test]
@@ -1153,7 +1153,7 @@ fn an_export_that_fails_can_be_tried_again(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "GIF");
     user.machine.faults.disk_full.store(true, Ordering::Relaxed);
     user.presses(Slot::Done, "Copy the GIF");
-    user.sees(&["Done"]);
+    user.sees(&["Done", "Home"]);
     user.machine.faults.disk_full.store(false, Ordering::Relaxed);
     user.presses(Slot::Done, "Try again");
     user.got(&["copy files gif"]);
@@ -1329,7 +1329,7 @@ fn the_count_of_a_video_runs_out_and_it_records(cx: &mut TestAppContext) {
     user.waits(1);
     user.got(&["record 400x300"]);
     user.presses(Slot::Bar, "Stop");
-    user.sees(&["Done"]);
+    user.sees(&["Done", "Home"]);
 }
 
 /// Wherever a small region is moved to, what can be done with it stays within reach.
@@ -1506,14 +1506,14 @@ fn take_the_screen_that_is_pressed(cx: &mut TestAppContext) {
     user.takes_a_picture();
     user.types(PICK, "x");
     user.lets_go(PICK, (400.0, 300.0));
-    user.sees(&["Pick(1)"]);
+    user.sees(&["Home", "Pick(1)"]);
     user.clicks(PICK, (400.0, 300.0));
     user.presses(Slot::Edit, "Copy");
     user.got(&["copy picture 1280x800"]);
     user.waits(4);
     user.calls(Call::Deed(Deed::Video));
     user.clicks(PICK, (400.0, 300.0));
-    user.sees(&["Bar", "Frame"]);
+    user.sees(&["Bar", "Frame", "Home"]);
 }
 
 #[gpui_kit::test]
@@ -1679,10 +1679,10 @@ fn a_monitor_that_the_interface_does_not_know(cx: &mut TestAppContext) {
     user.sees(&["Done", "Home"]);
     user.presses(Slot::Done, "window-close");
     user.takes_a_picture();
-    user.sees(&["Card"]);
+    user.sees(&["Card", "Home"]);
     user.presses(Slot::Card, "Edit");
     user.presses(Slot::Drawing(1), "Save");
-    user.sees(&["Drawing(1)"]);
+    user.sees(&["Drawing(1)", "Home"]);
 }
 
 /// Everything that is copied is answered where it was asked for, and nothing is said when it did not work.
@@ -1785,14 +1785,14 @@ fn a_changed_video_is_not_closed_by_accident(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "Stop");
     user.presses(Slot::Done, "GIF");
     user.presses(Slot::Done, "window-close");
-    user.sees(&["Done"]);
+    user.sees(&["Done", "Home"]);
     user.presses(Slot::Done, "Copy the GIF");
     user.presses(Slot::Done, "Folder");
     user.presses(Slot::Done, "Make another file");
     user.presses(Slot::Done, "MP4");
     user.presses(Slot::Done, "window-close");
     user.presses(Slot::Done, "Close");
-    user.sees(&[]);
+    user.sees(&["Home"]);
 }
 
 #[gpui_kit::test]
@@ -2068,7 +2068,7 @@ fn the_bar_says_that_the_video_is_being_saved(cx: &mut TestAppContext) {
     user.cx.update_window(bar, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
     assert!(user.can_press(Slot::Bar, "Saving the video…") && !user.can_press(Slot::Bar, "Start"));
     user.settle();
-    user.sees(&["Done"]);
+    user.sees(&["Done", "Home"]);
 }
 
 /// The window of the bar is as wide as the bar in every state, so the last button is never cut off.
@@ -2202,7 +2202,7 @@ fn the_screen_does_not_flicker_when_a_region_is_asked_for(cx: &mut TestAppContex
     let mut user = User::starts("uc-no-flicker", cx, nothing_wrong);
     let veiled = |user: &User<'_>| user.machine.veiled.lock().unwrap().clone();
     let leaving = |user: &mut User<'_>| user.desk.read_with(user.cx, |desk, _| desk.leaving.len());
-    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Picture, cx));
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Video, cx));
     user.cx.run_until_parked();
     assert_eq!((veiled(&user).0.len(), leaving(&mut user)), (1, 1), "nothing has changed on the screen yet");
     user.settle();
@@ -2211,14 +2211,14 @@ fn the_screen_does_not_flicker_when_a_region_is_asked_for(cx: &mut TestAppContex
     user.types(PICK, "escape");
     user.sees(&["Home"]);
     // given up before it was seen: the main window is there, and only once
-    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Picture, cx));
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Video, cx));
     user.cx.run_until_parked();
     user.studio.update(user.cx, Studio::cancel_picking);
     user.settle();
     user.sees(&["Home"]);
     assert_eq!((user.cx.windows().len(), leaving(&mut user)), (1, 0));
     // the last one is told of from inside of its own frame, when nothing else can reach its window
-    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Picture, cx));
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Video, cx));
     user.cx.run_until_parked();
     let (before, desk) = (veiled(&user), user.desk.clone());
     let window = desk.read_with(user.cx, |desk, _| desk.windows[&PICK]);
@@ -2236,6 +2236,34 @@ fn the_screen_does_not_flicker_when_a_region_is_asked_for(cx: &mut TestAppContex
     assert_eq!((after.0.contains(&number), after.1), (false, before.1 + 1), "it was veiled, and is seen");
 }
 
+/// Only the person closes the main window: a picture leaves it where it is, and a video brings it back, each time at the place
+/// that was chosen in it.
+#[gpui_kit::test]
+fn the_main_window_stays_with_the_place_that_was_chosen(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-home-stays", cx, nothing_wrong);
+    let place = |user: &mut User<'_>| {
+        let home = user.desk.read_with(user.cx, |desk, _| desk.home.as_ref().unwrap().upgrade().unwrap());
+        home.read_with(user.cx, |home, _| home.stands_at())
+    };
+    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take the picture");
+    user.sees(&["Home", "Pick(1)"]);
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.sees(&["Edit", "Home"]);
+    user.presses(Slot::Edit, "Copy");
+    assert!(user.windows().contains("Home"));
+    assert_eq!(place(&mut user), At::Picture);
+    user.desk.update(user.cx, |desk, cx| desk.begin_from_home(Purpose::Video, cx));
+    user.settle();
+    assert!(!user.windows().contains("Home"), "it would stand in the way of what is recorded");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.waits(6);
+    user.calls(Call::Deed(Deed::Video));
+    user.sees(&["Done", "Home"]);
+    assert_eq!(place(&mut user), At::Picture, "and not back at the first one");
+}
+
 /// A wait that belongs to a window that is gone does not uncover the one that came after it.
 #[gpui_kit::test]
 fn an_old_wait_leaves_a_new_window_alone(cx: &mut TestAppContext) {
@@ -2251,7 +2279,7 @@ fn an_old_wait_leaves_a_new_window_alone(cx: &mut TestAppContext) {
     assert!(user.desk.read_with(user.cx, |desk, _| desk.veiled.contains_key(&PICK)), "it is not drawn yet");
     user.settle();
     assert!(user.desk.read_with(user.cx, |desk, _| desk.veiled.is_empty()), "and seen in the end");
-    user.sees(&["Pick(1)"]);
+    user.sees(&["Home", "Pick(1)"]);
 }
 
 // ---- choosing what is recorded ----
@@ -2274,7 +2302,7 @@ fn record_an_app_out_of_the_window_with_all_of_them(cx: &mut TestAppContext) {
     user.presses(Slot::App, "Show the app");
     user.got(&["show the app"]);
     user.presses(Slot::Bar, "Stop");
-    user.sees(&["Done"]);
+    user.sees(&["Done", "Home"]);
 }
 
 #[gpui_kit::test]
@@ -2316,7 +2344,7 @@ fn record_a_tab_of_a_browser(cx: &mut TestAppContext) {
     // it has no place on the screen: only the bar is there
     user.sees(&["Bar"]);
     user.presses(Slot::Bar, "Stop");
-    user.sees(&["Done"]);
+    user.sees(&["Done", "Home"]);
 }
 
 #[gpui_kit::test]
@@ -2585,7 +2613,7 @@ fn records_to_edit(user: &mut User<'_>) {
     user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
-    user.sees(&["Editor"]);
+    user.sees(&["Editor", "Home"]);
 }
 
 /// The export begins with the rate of the recording; 24, 30 and 60 can be chosen, and a GIF has a rate of its own.
@@ -2633,7 +2661,7 @@ fn cut_zoom_and_export_a_recording(cx: &mut TestAppContext) {
     user.waits(2);
     user.got(&["export 2 clips at 400p"]);
     user.presses(Slot::Editor, "Watch");
-    user.sees(&["Done", "Editor"]);
+    user.sees(&["Done", "Editor", "Home"]);
     user.presses(Slot::Editor, "window-close");
     // it stands in the library, to go on with it another day
     user.calls(Call::Open);

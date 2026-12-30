@@ -10,6 +10,10 @@ part gets its number and its date.
 
 Known faults: #2
 
+### Changed
+- The main window stays open while a picture is taken, and comes back after a recording. Only the person closes it
+- The main window is still at the place that was chosen in it, and no longer goes back to "Record video"
+
 ## [0.3.10] - 2026-12-30
 
 ### Fixed
