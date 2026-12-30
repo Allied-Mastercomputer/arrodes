@@ -136,8 +136,11 @@ impl Player {
                 match picture {
                     Ok(picture) => player.gone.extend(player.picture.replace(to_image(&picture))),
                     Err(error) => {
-                        arrodes_core::log::note(format_args!("a video is not played here: {error}"));
-                        (player.playing, player.sound, player.foreign) = (None, None, true);
+                        // one that was seen before has only come to its end: the sound may be a little longer than the pictures
+                        if player.picture.is_none() {
+                            arrodes_core::log::note(format_args!("a video is not played here: {error}"));
+                            (player.playing, player.sound, player.foreign) = (None, None, true);
+                        }
                     }
                 }
                 if again == Some(true) {

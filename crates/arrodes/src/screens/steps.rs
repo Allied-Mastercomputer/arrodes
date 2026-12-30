@@ -12,7 +12,7 @@ use gpui_kit::{
     ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
 };
 
-use super::support::{act, change, hint, title_bar, to_image, Titled};
+use super::support::{act, change, hint, keep_out, title_bar, to_image, Titled};
 use crate::studio::{Studio, StudioEvent};
 
 /// Pixels of the picture of a step on the screen: enough for a window at 200%.
@@ -35,6 +35,8 @@ pub struct StepsScreen {
 
 impl StepsScreen {
     pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        // it stands open while the pictures of the steps are taken
+        keep_out(window, studio.read(cx).system());
         cx.subscribe_in(&studio, window, |screen, _, event: &StudioEvent, window, cx| {
             if matches!(event, StudioEvent::StepsChanged) {
                 screen.follow(window, cx);

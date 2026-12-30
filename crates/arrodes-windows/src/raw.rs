@@ -18,6 +18,8 @@ use crate::encoder::{SoundFile, VideoWriter};
 use crate::media::Layout;
 use crate::record::{Format, TICKS_PER_SECOND};
 
+/// A camera whose first picture comes within this time, in ticks, was on when the recording began.
+const FROM_THE_START: i64 = 10_000_000;
 /// Pictures a second of the camera's part.
 const FPS: u32 = 30;
 
@@ -159,10 +161,14 @@ fn record_camera(path: &Path, face: &Mutex<Option<Face>>, now: &AtomicI64, over:
             let format = Format { width: size.0, height: size.1, fps: FPS, video_bps, sound: false };
             match format.encoder(path, Layout::Fragments) {
                 Ok(mut made) => {
-                    // it begins at the zero of the video, so that both run side by side
-                    let mut black = vec![0; size.0 as usize * size.1 as usize * 4];
-                    black.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
-                    let _ = made.frame(Arc::new(black), 0);
+                    // it begins at the zero of the video, so that both run side by side: with the first picture when the camera was
+                    // there from the start, and black when it came later
+                    let area = arrodes_core::area::Area { left: 0, top: 0, width: size.0, height: size.1 };
+                    let first = picture.crop(area).filter(|_| at < FROM_THE_START);
+                    let black = || arrodes_core::bitmap::Bitmap::filled(size.0, size.1, [0, 0, 0, 255]);
+                    let mut first = first.unwrap_or_else(black).into_bgra();
+                    flip_rows(&mut first, size.0);
+                    let _ = made.frame(Arc::new(first), 0);
                     encoder = Some((made, size));
                 }
                 Err(error) => {
