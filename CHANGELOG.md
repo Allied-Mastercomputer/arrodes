@@ -10,6 +10,16 @@ part gets its number and its date.
 
 Known faults: #2
 
+### Added
+- "Take another" after a picture was taken, and the hotkey does the same. The last picture waits in the Library with its marks
+- "Save to edit later" in the picture editor keeps every mark movable, in a file of this app
+
+### Fixed
+- Save in the picture editor makes a picture of everything on the sheet that anybody can open, and no longer a file of this app
+- Save as asks the system for the name and the folder
+- A drawing with layers that is copied or dragged out of the Library goes out as a PNG
+- The bar over the picture editor has one row in a narrow window, and the picture no longer jumps when a mark is chosen
+
 ### Changed
 - The main window stays open while a picture is taken, and comes back after a recording. Only the person closes it
 - The main window is still at the place that was chosen in it, and no longer goes back to "Record video"

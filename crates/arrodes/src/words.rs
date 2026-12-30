@@ -233,18 +233,14 @@ words! {
     the_file: "File", "The file";
     new_file: "Mới", "New";
     save_as: "Lưu thành", "Save as";
+    save_to_edit_later: "Lưu để sửa tiếp sau", "Save to edit later";
     clear_everything: "Xóa hết", "Clear everything";
     comes_back: "Ctrl Z để lấy lại", "Ctrl Z brings it back";
     they_are_lost: "Đóng cửa sổ hoặc mở file khác thì những thay đổi này mất", "They are lost when this window closes or another file opens";
     do_not_save: "Không lưu", "Do not save";
     drawings_become_part: "Hình vẽ sẽ dính vào ảnh, và không lấy lại được ảnh gốc", "The drawings become part of the picture, and the original cannot be brought back";
     write_it_over: "Ghi đè", "Write over";
-    with_layers: "Còn từng lớp", "With layers";
-    with_layers_hint: "Mọi hình vẽ vẫn dời được. Chỉ app này đọc được", "Every mark can still be moved. Only this app reads it";
-    png_hint: "Một ảnh phẳng, nét. Hình vẽ không dời được nữa", "One flat picture, sharp. Marks cannot be moved again";
-    jpeg_hint: "Một ảnh phẳng, nhẹ hơn. Hình vẽ không dời được nữa", "One flat picture, smaller. Marks cannot be moved again";
-    hidden_is_still_there: "Những gì bạn che vẫn còn trong file này và có thể mở ra. Muốn gửi đi thì chọn PNG hoặc JPEG", "What you hid is still in this file, and can be uncovered. To send it, take PNG or JPEG";
-    file_name: "Tên", "Name";
+    hidden_is_still_there: "File này để sửa tiếp trong Arrodes. Những gì bạn che vẫn còn trong đó và có thể mở ra. Muốn gửi đi thì dùng Lưu", "This file is for going on in Arrodes. What you hid is still in it, and can be uncovered. To send the picture, use Save";
     an_empty_sheet: "Trang trống", "An empty sheet";
     open_a_file: "Mở file", "Open a file";
     lines: "Đường", "Lines";
@@ -420,6 +416,7 @@ words! {
     size_of_it: "Kích thước", "Size";
     this_picture: "Ảnh này", "This picture";
     arrange: "Sắp xếp", "Arrange";
+    take_another: "Chụp ảnh khác", "Take another";
     take_one_more: "Chụp thêm một ảnh", "Take one more";
     turn_left: "Xoay trái", "Turn left";
     turn_right: "Xoay phải", "Turn right";
@@ -681,6 +678,8 @@ words! {
     after_copy: "Chỉ chép", "Only copy";
     camera_and_keys: "Camera và phím", "Camera and keys";
     not_set: "Chưa đặt", "Not set";
+    not_saved: "Chưa lưu", "Not saved";
+    last_is_in_the_library: "Ảnh trước nằm trong Thư viện", "The last picture is in the Library";
     not_exported: "Chưa xuất", "Not exported";
     edit_it: "Chỉnh sửa", "Edit";
     everywhere: "Ở mọi nơi", "Everywhere";
@@ -800,10 +799,6 @@ impl Words {
 
     pub fn write_over(self, name: &str) -> String {
         say!(self, "Ghi đè lên {name}?", "Write over {name}?")
-    }
-
-    pub fn in_the_folder(self, folder: &str) -> String {
-        say!(self, "Trong thư mục {folder}", "In the {folder} folder")
     }
 
     pub fn typeface_is_missing(self, name: &str, usual: &str) -> String {
@@ -994,6 +989,11 @@ impl Words {
     #[must_use]
     pub fn recorded_behind_others(self, browser: &str) -> String {
         say!(self, "Trong {browser}. Sang tab hay app khác vẫn quay", "In {browser}, also while you are elsewhere")
+    }
+
+    #[must_use]
+    pub fn saved_as(self, name: &str) -> String {
+        say!(self, "Đã lưu {name}", "Saved as {name}")
     }
 
     #[must_use]

@@ -2869,6 +2869,90 @@ fn go_from_picking_to_a_tab_and_give_it_up(cx: &mut TestAppContext) {
     assert!(!user.windows().contains("Bar"));
 }
 
+/// The next picture is one press away, with the button or the hotkey, and the last one waits in the library with its marks until it
+/// is saved.
+#[gpui_kit::test]
+fn take_another_picture_without_losing_the_last_one(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-another", cx, nothing_wrong);
+    let entries = |user: &mut User<'_>| {
+        user.studio.read_with(user.cx, |studio, _| studio.entries().iter().map(|e| e.path.clone()).collect::<Vec<_>>())
+    };
+    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take the picture");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Edit, "Take another");
+    user.sees(&["Home", "Pick(1)", "Say"]);
+    let kept = entries(&mut user);
+    assert!(kept.len() == 1 && arrodes_core::library::is_unsaved(&kept[0]), "{kept:?}");
+    let pictures = user.studio.read_with(user.cx, |studio, _| studio.picture_folder().to_owned());
+    assert!(!kept[0].starts_with(pictures), "it is no picture of the person yet");
+    user.machine.did();
+    user.studio.update(user.cx, |studio, cx| studio.drag_out(kept.clone(), None, cx));
+    user.settle();
+    let done = user.machine.did();
+    assert!(done.iter().any(|done| done.starts_with("drag png")), "it goes out as a picture: {done:?}");
+    user.drags(PICK, (300.0, 200.0), (600.0, 400.0));
+    user.calls(Call::Deed(Deed::Picture));
+    assert!(user.windows().contains("Pick(1)") && !user.windows().contains("Edit"), "the hotkey does the same");
+    assert_eq!(entries(&mut user).len(), 2);
+    user.types(PICK, "escape");
+    user.waits(6);
+    // it is opened again, and saving it makes a picture of it
+    user.studio.update(user.cx, |studio, cx| studio.open_picture(kept[0].clone(), cx));
+    user.settle();
+    user.presses(Slot::Drawing(1), "Save");
+    user.waits(1);
+    let after = entries(&mut user);
+    assert!(!after.contains(&kept[0]), "{after:?}");
+    assert_eq!(after.iter().filter(|path| !arrodes_core::library::is_unsaved(path)).count(), 1, "{after:?}");
+}
+
+/// The bar above has one row for every tool, also in the narrowest window, and does not grow when a mark is chosen: the picture
+/// would jump under the mouse.
+#[gpui_kit::test]
+fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-steady", cx, nothing_wrong);
+    user.has_a_picture();
+    user.presses(Slot::Card, "Close the card");
+    let path = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    user.presses(Slot::Home, "Edit a picture");
+    user.presses(Slot::Home, "Open a picture");
+    user.cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+    user.settle();
+    let drawing = Slot::Drawing(1);
+    let room = |user: &mut User<'_>| {
+        user.settle();
+        let screen = user.desk.read_with(user.cx, |desk, _| desk.drawings[0].1.upgrade().unwrap());
+        screen.read_with(user.cx, |screen, _| screen.room)
+    };
+    for narrow in [false, true] {
+        if narrow {
+            let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&drawing]);
+            let least = user.cx.update(|cx| {
+                let part = &Look::of(cx).part;
+                size(part.window_page_width, part.window_page_height)
+            });
+            user.cx.simulate_window_resize(window, least);
+        }
+        user.types(drawing, "v");
+        let before = room(&mut user);
+        for letter in ["h", "r", "a", "p", "t", "n", "b", "s", "f", "i"] {
+            user.types(drawing, letter);
+            assert_eq!(room(&mut user), before, "{letter} in hand, narrow: {narrow}");
+        }
+        let (middle, way) = (before.center(), before.size.width / 16.0);
+        for letter in ["r", "a", "n"] {
+            user.types(drawing, letter);
+            user.drags_between(drawing, middle - gpui_kit::point(way, way), middle + gpui_kit::point(way, way));
+            assert_eq!(room(&mut user), before, "a mark of {letter} is chosen, narrow: {narrow}");
+            user.presses(drawing, "Everything about this mark");
+            user.presses(drawing, "Everything about this mark");
+            user.presses(drawing, "Remove");
+            assert!(!user.can_press(drawing, "Remove"), "{letter} is gone, and the button keeps its place");
+        }
+    }
+}
+
 /// A picture is opened, drawn on, and nothing of it is lost by accident.
 #[gpui_kit::test]
 fn open_draw_on_and_save_a_picture_as_a_file(cx: &mut TestAppContext) {
@@ -2888,14 +2972,56 @@ fn open_draw_on_and_save_a_picture_as_a_file(cx: &mut TestAppContext) {
     user.presses(Slot::Drawing(1), "Save");
     assert!(user.can_press(Slot::Drawing(1), "Write over"));
     user.presses(Slot::Drawing(1), "Save as");
-    assert!(user.can_press(Slot::Drawing(1), "Another folder"));
-    user.presses(Slot::Drawing(1), "png");
-    user.types(Slot::Drawing(1), "enter");
+    user.cx.simulate_new_path_selection(|folder| Some(folder.join("bug 42")));
     user.waits(1);
     assert_eq!(count(&mut user), before + 1, "a file of its own, beside the other one");
+    assert!(path.with_file_name("bug 42.png").is_file(), "a picture anybody can open");
     // nothing is left to save, so it closes at once
     user.presses(Slot::Drawing(1), "window-close");
     user.sees(&["Home"]);
+}
+
+/// Save makes one picture of all that is on the sheet, under the name and in the folder the person gives, and writes to it again the
+/// next time. The file with layers is something else, and only comes when it is asked for.
+#[gpui_kit::test]
+fn a_sheet_is_saved_as_a_picture(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-save-sheet", cx, nothing_wrong);
+    let drawing = Slot::Drawing(1);
+    let elsewhere = std::env::temp_dir().join(format!("arrodes-elsewhere-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    user.presses(Slot::Home, "Edit a picture");
+    user.presses(Slot::Home, "New sheet");
+    user.presses(drawing, "White");
+    user.types(drawing, "r");
+    user.drags(drawing, (300.0, 200.0), (400.0, 280.0));
+    user.machine.did();
+    user.presses(drawing, "Save");
+    let wanted = elsewhere.join("report.png");
+    let chosen = wanted.clone();
+    user.cx.simulate_new_path_selection(move |_| Some(chosen));
+    user.waits(1);
+    user.got(&["save picture"]);
+    assert!(wanted.is_file());
+    user.types(drawing, "r");
+    user.drags(drawing, (420.0, 200.0), (480.0, 280.0));
+    user.presses(drawing, "Save");
+    user.waits(1);
+    user.got(&["save picture"]);
+    assert!(!user.cx.did_prompt_for_new_path(), "it has a name by now");
+    user.presses(drawing, "File");
+    user.presses(drawing, "Save to edit later");
+    let layered = elsewhere.join("report.arrodes");
+    let chosen = layered.clone();
+    user.cx.simulate_new_path_selection(move |_| Some(chosen));
+    user.waits(1);
+    assert!(layered.is_file());
+    user.machine.did();
+    user.types(drawing, "r");
+    user.drags(drawing, (420.0, 300.0), (480.0, 380.0));
+    user.presses(drawing, "Save");
+    user.waits(1);
+    user.got(&["save picture"]);
+    std::fs::remove_dir_all(&elsewhere).unwrap();
 }
 
 /// The sheet is new, and closing it asks what is to become of what was drawn.

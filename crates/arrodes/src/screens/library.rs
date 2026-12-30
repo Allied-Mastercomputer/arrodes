@@ -10,7 +10,7 @@ use allied_gpui::{
     Badge, BadgeTone, Button, ChipGroup, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem, MenuSeparator,
     NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar,
 };
-use arrodes_core::library::{Entry, Filter, Kind};
+use arrodes_core::library::{is_unsaved, Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     canvas, div, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
@@ -183,6 +183,8 @@ impl LibraryScreen {
             tile.badge(Badge::new(words.rescued()).tone(BadgeTone::Warning))
         } else if unexported {
             tile.badge(Badge::new(words.not_exported()).tone(BadgeTone::Info))
+        } else if is_unsaved(&entry.path) {
+            tile.badge(Badge::new(words.not_saved()).tone(BadgeTone::Info))
         } else {
             tile
         };

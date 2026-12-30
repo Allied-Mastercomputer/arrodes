@@ -129,7 +129,8 @@ impl DrawScreen {
         let open = tools::beside(self, words, cx);
         div()
             .relative()
-            .child(bar)
+            .min_w_0()
+            .child(div().flex().child(bar))
             .children(open.map(|open| {
                 let place = div().absolute().top_full().pt(look.density.row_gap);
                 gpui_kit::deferred(if left { place.left_0() } else { place.right_0() }.child(open))
@@ -154,9 +155,9 @@ impl DrawScreen {
             .items_start()
             .justify_between()
             .gap(look.density.row_gap)
-            .child(self.file_bar(words, cx))
+            .child(div().flex_none().child(self.file_bar(words, cx)))
             .child(hand)
-            .children(panel)
+            .children(panel.map(|panel| div().flex_none().child(panel)))
     }
 
     /// The lower edge of the window: how the drawing is looked at, and what is done with it.
@@ -213,7 +214,7 @@ impl DrawScreen {
             hint(note, cx).into_any_element(),
         ];
         let pin = act(cx, |screen: &mut Self, _, cx| cx.emit(DrawEvent::Pin(screen.work.clone())));
-        let save = act(cx, |screen: &mut Self, window, cx| screen.save(None, window, cx));
+        let save = act(cx, |screen: &mut Self, _, cx| screen.save(None, cx));
         let copy = act(cx, |screen: &mut Self, _, cx| screen.copy(cx));
         WindowBar::bottom()
             .children(looking)
@@ -244,6 +245,8 @@ impl DrawScreen {
         debug_assert!(self.place != Place::Window, "a window has its own lower edge");
         let copy = button("copy", words.copy(), Icon::Copy, Tone::Accent).keys(["Enter"]).on_click(copy);
         let save = button("save", words.save(), Icon::Download, Tone::Secondary).keys(["Ctrl", "S"]).on_click(save);
+        let another = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::Another));
+        let another = button("another", words.take_another(), Icon::Camera, Tone::Secondary).on_click(another);
         let more = [
             ("window", Icon::Pen, words.open_in_the_editor(), DrawEvent::OpenWindow as fn(Work) -> DrawEvent),
             ("pin", Icon::Pin, words.keep_on_top(), DrawEvent::Pin),
@@ -253,6 +256,7 @@ impl DrawScreen {
         Toolbar::new()
             .child(copy)
             .child(save)
+            .child(another)
             .child(ToolbarSeparator)
             .child(catches)
             .children(more)

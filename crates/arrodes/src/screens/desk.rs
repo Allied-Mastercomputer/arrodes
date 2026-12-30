@@ -184,6 +184,8 @@ pub struct Desk {
     /// Windows on their way: a second call meanwhile opens no second one.
     opening: HashSet<Slot>,
     /// The drawings in windows, the last one at the end.
+    /// The picture that was just taken, with the tools over it.
+    edit: Option<WeakEntity<DrawScreen>>,
     drawings: Vec<(u64, WeakEntity<DrawScreen>)>,
     /// The next picture belongs to this drawing.
     adding: Option<u64>,
@@ -242,6 +244,7 @@ impl Desk {
             thumbs,
             windows: HashMap::new(),
             opening: HashSet::new(),
+            edit: None,
             drawings: Vec::new(),
             adding: None,
             count: 0,
@@ -801,14 +804,25 @@ impl Desk {
         Some((number, found.1.upgrade()?))
     }
 
+    /// The next picture is wanted while the last one is still open: it was neither copied nor saved, and is not lost by that.
+    fn put_edit_aside(&mut self, cx: &mut Context<'_, Self>) {
+        let screen = self.edit.take().and_then(|screen| screen.upgrade());
+        if let Some(screen) = screen.filter(|_| self.windows.contains_key(&Slot::Edit)) {
+            let work = screen.read(cx).drawn();
+            self.studio.update(cx, |studio, cx| studio.put_aside(&work, cx));
+        }
+        self.close(Slot::Edit, cx);
+    }
+
     /// The tools right over the place where the picture was taken.
     fn open_edit(&mut self, work: Work, cx: &mut Context<'_, Self>) {
-        self.close(Slot::Edit, cx);
+        self.put_edit_aside(cx);
         let monitor = self.monitor_of(&work, cx).or_else(|| self.monitor_here(cx));
         let Some((monitor, options)) = self.on_monitor(monitor, overlay, cx) else { return };
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open(Slot::Edit, options, cx, move |window, cx| {
             let screen = cx.new(|cx| DrawScreen::new(studio, work, Place::There(monitor), false, window, cx));
+            let _ = desk.update(cx, |desk, _| desk.edit = Some(screen.downgrade()));
             cx.subscribe(&screen, move |_, event: &DrawEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| desk.follow_drawing(Slot::Edit, event, cx));
             })
@@ -891,6 +905,7 @@ impl Desk {
                 }
                 self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
             }
+            DrawEvent::Another => self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx)),
             DrawEvent::Close => {
                 self.close(slot, cx);
                 self.go_home(cx);
@@ -979,6 +994,7 @@ impl Desk {
 
     fn open_picking(&mut self, picking: &Picking, cx: &mut Context<'_, Self>) {
         self.close(Slot::Card, cx);
+        self.put_edit_aside(cx);
         let state = pick::state(&self.studio, picking.clone(), cx);
         for monitor in picking.monitors.clone() {
             tracing::debug!(?monitor, "something is picked on this monitor");

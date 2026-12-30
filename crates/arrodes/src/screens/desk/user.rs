@@ -275,7 +275,7 @@ impl<'a> User<'a> {
     }
 
     #[track_caller]
-    fn drags_between(&mut self, slot: Slot, from: Point<Pixels>, to: Point<Pixels>) {
+    pub fn drags_between(&mut self, slot: Slot, from: Point<Pixels>, to: Point<Pixels>) {
         let window = self.window(slot);
         let (left, none) = (MouseButton::Left, Modifiers::default());
         let steps: [&dyn Fn(&mut VisualTestContext); 5] = [

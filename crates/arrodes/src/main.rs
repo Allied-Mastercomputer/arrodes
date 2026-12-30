@@ -51,7 +51,9 @@ fn main() {
         #[cfg(windows)]
         backend::stand_firm();
         backend::log_memory();
-        let places = studio::Places { settings, pictures, videos, logs: backend::logs(), machine: backend::machine() };
+        let (logs, machine) = (backend::logs(), backend::machine());
+        let places =
+            studio::Places { settings, pictures, videos, aside: logs.with_file_name("unsaved"), logs, machine };
         tracing::info!(machine = places.machine, in_tray, "the machine");
         match SystemShell::new(first) {
             Ok(shell) => {

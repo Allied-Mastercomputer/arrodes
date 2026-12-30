@@ -205,7 +205,22 @@ pub struct Places {
     pub videos: PathBuf,
     /// Where the log of the app is kept.
     pub logs: PathBuf,
+    /// Drawings that nobody saved yet: not among the pictures of the person, who could not open them with anything else.
+    pub aside: PathBuf,
     pub machine: String,
+}
+
+/// The same files as anybody can open them: a drawing with layers goes out as the picture it is when it is finished.
+fn for_everybody(files: &dyn arrodes_core::port::Files, paths: &[PathBuf]) -> PortResult<Vec<PathBuf>> {
+    let flat = |path: &PathBuf| {
+        if !library::is_layered(path) {
+            return Ok(path.clone());
+        }
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let to = std::env::temp_dir().join(format!("{}.png", name.trim_end_matches(library::UNSAVED)));
+        files.save_picture(&files.load_picture(path)?, &to).map(|()| to)
+    };
+    paths.iter().map(flat).collect()
 }
 
 /// What the person should know while a recording runs.
@@ -868,6 +883,7 @@ impl Studio {
     ) {
         let (system, work) = (self.system.clone(), work.clone());
         let folder = path.parent().map_or_default(Path::to_owned);
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let job = move || {
             if library::is_layered(&path) {
                 system.files.save_layers(&work, &path)
@@ -878,7 +894,7 @@ impl Studio {
         Self::work(cx, job, move |studio, saved, cx| {
             let saved = Self::report(saved, cx).is_some();
             if saved {
-                Self::answer(studio.words().picture_saved(), Next::Folder(folder), cx);
+                Self::answer(studio.words().saved_as(&name), Next::Folder(folder), cx);
                 studio.refresh_library(cx);
             }
             then(saved, cx);
@@ -889,6 +905,28 @@ impl Studio {
     #[must_use]
     pub fn picture_path(&self) -> PathBuf {
         self.new_path(if self.settings.jpeg { "jpg" } else { "png" })
+    }
+
+    /// Puts a drawing aside that was neither saved nor copied, with all that was drawn: the next picture needs its place.
+    pub fn put_aside(&mut self, work: &Work, cx: &mut Context<'_, Self>) {
+        let ending = format!("{}.{}", library::UNSAVED.trim_start_matches('.'), library::LAYERS);
+        let path = self.new_path_in(Some(&self.places.aside), &ending);
+        let (files, work) = (self.system.files.clone(), work.clone());
+        Self::work(
+            cx,
+            move || files.save_layers(&work, &path),
+            |studio, kept, cx| {
+                if Self::report(kept, cx).is_some() {
+                    Self::answer(studio.words().last_is_in_the_library(), Next::Nothing, cx);
+                    studio.refresh_library(cx);
+                }
+            },
+        );
+    }
+
+    /// A drawing that was put aside has a file of its own now.
+    pub fn forget_put_aside(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        self.throw_away(vec![path], cx);
     }
 
     /// Writes the picture into the folder as a new file and says which.
@@ -1592,8 +1630,12 @@ impl Studio {
         );
     }
 
+    fn folders(&self) -> [PathBuf; 3] {
+        [self.picture_folder().to_owned(), self.video_folder().to_owned(), self.places.aside.clone()]
+    }
+
     pub fn refresh_library(&mut self, cx: &mut Context<'_, Self>) {
-        let folders = [self.picture_folder().to_owned(), self.video_folder().to_owned()];
+        let folders = self.folders();
         let library = self.system.library.clone();
         Self::work(
             cx,
@@ -1656,8 +1698,7 @@ impl Studio {
 
     /// Moves the files of the app that are older than the settings allow to the bin.
     fn throw_away_outdated(&mut self, cx: &mut Context<'_, Self>) {
-        let (days, system) = (self.settings.keep_days, self.system.clone());
-        let folders = [self.picture_folder().to_owned(), self.video_folder().to_owned()];
+        let (days, system, folders) = (self.settings.keep_days, self.system.clone(), self.folders());
         let job = move || {
             let old = library::outdated(&system.library.all(&folders), days, SystemTime::now());
             old.iter().try_for_each(|path| system.files.discard(path))
@@ -1693,10 +1734,13 @@ impl Studio {
         cx: &mut Context<'_, Self>,
         then: impl FnOnce(bool, &mut Context<'_, Self>) + 'static,
     ) {
-        let (clipboard, count, turn) = (self.system.clipboard.clone(), paths.len(), self.copies.take());
+        let (system, count, turn) = (self.system.clone(), paths.len(), self.copies.take());
         Self::work(
             cx,
-            move || turn.act(|| clipboard.put_files(&paths)),
+            move || {
+                let paths = for_everybody(&*system.files, &paths)?;
+                turn.act(|| system.clipboard.put_files(&paths))
+            },
             move |studio, copied, cx| {
                 let copied = Self::report(copied, cx).is_some();
                 if copied {
@@ -1724,7 +1768,7 @@ impl Studio {
         let files = self.system.files.clone();
         cx.spawn(async move |this, cx| {
             // outside of any update: the windows are drawn while this waits
-            let dropped = files.drag_out(&paths, picture.as_deref());
+            let dropped = for_everybody(&*files, &paths).and_then(|paths| files.drag_out(&paths, picture.as_deref()));
             let _ = this.update(cx, |studio, cx| {
                 studio.dragging = false;
                 if Self::report(dropped, cx) == Some(true) {

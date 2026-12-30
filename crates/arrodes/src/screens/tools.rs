@@ -15,7 +15,8 @@ use arrodes_core::drawing::mark::{
 };
 use arrodes_core::drawing::scene::Writer;
 use gpui_kit::{
-    div, AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled,
+    div, AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled,
 };
 
 use super::ink::colour;
@@ -126,6 +127,11 @@ impl About {
             Tool::Pipette => Self::Pipette,
             Tool::Crop => Self::Crop,
         })
+    }
+
+    /// Whether there are marks of this kind, which can be chosen and taken away again.
+    fn can_be_chosen(self) -> bool {
+        !matches!(self, Self::Fill | Self::Pipette | Self::View | Self::Crop)
     }
 
     fn has_colour(self) -> bool {
@@ -369,7 +375,8 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
     };
     let one = hand.sheet.only_chosen().map(|(_, mark)| mark);
     let style = one.map_or(hand.style, |mark| mark.style);
-    let mut bar = Toolbar::new();
+    let gap = Look::of(cx).density.inline_gap;
+    let mut bar = div().flex().flex_none().items_center().gap(gap);
     let looks = about.looks(words);
     bar = if looks.is_empty() {
         bar.child(ToolbarNote::new(group(hand.tool(), words).1))
@@ -430,7 +437,11 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
                 .child(size_in_numbers(view.lists_sizes(), worded, &style, words, cx));
         }
     }
-    if one.is_some() {
+    // what does not fit is reached with the wheel; a second row would push the drawing down
+    let mut all = Toolbar::new().child(div().id("in-hand").flex().min_w_0().overflow_x_scroll().child(bar));
+    // they are there before a mark is chosen as well: a bar that grows under the mouse moves everything around it
+    if about.can_be_chosen() {
+        let nothing = one.is_none();
         let remove = act(cx, |view: &mut T, _, cx| view.edit(|hand| hand.sheet.remove_chosen(), cx));
         let more = act(cx, |view: &mut T, _, cx| toggle(view, Open::More, cx));
         let (icon, name) = if view.has_details() {
@@ -438,12 +449,12 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
         } else {
             (Icon::Ellipsis, words.more_about())
         };
-        bar = bar
+        all = all
             .child(ToolbarSeparator)
-            .child(ToolButton::new("remove", Icon::Trash, words.remove(), remove))
-            .child(ToolButton::new("more", icon, name, more).pressed(open == Some(Open::More)));
+            .child(ToolButton::new("remove", Icon::Trash, words.remove(), remove).disabled(nothing))
+            .child(ToolButton::new("more", icon, name, more).pressed(open == Some(Open::More)).disabled(nothing));
     }
-    bar
+    all
 }
 
 fn toggle<T: Drawn>(view: &mut T, what: Open, cx: &mut Context<'_, T>) {

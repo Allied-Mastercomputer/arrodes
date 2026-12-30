@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use arrodes_core::library::{
-    by_age, clean_name, file_name, is_unfinished, kind_of_file, Entry, Kind, STEPS_FILE, UNFINISHED,
+    by_age, clean_name, file_name, is_unfinished, is_unsaved, kind_of_file, Entry, Kind, STEPS_FILE, UNFINISHED,
+    UNSAVED,
 };
 use arrodes_core::port::{PortError, PortResult};
 use arrodes_core::project::{Project, SCREEN};
@@ -41,7 +42,10 @@ fn read(path: PathBuf) -> Option<Entry> {
         return None;
     }
     let kind = if about.is_dir() { folder_kind(&path)? } else { kind_of_file(&path)? };
-    let name = path.file_stem()?.to_string_lossy().into_owned();
+    let mut name = path.file_stem()?.to_string_lossy().into_owned();
+    if is_unsaved(&path) {
+        name.truncate(name.len() - UNSAVED.len());
+    }
     Some(Entry { kind, name, changed: about.modified().ok()?, path })
 }
 

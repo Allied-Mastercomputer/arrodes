@@ -126,12 +126,19 @@ impl DrawScreen {
             cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
         let other = cx.listener(|screen: &mut Self, event: &MouseDownEvent, _, cx| screen.press_other(event, cx));
         let wheel = cx.listener(|screen: &mut Self, event: &ScrollEvent, window, cx| screen.wheel(event, window, cx));
+        // over the desktop the whole of what was taken is seen, also beside the part that is kept: windows of the app are not in it,
+        // and would show there and nowhere else
+        let around = (self.place != Place::Window).then(|| {
+            let around = img(self.ground_image.clone()).absolute().left(whole.origin.x).top(whole.origin.y);
+            around.w(whole.size.width).h(whole.size.height)
+        });
         div()
             .id("drawing")
             .absolute()
             .top_0()
             .left_0()
             .size_full()
+            .children(around)
             .cursor(self.pointer())
             .on_mouse_down(MouseButton::Left, press)
             .on_mouse_down(MouseButton::Middle, middle)

@@ -56,6 +56,15 @@ pub const PICTURES: [&str; 9] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ti
 /// The ending of a drawing that can be changed again.
 pub const LAYERS: &str = "arrodes";
 
+/// Ends the name of a drawing that was put aside before the person saved or copied it. It is kept with its layers.
+pub const UNSAVED: &str = ".unsaved";
+
+/// Whether a file holds a drawing that nobody saved yet.
+#[must_use]
+pub fn is_unsaved(path: &Path) -> bool {
+    is_layered(path) && path.file_stem().is_some_and(|name| name.to_string_lossy().ends_with(UNSAVED))
+}
+
 /// Whether a file is a drawing with its layers.
 #[must_use]
 pub fn is_layered(path: &Path) -> bool {
@@ -143,6 +152,8 @@ mod tests {
         assert_eq!(kind_of_file(Path::new("Lỗi.PNG")), Some(Kind::Picture));
         assert_eq!(kind_of_file(Path::new("Lỗi.arrodes")), Some(Kind::Picture));
         assert_eq!(kind_of_file(Path::new("notes.txt")), None);
+        assert!(is_unsaved(Path::new("2026-12-26 14.05.09.unsaved.arrodes")));
+        assert!(!is_unsaved(Path::new("2026-12-26 14.05.09.arrodes")) && !is_unsaved(Path::new("a.unsaved.png")));
         assert!(is_unfinished(".unfinished 2026-12-26 14.05.09.mp4"));
     }
 

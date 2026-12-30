@@ -269,6 +269,14 @@ fn draw_all(album: &mut Album) {
         cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx))
     });
     let s = studio.clone();
+    album.take("03-draw-narrow", page_size, |window, cx| {
+        cx.new(|cx| {
+            let mut screen = draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx);
+            screen.types((700.0, 300.0), "Typed here", window, cx);
+            screen
+        })
+    });
+    let s = studio.clone();
     album.take("04-card", page_size, |window, cx| {
         let writer = s.read(cx).system().writer.clone();
         let pictures = card::CardPictures::of(&work(), &*writer);

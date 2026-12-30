@@ -18,6 +18,7 @@ use arrodes_core::camera::{
 };
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::cue::Cue;
+use arrodes_core::drawing::work::Work;
 use arrodes_core::export::ExportPlan;
 use arrodes_core::health::Health;
 use arrodes_core::library::Entry;
@@ -572,6 +573,14 @@ impl Files for Parts {
             return Err(PortError::failed("picture file", "damaged"));
         }
         Ok(Desktop::whole().picture)
+    }
+
+    fn save_layers(&self, work: &Work, path: &Path) -> PortResult<()> {
+        arrodes_common::layers::save(work, path, &Pen::new("Geist", []))
+    }
+
+    fn load_layers(&self, path: &Path) -> PortResult<Work> {
+        arrodes_common::layers::load(path)
     }
 
     fn show(&self, path: &Path) -> PortResult<()> {

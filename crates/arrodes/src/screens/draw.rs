@@ -51,6 +51,8 @@ pub enum DrawEvent {
     Pin(Work),
     /// One more picture is taken for this sheet.
     TakeOne,
+    /// Another picture is taken instead of going on with this one, which is put aside.
+    Another,
     /// Nothing is kept.
     Close,
 }
@@ -97,7 +99,7 @@ pub struct DrawScreen {
     /// The pixel in the upper left corner, once the view was moved by hand.
     moved: Option<(f32, f32)>,
     /// Where the drawing is seen in the window, as it was drawn last.
-    room: Bounds<Pixels>,
+    pub(super) room: Bounds<Pixels>,
     view: View,
     /// How many pixels of the screen one of the interface is: 1.5 at 150%.
     scale: f32,
@@ -627,6 +629,12 @@ impl DrawScreen {
 
     // ---- the ends ----
 
+    /// What was drawn so far.
+    #[must_use]
+    pub fn drawn(&self) -> Work {
+        self.work.clone()
+    }
+
     fn copy(&mut self, cx: &mut Context<'_, Self>) {
         self.changed = false;
         if self.place == Place::Window {
@@ -693,7 +701,7 @@ impl DrawScreen {
         }
         if self.file.is_asking() {
             if key == "enter" {
-                self.answer_by_key(window, cx);
+                self.answer_by_key(cx);
                 cx.stop_propagation();
             }
             return;
@@ -708,8 +716,8 @@ impl DrawScreen {
             (true, "z") => self.undo(cx),
             (true, "y") => self.redo(cx),
             (true, "s") if !self.has_file() => cx.emit(DrawEvent::Save(self.work.clone())),
-            (true, "s") if keys.shift => self.ask_name(None, window, cx),
-            (true, "s") => self.save(None, window, cx),
+            (true, "s") if keys.shift => self.ask_name(None, cx),
+            (true, "s") => self.save(None, cx),
             (true, "n") if self.has_file() => self.leave(file::Then::New, cx),
             (true, "o") if self.has_file() => self.leave(file::Then::Choose, cx),
             (true, "c") => {
