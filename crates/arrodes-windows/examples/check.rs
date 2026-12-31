@@ -113,6 +113,7 @@ mod windows_check {
             extras,
             keys_place: KeysPlace::Center,
             keys_look: KeysLook::Filled,
+            own_keys: Vec::new(),
             microphone: None,
             theme: String::new(),
             appearance: Appearance::Dark,

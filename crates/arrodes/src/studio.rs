@@ -177,6 +177,11 @@ pub enum StudioEvent {
     Rescued(PathBuf),
     StepsChanged,
     LibraryChanged,
+    /// A file has another name from now on.
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
     /// Another program has taken these files.
     Dropped(Vec<PathBuf>),
     SettingsChanged,
@@ -1092,6 +1097,7 @@ impl Studio {
             extras,
             keys_place: self.settings.keys_place,
             keys_look: self.settings.keys_look,
+            own_keys: Deed::ALL.iter().map(|deed| hotkey_text(self.settings.hotkeys.get(*deed))).collect(),
             microphone: self.chosen_microphone(),
             theme: self.settings.theme.clone(),
             appearance: self.settings.appearance,
@@ -1714,13 +1720,14 @@ impl Studio {
     /// Gives a file another name.
     pub fn rename(&mut self, path: PathBuf, name: String, cx: &mut Context<'_, Self>) {
         let library = self.system.library.clone();
-        let (known, noted) = (self.marked_in(&path).to_vec(), self.places.marks_of(&path));
+        let (known, noted, from) = (self.marked_in(&path).to_vec(), self.places.marks_of(&path), path.clone());
         let job = move || {
             let marks = if known.is_empty() { read_marks(&*library, &noted) } else { known };
             library.rename(&path, &name).map(|path| (path, marks))
         };
         Self::work(cx, job, |studio, renamed, cx| {
             if let Some((path, marks)) = Self::report(renamed, cx) {
+                cx.emit(StudioEvent::Renamed { from, to: path.clone() });
                 studio.keep_marks(&path, marks, cx);
             }
             studio.refresh_library(cx);
@@ -1891,6 +1898,13 @@ impl Studio {
         self.leaving.push((paths, going));
         cx.emit(StudioEvent::LibraryChanged);
         Self::answer(self.words().thrown_away(count), Next::Undo, cx);
+    }
+    /// The same with a key, where no button goes to show that it worked.
+    pub fn take_back_said(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.leaving.is_empty() {
+            self.take_back(cx);
+            Self::answer(self.words().put_back(), Next::Nothing, cx);
+        }
     }
 
     /// Takes back what was thrown away last.
@@ -2213,8 +2227,6 @@ impl Studio {
 
     /// The same in another folder, when one was chosen.
     fn new_path_in(&self, folder: Option<&Path>, extension: &str) -> PathBuf {
-        let videos = matches!(extension, "mp4" | "gif");
-        let folder = folder.unwrap_or(if videos { self.video_folder() } else { self.picture_folder() });
         let time = crate::clock::stamp();
         let name = match (self.settings.naming, &self.front) {
             (Naming::WindowAndTime, Some(front)) => {
@@ -2222,8 +2234,15 @@ impl Studio {
             }
             _ => time,
         };
+        self.path_named(folder, &name, extension)
+    }
+
+    /// A file of this name that is not there yet, or of the name with a number behind it.
+    fn path_named(&self, folder: Option<&Path>, name: &str, extension: &str) -> PathBuf {
+        let videos = matches!(extension, "mp4" | "gif");
+        let folder = folder.unwrap_or(if videos { self.video_folder() } else { self.picture_folder() });
         let library = &self.system.library;
-        let mut path = library.free_path(folder, &name, extension);
+        let mut path = library.free_path(folder, name, extension);
         let mut number = 2;
         // two pictures in one second: the first one may not be on the disk yet
         while !self.promised.borrow_mut().insert(path.clone()) {

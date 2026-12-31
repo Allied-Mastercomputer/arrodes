@@ -275,6 +275,8 @@ struct Pipeline {
     marks: Vec<i64>,
     sink: Box<dyn Sink>,
     extras: Extras,
+    /// The hotkeys of the app, which are not shown.
+    own_keys: Vec<String>,
     /// The last frame as it came from the screen, and what was drawn into it.
     screen: Option<Vec<u8>>,
     /// The monitors whose part of the picture has not come yet, when there are several.
@@ -416,7 +418,8 @@ impl Pipeline {
         if self.paused.is_some() || self.resumed.is_some_and(|resumed| at < resumed) {
             return;
         }
-        if matches!(heard, input::Heard::Keys { .. }) && !self.extras.keys {
+        if matches!(&heard, input::Heard::Keys { press, .. } if !self.extras.keys || self.own_keys.contains(&press.text))
+        {
             return;
         }
         let now = self.running();
@@ -907,6 +910,7 @@ impl Capture {
             Format { width: area.width, height: area.height, fps: plan.fps, video_bps: plan.video_bps, sound: true };
         let sink = sink(&plan, format).map_err(|e| PortError::failed("video file", e))?;
         let (extras, fps, chosen) = (plan.extras, plan.fps, plan.microphone.clone());
+        let own_keys = plan.own_keys.clone();
         let pipeline: Shared = Arc::new(Mutex::new(Pipeline {
             plan,
             arrived: Arc::default(),
@@ -916,6 +920,7 @@ impl Capture {
             marks: Vec::new(),
             sink,
             extras,
+            own_keys,
             screen: None,
             missing: (0..parts.len()).filter(|_| parts.len() > 1).collect(),
             drawn: Stamp::default(),

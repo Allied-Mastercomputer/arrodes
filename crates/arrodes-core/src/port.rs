@@ -158,6 +158,9 @@ pub struct RecordPlan {
     pub extras: Extras,
     pub keys_place: KeysPlace,
     pub keys_look: KeysLook,
+    /// The hotkeys of the app, as [`hotkey_text`](crate::settings::hotkey_text) writes them. They steer the recording and are no part of what
+    /// it shows.
+    pub own_keys: Vec<String>,
     /// The microphone that is heard; `None` for the one the system uses.
     pub microphone: Option<String>,
     /// The colours of the app, for what is shown elsewhere while it records, as the page that asks for a tab.

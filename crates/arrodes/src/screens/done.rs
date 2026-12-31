@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use super::file_side::{file_side, making, Makes};
 use super::play::Player;
-use super::support::{act, change, exact, hint, title_bar, to_image, Titled};
+use super::support::{act, change, exact, hint, is_typing, title_bar, to_image, Titled};
 use crate::studio::{Export, Studio, StudioEvent};
 
 /// Pictures on the strip, and how high they are read.
@@ -67,6 +67,8 @@ pub struct DoneScreen {
     into: Option<PathBuf>,
     /// Whether what is on the clipboard is what the window shows.
     copied: bool,
+    /// The mouse was used last, and not the Tab key.
+    by_mouse: bool,
     /// Whether the video can be sent as it is, without being written again.
     as_it_is: bool,
     /// Whether something was changed that is not written yet.
@@ -148,6 +150,7 @@ impl DoneScreen {
             guide: None,
             into: None,
             copied: false,
+            by_mouse: false,
             as_it_is: true,
             touched: false,
             writing: false,
@@ -167,8 +170,13 @@ impl DoneScreen {
             }
             return;
         }
-        if !self.focus.is_focused(window) {
+        // after a press with the mouse the space bar plays, as in every player; whoever goes by Tab presses what is marked with it
+        let plays = key == "space" && self.by_mouse && !is_typing(window);
+        if !plays && !self.focus.is_focused(window) {
             return;
+        }
+        if plays {
+            cx.stop_propagation();
         }
         let (fps, pictures) = (self.fps, if keys.shift { 10 } else { 1 });
         self.player.update(cx, |player, cx| match key {
@@ -345,8 +353,12 @@ impl DoneScreen {
         });
         let folder = act(cx, |screen: &mut Self, _, cx| {
             screen.studio.update(cx, |studio, cx| {
-                let folder = studio.video_folder().to_owned();
-                studio.show(&folder, cx);
+                // the file that was made last is the one that is looked for
+                let made = match studio.exporting(&screen.path) {
+                    Some(Export::Done { path, .. }) => path.clone(),
+                    _ => screen.path.clone(),
+                };
+                studio.reveal(&made, cx);
             });
         });
         let copied = act(cx, |screen: &mut Self, _, cx| screen.make(cx));
@@ -429,7 +441,20 @@ impl Render for DoneScreen {
             })
             .child(self.foot(cx));
         let keys = cx.listener(|screen: &mut Self, event: &KeyDownEvent, window, cx| screen.key(event, window, cx));
-        div().size_full().track_focus(&self.focus).on_key_down(keys).child(frame)
+        let early =
+            cx.listener(|screen: &mut Self, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
+                "tab" => screen.by_mouse = false,
+                // before the button that was pressed last takes it for itself
+                "space" if screen.by_mouse && !screen.focus.is_focused(window) => screen.key(event, window, cx),
+                _ => {}
+            });
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|screen, _, _, _| screen.by_mouse = true))
+            .capture_key_down(early)
+            .on_key_down(keys)
+            .child(frame)
     }
 }
 

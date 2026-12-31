@@ -224,7 +224,8 @@ impl DrawScreen {
         let folder = now.and_then(Path::parent).unwrap_or(studio.picture_folder()).to_owned();
         let name = now.and_then(Path::file_stem).map(|name| name.to_string_lossy().into_owned());
         // a file name cannot hold the colon of a time
-        let name = name.unwrap_or_else(|| self.name(studio.words()).replace(':', "."));
+        let name = name.or_else(|| self.file.beside.as_ref().map(|(name, _)| name.clone()));
+        let name = name.unwrap_or_else(|| self.name(studio.words())).replace(':', ".");
         let files = studio.system().library.clone();
         let answer = cx.prompt_for_new_path(&folder, Some(&format!("{name}.{ending}")));
         cx.spawn(async move |screen, cx| {

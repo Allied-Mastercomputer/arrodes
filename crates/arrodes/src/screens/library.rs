@@ -11,7 +11,7 @@ use allied_gpui::{
     Badge, BadgeTone, Button, ChipGroup, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem, MenuSeparator,
     NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar,
 };
-use arrodes_core::library::{is_unsaved, Entry, Filter, Kind};
+use arrodes_core::library::{is_gif, is_unsaved, Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use gpui_kit::{
     canvas, div, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
@@ -92,15 +92,24 @@ impl LibraryScreen {
     ) -> Self {
         cx.observe(&thumbs, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
-            if matches!(event, StudioEvent::LibraryChanged) {
-                screen.follow(cx);
+            match event {
+                StudioEvent::LibraryChanged => screen.follow(cx),
+                StudioEvent::Renamed { from, to } => {
+                    for path in screen.chosen.iter_mut().chain(&mut screen.anchor).filter(|path| *path == from) {
+                        path.clone_from(to);
+                    }
+                }
+                _ => {}
             }
             cx.notify();
         })
         .detach();
         let words = studio.read(cx).words();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(words.find()));
-        cx.subscribe(&search, |screen: &mut Self, search, event: &InputEvent, cx| {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(words.find()).clean_on_escape());
+        cx.subscribe_in(&search, window, |screen: &mut Self, search, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                window.focus(&screen.focus, cx);
+            }
             if matches!(event, InputEvent::Change) {
                 screen.filter.text = search.read(cx).value().to_string();
                 screen.pages = 1;
@@ -483,18 +492,28 @@ impl LibraryScreen {
             "left" | "right" | "up" | "down" | "home" | "end"
                 if !self.search.read(cx).focus_handle(cx).is_focused(window) =>
             {
+                // the tile that was pressed would keep its line around it
+                window.focus(&self.focus, cx);
                 self.go_on(event.keystroke.key.as_str(), cx);
             }
             "f" if event.keystroke.modifiers.control => {
                 self.search.update(cx, |search, cx| search.focus(window, cx));
             }
+            // the question has the keys: the tile that was pressed last would take Enter for itself
+            "enter" if self.deleting => self.discard(cx),
+            // from the search to what it found
+            "enter" if self.search.read(cx).focus_handle(cx).is_focused(window) => window.focus(&self.focus, cx),
             "enter" => {
                 if let [entry] = self.chosen_entries(cx).as_slice() {
                     cx.emit(LibraryEvent::Open(entry.kind, entry.path.clone()));
                 }
             }
             "c" if event.keystroke.modifiers.control => self.copy(cx),
-            "delete" => self.discard(cx),
+            "z" if event.keystroke.modifiers.control => self.studio.update(cx, Studio::take_back_said),
+            "delete" if !self.deleting => {
+                window.focus(&self.focus, cx);
+                self.discard(cx);
+            }
             "f2" => {
                 if let [entry] = self.chosen_entries(cx).as_slice() {
                     let path = entry.path.clone();
@@ -507,6 +526,12 @@ impl LibraryScreen {
             }
             "escape" if self.deleting => self.deleting = false,
             "escape" if self.menu.is_some() => self.menu = None,
+            "escape" if !self.filter.text.is_empty() || self.search.read(cx).focus_handle(cx).is_focused(window) => {
+                self.search.update(cx, |search, cx| search.set_value("", window, cx));
+                self.filter.text.clear();
+                self.read_thumbs(cx);
+                window.focus(&self.focus, cx);
+            }
             "escape" => self.chosen.clear(),
             _ => return,
         }
@@ -634,7 +659,7 @@ impl Render for LibraryScreen {
                 |id: &'static str, label: &'static str, icon, tone| Button::new(id, label).icon(icon).tone(tone);
             // one file, or several pictures that come on one sheet
             let edit = if let [one] = chosen.as_slice() {
-                (one.kind != Kind::Steps).then(|| LibraryEdit::One(one.kind, one.path.clone()))
+                (one.kind != Kind::Steps && !is_gif(&one.path)).then(|| LibraryEdit::One(one.kind, one.path.clone()))
             } else {
                 pictures.then(|| LibraryEdit::Together(chosen.iter().map(|entry| entry.path.clone()).collect()))
             };

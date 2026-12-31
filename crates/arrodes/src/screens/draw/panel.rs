@@ -227,19 +227,25 @@ impl DrawScreen {
         let picture =
             self.work.hand.sheet.only_chosen().is_some_and(|(_, mark)| matches!(mark.kind, Kind::Picture { .. }));
         let mut page = div().id("sheet").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().gap(d.section_gap);
-        if one.is_some() {
-            let fields = div()
+        let fields = one.is_some().then(|| {
+            div()
                 .flex()
                 .items_center()
                 .gap(d.row_gap)
                 .child(Field::new(&self.sizes.width, words.width()))
                 .child(hint("×", cx))
-                .child(Field::new(&self.sizes.height, words.height()));
-            page = page.child(section(words.size_of_it(), fields, cx));
-        }
-        if picture {
-            page = page.child(section(words.this_picture(), Self::picture_tools(words, cx), cx));
-        }
+                .child(Field::new(&self.sizes.height, words.height()))
+        });
+        // it has its place low down, so that nothing above moves when something is chosen
+        let chosen = fields.map(|fields| {
+            if picture {
+                let tools = Self::picture_tools(words, cx);
+                let content = div().flex().flex_col().gap(d.row_gap).child(fields).child(tools);
+                section(words.this_picture(), content, cx).into_any_element()
+            } else {
+                section(words.size_of_it(), fields, cx).into_any_element()
+            }
+        });
         page = page.child(section(words.arrange(), self.ways(words, cx), cx));
         if self.work.is_sheet() {
             page = page.child(self.sheet_options(words, cx));
@@ -254,6 +260,7 @@ impl DrawScreen {
                 .flex_none()
                 .flex_col()
                 .gap(d.section_gap)
+                .children(chosen)
                 .child(
                     div().flex().child(
                         Button::new("take-one", words.take_one_more())

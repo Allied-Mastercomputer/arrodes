@@ -11,12 +11,12 @@ use am_tokens::Shade;
 use arrodes_common::easel::render;
 use arrodes_core::area::Area;
 use arrodes_core::drawing::work::Work;
-use arrodes_core::library::{kind_of_file, Kind, VIDEOS};
+use arrodes_core::library::{is_gif, kind_of_file, Kind, VIDEOS};
 use arrodes_core::pieces::pieces;
 use arrodes_core::port::{Monitor, Program, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
 use gpui_kit::{
-    size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, PathPromptOptions, Pixels, Point, Render,
+    size, Anchor, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, PathPromptOptions, Pixels, Point, Render,
     RenderImage, Size, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowDecorations,
     WindowOptions,
 };
@@ -196,6 +196,8 @@ pub struct Desk {
     unopened: Vec<NewFile>,
     /// Something is taken or recorded for the files that are open, and comes to them.
     taking: bool,
+    /// Another video is recorded from the window of the last one, which waits unseen until it is there.
+    another: bool,
     /// The next picture belongs to this drawing.
     adding: Option<u64>,
     /// Counts the windows that can stand beside each other.
@@ -258,6 +260,7 @@ impl Desk {
             files: None,
             unopened: Vec::new(),
             taking: false,
+            another: false,
             adding: None,
             count: 0,
             say: None,
@@ -315,16 +318,22 @@ impl Desk {
             StudioEvent::PreviewsWanted(source, part) => self.open_chooser(*source, part.clone(), cx),
             StudioEvent::RecordingChanged => self.follow_recording(cx),
             StudioEvent::Recorded(path) => {
+                self.replace_done(cx);
                 self.go_home_quietly(cx);
                 if self.end_taking(cx) {
                     self.edit_video(path.clone(), cx);
                 } else if self.studio.read(cx).settings().card_after_video {
                     self.open_replay(path.clone(), Made::Recorded, cx);
+                    // its card takes the place of this one when it is made
+                    if self.studio.read(cx).settings().gif {
+                        self.studio.update(cx, |studio, cx| studio.make_gif(path.clone(), cx));
+                    }
                 } else {
                     self.open_done(path.clone(), cx);
                 }
             }
             StudioEvent::RecordedToEdit(folder) => {
+                self.replace_done(cx);
                 self.go_home_quietly(cx);
                 self.end_taking(cx);
                 self.open_editor(folder.clone(), cx);
@@ -378,6 +387,7 @@ impl Desk {
             StudioEvent::Notice(Notice::Done(answer)) => self.show_answer(answer, cx),
             StudioEvent::StepsChanged
             | StudioEvent::LibraryChanged
+            | StudioEvent::Renamed { .. }
             | StudioEvent::CameraChanged
             | StudioEvent::KeyTyped(..)
             | StudioEvent::Dropped(_) => {}
@@ -391,10 +401,15 @@ impl Desk {
             return;
         };
         let (words, studio, answer) = (self.studio.read(cx).words(), self.studio.clone(), answer.clone());
+        // over the files the upper corner has the filter and the search, which are wanted next
+        let home = self.home.as_ref().and_then(WeakEntity::upgrade);
+        let low = self.windows.get(&Slot::Home) == Some(&window)
+            && home.is_some_and(|home| home.read(cx).stands_at() == At::Library);
         // the window is busy with the press that led here
         cx.defer(move |cx| {
             let _ = cx.update_window(window, |_, window, cx| {
                 let toast = Toast::done(answer.text);
+                let toast = if low { toast.place(Anchor::BottomCenter) } else { toast };
                 let toast = match answer.next {
                     Next::Nothing => toast,
                     Next::Folder(folder) => toast.action(words.show_folder(), move |_, cx| {
@@ -1062,7 +1077,7 @@ impl Desk {
         begin: impl FnOnce(&mut Self, &mut Context<'_, Self>) + 'static,
     ) {
         self.taking = true;
-        self.veil_files(true, cx);
+        self.veil(Slot::Files, true, cx);
         let desk = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = desk.update(cx, begin);
@@ -1073,20 +1088,31 @@ impl Desk {
     fn end_taking(&mut self, cx: &mut Context<'_, Self>) -> bool {
         let taking = std::mem::take(&mut self.taking);
         if taking {
-            self.veil_files(false, cx);
+            self.veil(Slot::Files, false, cx);
             self.raise(Slot::Files, cx);
+        }
+        if std::mem::take(&mut self.another) {
+            self.veil(Slot::Done, false, cx);
+            self.raise(Slot::Done, cx);
         }
         taking
     }
 
-    fn veil_files(&self, veiled: bool, cx: &mut Context<'_, Self>) {
+    /// The new video is there, and its window or its card takes the place of the one before.
+    fn replace_done(&mut self, cx: &mut Context<'_, Self>) {
+        if std::mem::take(&mut self.another) {
+            self.close(Slot::Done, cx);
+        }
+    }
+
+    fn veil(&self, slot: Slot, veiled: bool, cx: &mut Context<'_, Self>) {
         let own_windows = self.studio.read(cx).system().own_windows.clone();
-        let Some(window) = self.windows.get(&Slot::Files).copied() else { return };
+        let Some(window) = self.windows.get(&slot).copied() else { return };
         let desk = cx.weak_entity();
         // the press that led here may come from this very window
         cx.defer(move |cx| {
             // it may be over by now
-            if veiled && !desk.read_with(cx, |desk, _| desk.taking).unwrap_or_default() {
+            if veiled && !desk.read_with(cx, |desk, _| desk.taking || desk.another).unwrap_or_default() {
                 return;
             }
             if let Ok(Some(number)) = cx.update_window(window, |_, window, _| number(window)) {
@@ -1225,6 +1251,10 @@ impl Desk {
     }
 
     fn open_done(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        if is_gif(&path) {
+            self.studio.update(cx, |studio, cx| studio.show(&path, cx));
+            return;
+        }
         self.close(Slot::Done, cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open_titled(Slot::Done, Self::page(cx), cx, move |window, cx| {
@@ -1232,7 +1262,9 @@ impl Desk {
             cx.subscribe(&screen, move |_, event: &DoneEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
                     DoneEvent::RecordAnother => {
-                        desk.close(Slot::Done, cx);
+                        // it is there again when nothing comes of the new one
+                        desk.another = true;
+                        desk.veil(Slot::Done, true, cx);
                         desk.studio.update(cx, |studio, cx| studio.begin(Purpose::Video, cx));
                     }
                     DoneEvent::Edit(path) => {

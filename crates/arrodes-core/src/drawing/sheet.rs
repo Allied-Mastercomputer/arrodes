@@ -116,6 +116,12 @@ impl Sheet {
         }
     }
 
+    /// Whether the change that is going on has changed anything yet. Choosing and looking around is no change.
+    #[must_use]
+    pub fn is_changing(&self) -> bool {
+        self.before.as_ref().is_some_and(|before| *before != self.items)
+    }
+
     /// Gives up the change that is going on.
     pub fn give_up(&mut self) {
         if let Some(before) = self.before.take() {
@@ -209,6 +215,15 @@ impl Sheet {
                 }
             });
         });
+    }
+
+    /// Changes the marks as a part of the last step, so that both are taken back at once. A step that is undone by it is none.
+    pub fn amend<T>(&mut self, change: impl FnOnce(&mut Vec<Item>) -> T) -> T {
+        let result = change(&mut self.items);
+        if self.before.is_none() && self.past.back() == Some(&self.items) {
+            self.past.pop_back();
+        }
+        result
     }
 
     /// Changes what is chosen; what was drawn on a chosen picture goes with it.

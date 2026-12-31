@@ -390,7 +390,7 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
         return Toolbar::new().child(ToolbarNote::new(view.nothing_in_hand(words)));
     };
     let one = hand.sheet.only_chosen().map(|(_, mark)| mark);
-    let style = one.map_or(hand.style, |mark| mark.style);
+    let style = one.map_or_else(|| hand.next_style(), |mark| mark.style);
     let gap = Look::of(cx).density.inline_gap;
     let mut bar = div().flex().flex_none().items_center().gap(gap);
     let looks = about.looks(words);
@@ -636,7 +636,7 @@ pub fn all_colours(
 
 fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> FloatingCard {
     let hand = view.hand();
-    let style = hand.sheet.only_chosen().map_or(hand.style, |(_, mark)| mark.style);
+    let style = hand.sheet.only_chosen().map_or_else(|| hand.next_style(), |(_, mark)| mark.style);
     let one = hand.sheet.only_chosen().is_some();
     let now = colour(style.colour, 1.0);
     let part = |id: &'static str, name: &'static str, value: f32, most: f32, set: fn(&mut Hsla, f32)| {

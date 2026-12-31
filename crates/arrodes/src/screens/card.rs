@@ -10,6 +10,7 @@ use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::drawing::work::Work;
+use arrodes_core::library::is_gif;
 use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::project::SCREEN;
 use gpui_kit::{
@@ -499,7 +500,8 @@ impl ReplayCard {
             ],
             _ => vec![
                 small(words.copy(), "copy", Icon::Copy).on_click(copy),
-                small(words.watch_and_trim(), "watch", Icon::Play).on_click(watch),
+                small(if is_gif(&saved.path) { words.watch() } else { words.watch_and_trim() }, "watch", Icon::Play)
+                    .on_click(watch),
                 small(words.folder(), "folder", Icon::Folder).on_click(show),
             ],
         }

@@ -15,13 +15,11 @@ use arrodes_core::project::{Backing, Caption, Cut, Edit, Event, Happening, VeilL
 use arrodes_core::reshape::Block;
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Vec2};
 
-use crate::easel::{masked, paint};
+use crate::easel::{masked, paint, soften};
 use crate::mixer::{draw_halo, lay, make_face, make_keys, ring, Laid, CLICK_STAYS};
 
-/// The blocks that hide something, in pixels of the recording.
+/// The blocks that hide something are at least as large, in pixels of the recording.
 const BLOCK: u32 = 16;
-/// How far a blur reaches: far enough that no letter can be guessed.
-const BLUR: u32 = 14;
 /// How far the picture follows the pointer in one step of [`SMOOTH`] milliseconds.
 const FOLLOWS: f64 = 0.08;
 const SMOOTH: u64 = 16;
@@ -206,10 +204,13 @@ pub fn compose(
     for veil in hidden {
         let place = Cut { left: veil.left, top: veil.top, width: veil.width, height: veil.height };
         let picture = veiled.get_or_insert_with(|| screen.clone());
+        let place = kept(whole, Some(place));
+        // in large steps, so that the blocks stay as they are while something moves behind them
+        let block = || picture.block_that_hides(place, BLOCK).next_power_of_two();
         match veil.look {
-            VeilLook::Blocks => picture.pixelate(kept(whole, Some(place)), BLOCK),
-            VeilLook::Blur => picture.blur(kept(whole, Some(place)), BLUR),
-            VeilLook::Black => picture.cover(kept(whole, Some(place)), [0, 0, 0, 255]),
+            VeilLook::Blocks => picture.pixelate(place, block()),
+            VeilLook::Blur => soften(picture, place, block()),
+            VeilLook::Black => picture.cover(place, [0, 0, 0, 255]),
         }
     }
     let screen = veiled.as_ref().unwrap_or(screen);

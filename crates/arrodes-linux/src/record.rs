@@ -68,6 +68,8 @@ struct Chosen(Option<String>);
 /// What the interface switches while the recording runs, and what the recording tells back.
 struct Shared {
     extras: Mutex<Extras>,
+    /// The hotkeys of the app, which are not shown.
+    own_keys: Vec<String>,
     paused: AtomicBool,
     /// When the pause that goes on began.
     since: Mutex<Option<Instant>>,
@@ -508,6 +510,7 @@ fn listen(shared: Arc<Shared>) -> PortResult<Input> {
         match event {
             // nothing typed during a pause or while keys are not wanted may show up later: it may be a password
             Heard::Keys { .. } if !wanted.keys => {}
+            Heard::Keys { press, .. } if shared.own_keys.contains(&press.text) => {}
             Heard::Keys { press, .. } => {
                 if lock(&shared.mixer).takes(&press) {
                     let mut typed = lock(&typed);
@@ -555,6 +558,7 @@ impl Capture {
         let size = source.size;
         let shared = Arc::new(Shared {
             extras: Mutex::new(plan.extras),
+            own_keys: plan.own_keys.clone(),
             paused: AtomicBool::new(false),
             since: Mutex::default(),
             stop: AtomicBool::new(false),

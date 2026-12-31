@@ -137,7 +137,7 @@ pub struct DrawScreen {
     /// The typefaces of this machine, once they were asked for.
     families: Option<Vec<gpui_kit::SharedString>>,
     file: file::FileOf,
-    /// Something was changed since it was copied or saved, and whether the person was told.
+    /// Something was changed since it was saved, or handed over from the desktop, and whether the person was told.
     changed: bool,
     warned: bool,
     focus: FocusHandle,
@@ -296,6 +296,12 @@ impl DrawScreen {
         if std::mem::take(&mut self.stale) {
             self.inks.follow(&self.ground, &self.work.paints(&*self.writer), self.work.hand.is_busy());
         }
+    }
+
+    /// It is drawn anew, but nothing about the picture changed.
+    fn looked(&mut self, cx: &mut Context<'_, Self>) {
+        self.follow();
+        cx.notify();
     }
 
     /// After the ground itself changed: another colour, another size, the pointer.
@@ -509,7 +515,7 @@ impl DrawScreen {
         let opens = event.click_count == 2 && (chosen || self.work.hand.tool() == Tool::Choose);
         if opens && there.is_some_and(|id| self.work.hand.open_words(id)) {
             self.type_words(window, cx);
-            self.touched(cx);
+            self.looked(cx);
             return;
         }
         // a drag with Shift chooses several marks, as it does in a window
@@ -625,7 +631,11 @@ impl DrawScreen {
             None if self.work.hand.is_busy() => {
                 let (at, reach, writer) = (self.at(event.position), self.reach(cx), self.writer.clone());
                 self.work.hand.move_to(at, held(event.modifiers), reach, &*writer);
-                self.touched(cx);
+                if self.work.hand.sheet.is_changing() {
+                    self.touched(cx);
+                } else {
+                    self.looked(cx);
+                }
             }
             None => {}
         }
@@ -688,19 +698,26 @@ impl DrawScreen {
             let writer = self.writer.clone();
             self.work.hand.finish_typing(&*writer);
             window.focus(&self.focus, cx);
-            self.touched(cx);
+            self.keep_hand(cx);
+            self.looked(cx);
         }
     }
 
     // ---- what is in hand ----
 
     fn change_sheet(&mut self, change: impl FnOnce(&mut Work), cx: &mut Context<'_, Self>) {
-        let before = (self.work.whole(), self.work.ground());
+        let place = |work: &Work| (work.whole(), work.ground());
+        let rest = |work: &Work| (work.frame(), work.order(), work.is_numbered());
+        let (before, others, marks) = (place(&self.work), rest(&self.work), self.work.hand.sheet.items().to_vec());
         change(&mut self.work);
-        if (self.work.whole(), self.work.ground()) == before {
+        if place(&self.work) != before {
+            self.reground(cx);
+        } else if rest(&self.work) != others || self.work.hand.sheet.items() != marks {
             self.touched(cx);
         } else {
-            self.reground(cx);
+            // such as another colour for what is drawn next
+            self.keep_hand(cx);
+            self.looked(cx);
         }
     }
 
@@ -743,10 +760,11 @@ impl DrawScreen {
     }
 
     pub fn copy(&mut self, cx: &mut Context<'_, Self>) {
-        self.changed = false;
         if self.place == Place::Window {
+            // a copy is not a file: what was drawn is still lost when it is closed
             self.studio.update(cx, |studio, cx| studio.copy_work(&self.work, cx));
         } else {
+            self.changed = false;
             cx.emit(DrawEvent::Copy(self.work.clone()));
         }
     }
@@ -785,7 +803,8 @@ impl DrawScreen {
             cx.notify();
         } else if window.is_fullscreen() {
             window.toggle_fullscreen();
-        } else {
+        } else if self.place != Place::Window {
+            // a tab stays: one Escape too many is quickly pressed
             self.close(cx);
         }
     }

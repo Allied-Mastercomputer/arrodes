@@ -1,11 +1,12 @@
 //! The hand on a sheet: which tool it holds, and what a press, a drag and a release do with it. It knows nothing of the window.
 
+use am_tokens::window::INK;
 use kurbo::{Point, Rect, Vec2};
 
 use super::align::{snap_moved, snap_point, to_grid, Guide};
 use super::along::{carried, notes_on};
 use super::mark::{
-    block_at, block_between, ArrowLook, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style,
+    block_at, block_between, ArrowLook, Colour, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style,
     TextLook, WORDS_ROOM,
 };
 use super::scene::{sign_size, text_size, Writer};
@@ -67,6 +68,8 @@ pub struct Looks {
     pub shape: ShapeTool,
     pub arrow: ArrowLook,
     pub pen: PenTool,
+    /// The highlighter has a colour of its own, as one that is held in the hand.
+    pub highlighter: Colour,
     pub text: TextLook,
     pub sign: SignTool,
     pub emoji: String,
@@ -80,6 +83,7 @@ impl Default for Looks {
             shape: ShapeTool::Shape(ShapeLook::default()),
             arrow: ArrowLook::default(),
             pen: PenTool::default(),
+            highlighter: Colour::of(INK.pen_yellow),
             text: TextLook::default(),
             sign: SignTool::default(),
             emoji: "👀".to_owned(),
@@ -355,7 +359,7 @@ impl Hand {
             Tool::Pen => {
                 self.sheet.begin();
                 let highlighter = self.looks.pen == PenTool::Highlighter;
-                let id = self.sheet.add(Mark::new(Kind::Pen { highlighter, points: vec![at] }, self.style));
+                let id = self.sheet.add(Mark::new(Kind::Pen { highlighter, points: vec![at] }, self.next_style()));
                 self.sheet.choose([]);
                 self.hold = Some(Hold::Pen { id });
             }
@@ -639,9 +643,29 @@ impl Hand {
 
     // ---- what is in hand ----
 
+    /// How the mark looks that is drawn next.
+    #[must_use]
+    pub fn next_style(&self) -> Style {
+        if self.highlights() {
+            Style { colour: self.looks.highlighter, ..self.style }
+        } else {
+            self.style
+        }
+    }
+
+    fn highlights(&self) -> bool {
+        self.tool == Tool::Pen && self.looks.pen == PenTool::Highlighter
+    }
+
     /// Gives what is chosen another look, or the next mark when nothing is.
     pub fn restyle(&mut self, change: impl Fn(&mut Style), writer: &dyn Writer) {
-        change(&mut self.style);
+        let mut next = self.next_style();
+        change(&mut next);
+        if self.highlights() {
+            self.looks.highlighter = next.colour;
+            next.colour = self.style.colour;
+        }
+        self.style = next;
         self.sheet.change_chosen(|mark| {
             let mut mark = mark.clone();
             let before = mark.style;
@@ -947,6 +971,19 @@ mod tests {
         assert!(hand.escape(&Even), "the choice");
         assert!(hand.escape(&Even), "the tool");
         assert!(!hand.escape(&Even));
+    }
+
+    #[test]
+    fn the_highlighter_keeps_a_colour_of_its_own() {
+        let mut hand = Hand::default();
+        hand.take(Tool::Pen, &Even);
+        let pen = hand.next_style().colour;
+        hand.looks.pen = PenTool::Highlighter;
+        assert_ne!(hand.next_style().colour, pen);
+        hand.restyle(|style| style.colour = Colour([9, 9, 9]), &Even);
+        assert_eq!(hand.next_style().colour, Colour([9, 9, 9]));
+        hand.looks.pen = PenTool::Pen;
+        assert_eq!(hand.next_style().colour, pen);
     }
 
     #[test]

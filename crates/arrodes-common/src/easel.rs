@@ -162,22 +162,28 @@ fn pixels_of(rect: Rect, picture: &Bitmap) -> Option<Area> {
     all_pixels_of(rect).within(picture.bounds())
 }
 
-/// Makes a place unreadable: only one colour of every block is kept. For the soft look those few colours are spread smoothly, so
-/// nothing more can be read from it than from the blocks.
+/// Makes a place unreadable, whatever is written there: a wish for finer blocks counts only as far as they hide it.
 fn hide(picture: &mut Bitmap, area: Rect, look: HideLook, grain: f64) {
     let Some(area) = pixels_of(area, picture) else { return };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "some ten pixels")]
     let grain = grain.clamp(GRAIN_ROOM.0, GRAIN_ROOM.1).round() as u32;
-    if look != HideLook::Blur {
-        picture.pixelate(area, grain);
-        return;
+    let block = picture.block_that_hides(area, grain);
+    if look == HideLook::Blur {
+        soften(picture, area, block);
+    } else {
+        picture.pixelate(area, block);
     }
+}
+
+/// Only one colour of every block is kept, and those few colours are spread smoothly, so nothing more can be read from it than from
+/// the blocks.
+pub fn soften(picture: &mut Bitmap, area: Area, block: u32) {
     let Some(part) = picture.crop(area) else { return };
-    let few = part.scaled(area.width.div_ceil(grain), area.height.div_ceil(grain));
+    let few = part.scaled(area.width.div_ceil(block), area.height.div_ceil(block));
     let (width, height) = (f64::from(area.width), f64::from(area.height));
     let place = Affine::translate((f64::from(area.left), f64::from(area.top)));
     // blocks below it: at the edge the smooth picture is half see-through
-    picture.pixelate(area, grain);
+    picture.pixelate(area, block);
     put(picture, &few, place * Affine::scale_non_uniform(width, height), 1.0, None);
 }
 

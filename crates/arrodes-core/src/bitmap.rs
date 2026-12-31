@@ -228,16 +228,29 @@ impl Bitmap {
         self.put(&Self::filled(area.width, area.height, colour), area.left, area.top);
     }
 
-    /// Blurs a part. Three soft passes look like one made by a lens, and nothing of the part can be read back.
-    pub fn blur(&mut self, area: Area, reach: u32) {
-        let Some(area) = area.within(self.bounds()) else { return };
-        let Some(mut part) = self.crop(area) else { return };
-        let (width, height) = (area.width as usize, area.height as usize);
-        for _ in 0..3 {
-            soften(part.bgra_mut(), (width, height), 4, width * 4, reach as usize);
-            soften(part.bgra_mut(), (height, width), width * 4, 4, reach as usize);
+    /// How large the blocks have to be so that no writing in `area` can be read behind them, and never smaller than `wanted`.
+    /// Letters are guessed from blocks of up to 0.4 of their height; twice that is on the safe side.
+    #[must_use]
+    pub fn block_that_hides(&self, area: Area, wanted: u32) -> u32 {
+        let height = self.tallest_writing(area);
+        if height == 0 {
+            wanted
+        } else {
+            wanted.max((height * 4).div_ceil(5) + wanted / 2)
         }
-        self.put(&part, area.left, area.top);
+    }
+
+    /// The height of the largest line of writing in a part: the most rows below each other that cross at least one stroke. A part
+    /// that has no quiet row, such as a photo, is taken for one large line.
+    fn tallest_writing(&self, area: Area) -> u32 {
+        let Some(area) = area.within(self.bounds()) else { return 0 };
+        let (left, top) = (area.left.unsigned_abs(), area.top.unsigned_abs());
+        let (mut tallest, mut rows) = (0, 0);
+        for y in top..top + area.height {
+            rows = if crosses_a_stroke(self.row(y, left, area.width).as_chunks::<4>().0) { rows + 1 } else { 0 };
+            tallest = tallest.max(rows);
+        }
+        tallest
     }
 
     /// Hides what is inside `area` behind blocks of `block` pixels, each one colour. The original cannot be read back.
@@ -263,23 +276,21 @@ impl Bitmap {
     }
 }
 
-/// Every point of a line becomes the middle of those around it. `step` leads to the next point of a line, `next` to the next line.
-fn soften(bytes: &mut [u8], (long, lines): (usize, usize), step: usize, next: usize, reach: usize) {
-    let mut before = vec![0_u32; long];
-    for line in 0..lines {
-        for channel in 0..4 {
-            let at = |i: usize| line * next + i * step + channel;
-            before.iter_mut().enumerate().for_each(|(i, value)| *value = u32::from(bytes[at(i)]));
-            let edge = |i: isize| before[i.clamp(0, long.cast_signed() - 1).cast_unsigned()];
-            let reach = reach.cast_signed();
-            let count = u32::try_from(reach * 2 + 1).unwrap_or(1);
-            let mut sum: u32 = (-reach..=reach).map(edge).sum();
-            for i in 0..long {
-                bytes[at(i)] = u8::try_from(sum / count).unwrap_or(u8::MAX);
-                sum = sum + edge(i.cast_signed() + reach + 1) - edge(i.cast_signed() - reach);
-            }
+/// Whether the colour changes and changes again along a row, as at both sides of a stroke. Points are compared with the second one
+/// before them, so that the soft edges of small letters count as well.
+fn crosses_a_stroke(row: &[[u8; 4]]) -> bool {
+    const CLEAR: i32 = 20;
+    let (mut edges, mut before) = (0, 0);
+    for (old, new) in row.iter().zip(row.iter().skip(2)) {
+        let steps = (0..3).map(|channel| i32::from(new[channel]) - i32::from(old[channel]));
+        let step = steps.max_by_key(|step| step.abs()).unwrap_or_default();
+        let way = if step.abs() < CLEAR { 0 } else { step.signum() };
+        if way != 0 && way != before {
+            edges += 1;
         }
+        before = way;
     }
+    edges > 1
 }
 
 /// How many bytes one row takes in a picture of `bytes` bytes that a decoder made. It works in blocks of 16 points, so a row can be
@@ -391,17 +402,6 @@ mod tests {
     }
 
     #[test]
-    fn a_blur_stays_in_its_part_and_mixes_what_is_there() {
-        let mut picture = Bitmap::filled(40, 20, [0, 0, 0, 255]);
-        picture.cover(Area { left: 20, top: 0, width: 20, height: 20 }, [255, 255, 255, 255]);
-        let at = |picture: &Bitmap, x: usize| picture.bgra()[(10 * 40 + x) * 4];
-        picture.blur(Area { left: 10, top: 0, width: 20, height: 20 }, 4);
-        assert_eq!((at(&picture, 9), at(&picture, 31)), (0, 255), "outside of it nothing changes");
-        assert!(at(&picture, 18) > 0 && at(&picture, 21) < 255);
-        assert_eq!(picture.bgra()[(10 * 40 + 20) * 4 + 3], 255, "it does not become clear");
-    }
-
-    #[test]
     fn a_decoder_may_make_longer_rows_than_are_seen() {
         assert_eq!(row_length(1210 * 808 * 4, 1210, 808), 1210 * 4);
         assert_eq!(row_length(1216 * 816 * 4, 1210, 808), 1216 * 4);
@@ -444,6 +444,21 @@ mod tests {
     fn a_fitted_picture_keeps_its_proportions() {
         assert_eq!(fit_into((1920, 1080), (320, 320)), (320, 180));
         assert_eq!(fit_into((100, 50), (400, 400)), (100, 50));
+    }
+
+    #[test]
+    fn the_blocks_grow_with_the_writing_they_hide() {
+        let whole = Area { left: 0, top: 0, width: 200, height: 100 };
+        let written = |height: u32| {
+            let mut picture = Bitmap::filled(200, 100, [255; 4]);
+            for stroke in 0..8 {
+                picture.cover(Area { left: 20 + stroke * 20, top: 20, width: 2, height }, [40, 40, 40, 255]);
+            }
+            picture.block_that_hides(whole, 12)
+        };
+        assert_eq!((written(10), written(40)), (14, 38));
+        assert_eq!(Bitmap::filled(200, 100, [255; 4]).block_that_hides(whole, 12), 12, "nothing is written there");
+        assert_eq!(halves().block_that_hides(whole, 12), 12, "the side of a panel is no letter");
     }
 
     #[test]

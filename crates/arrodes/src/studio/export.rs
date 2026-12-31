@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arrodes_core::export::ExportPlan;
+use arrodes_core::export::{Choice, ExportPlan, Format};
+use arrodes_core::library::{kind_of_file, Kind};
 use arrodes_core::port::POLL;
 use arrodes_core::project::Project;
 use gpui_kit::Context;
@@ -77,7 +78,13 @@ impl Studio {
         let state = Some(Export::Running { part: 0.0, left: None });
         self.export = Exporting { state, of: folder.clone(), stop: stop.clone() };
         cx.emit(StudioEvent::ExportChanged);
-        let (system, to) = (self.system.clone(), self.new_path_in(into, plan.format.extension()));
+        let ending = plan.format.extension();
+        // what is made of a finished video is called like it; the window in front now has nothing to do with it
+        let to = match folder.file_stem().filter(|_| kind_of_file(&folder) == Some(Kind::Video)) {
+            Some(name) => self.path_named(into, &name.to_string_lossy(), ending),
+            None => self.new_path_in(into, ending),
+        };
+        let system = self.system.clone();
         let (tell, stopped, begun) = (told.clone(), stop, Instant::now());
         let job = move || {
             let hear = |part: f32| {
@@ -125,6 +132,21 @@ impl Studio {
             }
         })
         .detach();
+    }
+
+    /// Makes a GIF of a whole video, beside it.
+    pub fn make_gif(&mut self, video: PathBuf, cx: &mut Context<'_, Self>) {
+        const LEAST: u32 = 16;
+        self.read_film(video.clone(), 1, LEAST, cx, move |studio, read, cx| {
+            let Some((film, _)) = read else { return };
+            let (size, fps) = ((film.width, film.height), studio.settings().fps);
+            let mut choice = Choice::new(film.length, size, studio.settings().limit(), false, fps);
+            choice.format = Format::Gif;
+            let Some(plan) = choice.plan() else { return };
+            let length = u64::try_from(film.length.as_millis()).unwrap_or(u64::MAX);
+            let project = Project::of_video(video.clone(), size, fps, length);
+            studio.export_edited(video, project, plan, None, cx);
+        });
     }
 
     pub fn stop_export(&mut self, cx: &mut Context<'_, Self>) {

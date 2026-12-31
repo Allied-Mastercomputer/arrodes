@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         extras,
         keys_place: KeysPlace::default(),
         keys_look: KeysLook::default(),
+        own_keys: Vec::new(),
         microphone: None,
         theme: String::new(),
         appearance: Appearance::default(),

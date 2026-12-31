@@ -693,7 +693,10 @@ impl PreferencesScreen {
             .icon(Icon::Camera),
             Self::choice("naming", words.file_names(), &names, s.naming, |s, v| s.naming = v, cx)
                 .icon(Icon::Text)
-                .detail(crate::clock::stamp()),
+                .detail(match s.naming {
+                    Naming::Time => crate::clock::stamp(),
+                    Naming::WindowAndTime => format!("{} {}", words.a_window_name(), crate::clock::stamp()),
+                }),
         ];
         let kinds = [
             Self::choice(

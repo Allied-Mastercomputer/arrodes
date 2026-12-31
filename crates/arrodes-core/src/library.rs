@@ -81,6 +81,12 @@ pub fn kind_of_file(path: &Path) -> Option<Kind> {
     }
 }
 
+/// Whether a file is a moving picture without sound. It is made to be sent, and any program shows it; it is not cut again.
+#[must_use]
+pub fn is_gif(path: &Path) -> bool {
+    path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("gif"))
+}
+
 /// What to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {

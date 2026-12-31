@@ -276,9 +276,9 @@ fn trim_and_send_a_video(cx: &mut TestAppContext) {
     user.got(&["copy files gif"]);
     user.lets_the_answer_go(Slot::Done);
     user.presses(Slot::Done, "Folder");
-    user.got(&["show videos"]);
+    user.got(&["reveal gif"]);
     user.presses(Slot::Done, "Record another");
-    user.sees(&["Home", "Pick(1)"]);
+    user.sees(&["Done", "Home", "Pick(1)"]);
 }
 
 #[gpui_kit::test]
@@ -1156,7 +1156,8 @@ fn a_damaged_video_does_not_keep_the_person_waiting(cx: &mut TestAppContext) {
     user.sees(&["Done", "Home", "Notice"]);
     assert!(!user.can_press(Slot::Done, "Copied"));
     user.presses(Slot::Done, "Record another");
-    user.sees(&["Home", "Notice", "Pick(1)"]);
+    // the one before waits unseen
+    user.sees(&["Done", "Home", "Notice", "Pick(1)"]);
 }
 
 #[gpui_kit::test]
@@ -2051,7 +2052,7 @@ fn the_keys_everybody_knows(cx: &mut TestAppContext) {
     user.presses(Slot::Home, "Library");
     user.types(Slot::Home, "delete");
     assert_eq!(count(&mut user), 2, "nothing was chosen");
-    user.types(Slot::Home, "ctrl-a delete delete");
+    user.types(Slot::Home, "ctrl-a delete enter");
     assert_eq!(count(&mut user), 0);
     user.presses(Slot::Home, "Undo");
     assert_eq!(count(&mut user), 2);
@@ -2757,8 +2758,16 @@ fn join_pictures_in_every_way(cx: &mut TestAppContext) {
     user.presses(Slot::Drawing(1), "Dark");
     user.presses(Slot::Drawing(1), "Layers");
     assert!(user.can_press(Slot::Drawing(1), "Picture 2"));
+    // nothing in the panel moves when a picture is chosen
+    let ways = ["Side by side", "Stacked", "Rows and columns", "In steps, one over the other"];
+    user.presses(Slot::Drawing(1), "Sheet");
+    user.types(Slot::Drawing(1), "escape");
+    let before = ways.map(|way| user.finds(Slot::Drawing(1), way));
+    user.presses(Slot::Drawing(1), "Layers");
     user.presses(Slot::Drawing(1), "Picture 1");
     user.presses(Slot::Drawing(1), "Sheet");
+    assert_eq!(ways.map(|way| user.finds(Slot::Drawing(1), way)), before);
+    assert!(before.iter().all(Option::is_some));
     user.presses(Slot::Drawing(1), "Turn right");
     user.presses(Slot::Drawing(1), "Undo");
     user.machine.did();
@@ -3130,6 +3139,27 @@ fn files_are_chosen_as_in_a_folder(cx: &mut TestAppContext) {
     let last = ["one", "two", "three"].into_iter().find(|name| ![&first[0], &second[0]].contains(&&(*name).to_owned()));
     user.presses_with(Slot::Home, last.unwrap(), gpui_kit::Modifiers::shift());
     assert_eq!(chosen(&mut user).len(), 3);
+    // what went to the bin comes back with the usual keys
+    user.types(Slot::Home, "home");
+    user.types(Slot::Home, "delete");
+    let count = |user: &mut User<'_>| user.studio.read_with(user.cx, |studio, _| studio.entries().len());
+    assert_eq!(count(&mut user), 2);
+    user.types(Slot::Home, "ctrl-z");
+    assert_eq!(count(&mut user), 3);
+    // Escape gives the search up
+    user.types(Slot::Home, "ctrl-f");
+    user.writes(Slot::Home, "two");
+    assert!(!user.can_press(Slot::Home, "one"));
+    user.types(Slot::Home, "escape");
+    assert!(user.can_press(Slot::Home, "one"));
+    user.types(Slot::Home, "enter");
+    user.types(Slot::Home, "ctrl-a");
+    assert_eq!(chosen(&mut user).len(), 3);
+    // Enter answers the question, and does not press the file behind it
+    user.types(Slot::Home, "delete");
+    user.types(Slot::Home, "enter");
+    let left = user.studio.read_with(user.cx, |studio, _| studio.entries().len());
+    assert_eq!((left, chosen(&mut user).len()), (0, 0));
 }
 
 /// A picture that is pressed twice in its folder is opened by the app that runs, and no main window comes with it.
@@ -3319,6 +3349,66 @@ fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
     }
 }
 
+/// Looking around in a picture is no change of it, and one Escape too many closes nothing.
+#[gpui_kit::test]
+fn a_picture_that_is_only_looked_at_is_not_changed(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-looked-at", cx, nothing_wrong);
+    user.has_a_picture();
+    let path = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    user.presses(Slot::Card, "Close the card");
+    user.studio.update(user.cx, |studio, cx| studio.open_picture(path, cx));
+    user.settle();
+    let drawing = Slot::Drawing(1);
+    user.drags(drawing, (400.0, 300.0), (500.0, 380.0));
+    user.types(drawing, "r");
+    user.types(drawing, "escape escape escape");
+    user.sees(&["Drawing(1)", "Home"]);
+    user.types(drawing, "ctrl-w");
+    user.sees(&["Home"]);
+}
+
+/// Another recording was begun and given up: the video that was being cut is still there, as it was.
+#[gpui_kit::test]
+fn what_was_being_cut_waits_for_another_recording(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-another", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.presses(Slot::Done, "GIF");
+    user.machine.did();
+    // the button that was pressed last does not take the space bar
+    user.types(Slot::Done, "space");
+    user.got(&["play from 0 s"]);
+    user.types(Slot::Done, "space");
+    user.presses(Slot::Done, "Record another");
+    user.types(PICK, "escape");
+    assert!(user.can_press(Slot::Done, "Copy the GIF"), "it is as it was left");
+    user.presses(Slot::Done, "Record another");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    assert!(user.can_press(Slot::Done, "Copy the video"), "the new one is there");
+}
+
+/// Whoever wants GIFs gets one without another step, and keeps the video as well.
+#[gpui_kit::test]
+fn a_recording_becomes_a_gif_when_that_is_wanted(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-gif-wanted", cx, nothing_wrong);
+    let change =
+        |settings: &mut arrodes_core::settings::Settings| (settings.gif, settings.card_after_video) = (true, true);
+    user.studio.update(user.cx, |studio, cx| studio.change_settings(change, cx));
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.settle();
+    user.waits(1);
+    user.machine.did();
+    user.presses(Slot::Replay, "Copy");
+    user.got(&["copy files gif"]);
+}
+
 /// Whatever is in hand, no button of the bar lies under another one, in any language and at the widths where it folds.
 #[gpui_kit::test]
 fn the_bar_has_room_for_whatever_is_in_hand(cx: &mut TestAppContext) {
@@ -3483,6 +3573,8 @@ fn a_new_sheet_is_not_lost_by_closing_it(cx: &mut TestAppContext) {
     user.presses(Slot::Drawing(1), "Everything about this mark");
     user.presses(Slot::Drawing(1), "dashed");
     user.presses(Slot::Drawing(1), "In front of the others");
+    // a copy is no file, so closing it still asks
+    user.presses(Slot::Drawing(1), "Copy");
     user.presses(Slot::Drawing(1), "window-close");
     user.presses(Slot::Drawing(1), "Cancel");
     user.sees(&["Drawing(1)", "Home"]);

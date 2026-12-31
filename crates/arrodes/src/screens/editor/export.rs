@@ -50,6 +50,9 @@ impl EditorScreen {
         let length = arrodes_core::project::time(self.length());
         let mut choice = Choice::new(length, Self::kept(film), settings.limit(), settings.fit_limit, film.project.fps);
         choice.cap_rate(film.project.fps);
+        if settings.gif {
+            choice.format = Format::Gif;
+        }
         // parts that were cut out take their share with them, and so does what is outside of the frame
         let kept = u128::from(self.length()) * 1000 / u128::from(film.project.length.max(1));
         choice.weighs(u64::try_from(u128::from(film.bytes) * kept / 1000).unwrap_or(u64::MAX));

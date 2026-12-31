@@ -79,6 +79,7 @@ words! {
     copy: "Chép", "Copy";
     copied: "Đã chép", "Copied";
     undo: "Lấy lại", "Undo";
+    put_back: "Đã đưa lại", "Put back";
     copied_text: "Đã chép chữ. Bấm Lưu để có ảnh từng bước", "Text copied. Save it to have the pictures";
     drop_changes: "Chưa lưu bản đã chỉnh. Đóng luôn?", "The changed version is not saved. Close anyway?";
     close_anyway: "Đóng", "Close";
@@ -126,6 +127,7 @@ words! {
     bottom_left: "Dưới, trái", "Bottom, left";
     bottom_right: "Dưới, phải", "Bottom, right";
     name_time: "Ngày giờ", "Date and time";
+    a_window_name: "Tên cửa sổ", "Window name";
     name_window: "Tên cửa sổ + giờ", "Window name + time";
     throw_away: "Tự xóa file cũ", "Delete old files";
     throw_away_hint: "Chỉ xóa file do Arrodes tạo, và nằm trong thùng rác", "Only files made by Arrodes; they go to the bin";

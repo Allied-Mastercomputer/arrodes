@@ -189,7 +189,18 @@ impl FilesScreen {
             self.files.remove(self.chosen);
         }
         self.files.push(opened);
+        self.tell_names(cx);
         self.turn_to(self.files.len() - 1, cx);
+    }
+
+    /// Every drawing knows the name on its tab, under which it is saved when it has no other.
+    fn tell_names(&self, cx: &mut Context<'_, Self>) {
+        let (names, others) = (self.names(self.studio.read(cx).words(), cx), self.files.len() > 1);
+        for (opened, name) in self.files.iter().zip(names) {
+            if let View::Picture(_, screen) = &opened.view {
+                screen.update(cx, |screen, _| screen.is_called(name, others));
+            }
+        }
     }
 
     fn shows(view: &View, new: &NewFile, cx: &App) -> bool {
@@ -280,12 +291,8 @@ impl FilesScreen {
         }
         match view {
             View::Picture(_, screen) => {
-                let name = self.names(self.studio.read(cx).words(), cx).swap_remove(index);
-                let others = self.files.len() > 1;
-                screen.update(cx, |screen, cx| {
-                    screen.is_called(name, others);
-                    screen.close(cx);
-                });
+                self.tell_names(cx);
+                screen.update(cx, DrawScreen::close);
             }
             View::Video(screen) => screen.update(cx, EditorScreen::close),
         }

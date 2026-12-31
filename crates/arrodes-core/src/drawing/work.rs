@@ -408,7 +408,7 @@ impl Work {
             return;
         };
         if order.way == Way::Free {
-            self.arrange();
+            self.settle();
             return;
         }
         // a press only chooses it, and a hand is never quite still: it stays where the chosen way puts it
@@ -422,13 +422,13 @@ impl Work {
                 && near(place.x1, bounds.x1)
                 && near(place.y1, bounds.y1)
         }) {
-            self.arrange();
+            self.settle();
             return;
         }
         if let Some(other) = picture_under(self.hand.sheet.items(), bounds.center(), id) {
             // from where all stood before the drag: over the other picture nobody could tell any more what was drawn on which
             let before = self.hand.sheet.before_the_last_step().map(<[Item]>::to_vec);
-            self.hand.sheet.rearrange(|items| {
+            self.hand.sheet.amend(|items| {
                 if let Some(before) = before.filter(|before| before.len() == items.len()) {
                     *items = before;
                 }
@@ -439,7 +439,14 @@ impl Work {
         } else {
             order.way = Way::Free;
         }
-        self.arrange();
+        self.settle();
+    }
+
+    /// Arranges the pictures as the end of a drag.
+    fn settle(&mut self) {
+        let Base::Sheet { order, .. } = self.base else { return };
+        self.size = self.hand.sheet.amend(|items| arrange(items, order));
+        self.frame = self.size.to_rect();
     }
 
     /// The picture that would change places with this one if it were let go now.
@@ -701,6 +708,21 @@ mod tests {
         work.set_order(Order { way: Way::Grid, ..Order::default() });
         let after = work.hand.sheet.get(first).unwrap().bounds();
         assert!(after.height() > after.width() && after.contains(work.hand.sheet.get(note).unwrap().bounds().center()));
+    }
+
+    #[test]
+    fn two_pictures_that_changed_places_go_back_in_one_step() {
+        let mut work = Work::of_picture(picture(300, 200));
+        work.add_picture(picture(100, 200));
+        work.set_order(Order { way: Way::Row, ..Order::default() });
+        let before = work.hand.sheet.items().to_vec();
+        let [first, second] = [0, 1].map(|at| before[at].id);
+        let there = before[1].mark.bounds().center() - before[0].mark.bounds().center();
+        work.hand.sheet.change(first, |mark| mark.moved(there));
+        work.dropped(first);
+        assert_eq!(work.hand.sheet.items()[0].id, second, "they changed places");
+        work.undo();
+        assert_eq!(work.hand.sheet.items(), before);
     }
 
     #[test]
