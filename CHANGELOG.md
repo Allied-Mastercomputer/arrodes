@@ -10,6 +10,9 @@ part gets its number and its date.
 
 Known faults: #9
 
+### Fixed
+- Home, the arrows, Delete and Pause have their own names in a video when another program sends them ([1195f32](https://github.com/Allied-Mastercomputer/arrodes/commit/1195f32))
+
 ## [0.4.0] - 2026-12-31
 
 The first version given out since 0.2.3. This is what is new since then; the versions below have every change.
