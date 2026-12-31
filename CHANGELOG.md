@@ -10,6 +10,9 @@ part gets its number and its date.
 
 Known faults: #2
 
+### Fixed
+- The chosen tab stays in sight when the window is made narrower
+
 ## [0.3.12] - 2026-12-31
 
 ### Fixed

@@ -10,8 +10,8 @@ publish = false
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-allied-gpui = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.29.1" }
-am-tokens = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.29.1" }
+allied-gpui = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.29.2" }
+am-tokens = { git = "https://github.com/Allied-Mastercomputer/roselle", tag = "v0.29.2" }
 arrodes-common = { path = "crates/arrodes-common" }
 arrodes-core = { path = "crates/arrodes-core" }
 arrodes-linux = { path = "crates/arrodes-linux" }
