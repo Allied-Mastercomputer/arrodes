@@ -10,6 +10,13 @@ part gets its number and its date.
 
 Known faults: #2
 
+## [0.3.12] - 2026-12-31
+
+### Fixed
+- Everything about a mark stands beside the picture again and covers none of it, and the size of the line stays in the bar ([46c7ac7](https://github.com/Allied-Mastercomputer/arrodes/commit/46c7ac7))
+- All nine colours to fill a shape with are seen ([46c7ac7](https://github.com/Allied-Mastercomputer/arrodes/commit/46c7ac7))
+- The question about pictures that are not saved keeps its answers in sight, however many pictures there are ([46c7ac7](https://github.com/Allied-Mastercomputer/arrodes/commit/46c7ac7))
+
 ## [0.3.11] - 2026-12-31
 
 ### Added
@@ -170,7 +177,8 @@ Known faults: #2
 
 The first version.
 
-[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/cffc9a4...main
+[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/46c7ac7...main
+[0.3.12]: https://github.com/Allied-Mastercomputer/arrodes/compare/cffc9a4...46c7ac7
 [0.3.11]: https://github.com/Allied-Mastercomputer/arrodes/compare/459de53...cffc9a4
 [0.3.10]: https://github.com/Allied-Mastercomputer/arrodes/compare/301a8c4...459de53
 [0.3.9]: https://github.com/Allied-Mastercomputer/arrodes/compare/012778f...301a8c4
