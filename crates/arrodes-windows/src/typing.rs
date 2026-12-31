@@ -1,7 +1,7 @@
 //! The keys no window is told of, heard while a new hotkey is typed: Windows says nothing of a press of Print Screen to a window,
 //! and the interface knows no keys for sound and the like. Many keyboards have all of them behind Fn.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
@@ -53,12 +53,25 @@ const FIRST_TO_KEEP_IT: u32 = 22000;
 thread_local! {
     /// The hook is a plain function and cannot carry anything, so the way to the interface stands here.
     static TELL: RefCell<Option<mpsc::Sender<Typed>>> = const { RefCell::new(None) };
+    static WANTED: Cell<Wanted> = const { Cell::new(Wanted::NewHotkey) };
+    /// Print Screen was kept from the system, and is not let go of yet.
+    static KEPT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A key, and what was held with it.
 pub type Typed = (Held, &'static str);
 
-/// Listens for as long as it lives, and only while a window of this app has the keyboard.
+/// Which keys are heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// All of them, while a window of this app has the keyboard.
+    NewHotkey,
+    /// Print Screen alone, in every program. Windows can go on opening its snipping tool until the next sign-in although its setting
+    /// says otherwise, so the key is taken before it comes there.
+    PrintScreen,
+}
+
+/// Listens for as long as it lives.
 pub struct Typing {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
@@ -66,12 +79,13 @@ pub struct Typing {
 }
 
 impl Typing {
-    pub fn listen() -> PortResult<Self> {
+    pub fn listen(wanted: Wanted) -> PortResult<Self> {
         let failed = |e: String| PortError::Failed { what: "keys", why: e };
         let (tell, typed) = mpsc::channel();
         let (ready, started) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             TELL.set(Some(tell));
+            WANTED.set(wanted);
             // SAFETY: the hook lives on this thread, which runs the message loop it needs, and is removed before it ends.
             unsafe {
                 let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0);
@@ -120,10 +134,37 @@ fn is_ours() -> bool {
     }
 }
 
+/// Tells of Print Screen when it is pressed by itself. True for what the system is not to hear: the press, what a held key repeats, and
+/// the release.
+fn keeps_print_screen(key: &KBDLLHOOKSTRUCT, what: WPARAM) -> bool {
+    if key.vkCode != u32::from(VK_SNAPSHOT.0) {
+        return false;
+    }
+    if !matches!(u32::try_from(what.0), Ok(WM_KEYDOWN | WM_SYSKEYDOWN)) {
+        return KEPT.replace(false);
+    }
+    if KEPT.get() {
+        return true;
+    }
+    if [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().any(is_down) {
+        return false;
+    }
+    KEPT.set(true);
+    TELL.with_borrow(|tell| tell.as_ref().map(|tell| tell.send((Held::default(), "printscreen"))));
+    true
+}
+
 unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESULT {
     if code >= 0 {
         // SAFETY: for this hook and a code of 0 or more, Windows passes a KBDLLHOOKSTRUCT.
         let key = unsafe { *(data.0 as *const KBDLLHOOKSTRUCT) };
+        if WANTED.get() == Wanted::PrintScreen {
+            if keeps_print_screen(&key, what) {
+                return LRESULT(1);
+            }
+            // SAFETY: every other key goes on.
+            return unsafe { CallNextHookEx(None, code, what, data) };
+        }
         let known = KEYS.iter().find(|(code, _)| u32::from(code.0) == key.vkCode);
         if let Some((_, name)) = known.filter(|_| is_ours()) {
             if matches!(u32::try_from(what.0), Ok(WM_KEYDOWN | WM_SYSKEYDOWN)) {

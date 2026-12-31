@@ -8,7 +8,7 @@ use arrodes_common::layers;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::drawing::work::Work;
-use arrodes_core::library::is_layered;
+use arrodes_core::library::{is_layered, is_unsaved};
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{Files, PortError, PortResult};
 use windows::core::{w, HSTRING, PCWSTR};
@@ -19,13 +19,14 @@ use windows::Win32::System::Com::{
     COINIT_DISABLE_OLE1DDE,
 };
 use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, CLSID_DragDropHelper, IDragSourceHelper, ILCreateFromPathW, ILFree,
+    BHID_DataObject, CLSID_DragDropHelper, IDragSourceHelper, ILCreateFromPathW, ILFree, SHChangeNotify,
     SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteExW,
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SEE_MASK_FLAG_NO_UI,
-    SEE_MASK_NOASYNC, SHDRAGIMAGE, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
+    SEE_MASK_NOASYNC, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHDRAGIMAGE, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, SendMessageW, ASFW_ANY, SW_SHOWNORMAL, WM_LBUTTONUP,
@@ -127,6 +128,29 @@ pub struct Explorer {
     pub writer: Arc<dyn Writer>,
 }
 
+/// Tells the system, for this person only, that drawings with their layers are opened by this program. It is told anew at every
+/// save, as the program may have been moved since.
+fn open_layers_here() -> std::io::Result<()> {
+    let program = std::env::current_exe()?;
+    let command = format!("\"{}\" \"%1\"", program.display());
+    let keys = [
+        (w!("Software\\Classes\\.arrodes"), "Arrodes.Drawing".to_owned()),
+        (w!("Software\\Classes\\Arrodes.Drawing"), "Arrodes".to_owned()),
+        (w!("Software\\Classes\\Arrodes.Drawing\\shell\\open\\command"), command),
+    ];
+    for (key, text) in keys {
+        let text = HSTRING::from(text);
+        let bytes = u32::try_from((text.len() + 1) * 2).unwrap_or_default();
+        // SAFETY: the texts are alive for the call, and the length is that of the text with its closing zero.
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, None, REG_SZ.0, Some(text.as_ptr().cast()), bytes) }
+            .ok()
+            .map_err(std::io::Error::other)?;
+    }
+    // SAFETY: nothing is passed; the desktop only looks at the kinds of files again.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    Ok(())
+}
+
 impl Files for Explorer {
     fn save_picture(&self, picture: &Bitmap, path: &Path) -> PortResult<()> {
         // a JPEG knows no clear places
@@ -150,7 +174,14 @@ impl Files for Explorer {
     }
 
     fn save_layers(&self, work: &Work, path: &Path) -> PortResult<()> {
-        layers::save(work, path, &*self.writer)
+        layers::save(work, path, &*self.writer)?;
+        // only a file the person has put somewhere is ever pressed twice there
+        if !is_unsaved(path) {
+            if let Err(error) = open_layers_here() {
+                tracing::warn!("a drawing is not opened by a double press on it: {error}");
+            }
+        }
+        Ok(())
     }
 
     fn load_layers(&self, path: &Path) -> PortResult<Work> {

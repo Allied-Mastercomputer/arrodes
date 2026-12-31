@@ -11,7 +11,7 @@ use am_tokens::Shade;
 use arrodes_common::easel::render;
 use arrodes_core::area::Area;
 use arrodes_core::drawing::work::Work;
-use arrodes_core::library::{Kind, VIDEOS};
+use arrodes_core::library::{kind_of_file, Kind, VIDEOS};
 use arrodes_core::pieces::pieces;
 use arrodes_core::port::{Monitor, Program, POLL};
 use arrodes_core::settings::{hotkey_text, Appearance, Deed, Source};
@@ -350,6 +350,12 @@ impl Desk {
             StudioEvent::LibraryRequested => self.open_at(At::Library, None, cx),
             StudioEvent::SettingsRequested => self.open_preferences(Page::General, cx),
             StudioEvent::ShortcutsRequested => self.open_shortcuts(cx),
+            StudioEvent::FilesHanded(files) => {
+                for file in files {
+                    let video = kind_of_file(file) == Some(Kind::Video);
+                    self.open_file(if video { Kind::Video } else { Kind::Picture }, file.clone(), cx);
+                }
+            }
             StudioEvent::StepsRequested => self.open_steps(cx),
             StudioEvent::EditPictureRequested => self.open_at(At::EditPicture, None, cx),
             StudioEvent::EditVideoRequested => self.open_at(At::EditVideo, None, cx),
@@ -833,6 +839,11 @@ impl Desk {
             .detach();
             screen
         });
+    }
+
+    /// The app was started to open files, and not to begin something.
+    pub fn open_handed(&mut self, cx: &mut Context<'_, Self>) {
+        self.studio.update(cx, Studio::take_handed);
     }
 
     /// The marks for a picture, the strip for a video, the folder for steps.

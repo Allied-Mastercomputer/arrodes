@@ -36,6 +36,11 @@ fn main() {
 
     #[cfg(target_os = "linux")]
     backend::choose_windows();
+    // before the first copy is called, so that it finds them
+    let handed = arrodes_common::handed::leave(
+        &arrodes_common::handed::place(&backend::logs()),
+        std::env::args().skip(1).filter(|argument| argument != IN_TRAY),
+    );
     // a second copy only calls the first one to the front
     let Some(first) = backend::FirstCopy::claim() else { return };
     arrodes_common::log::start(&backend::logs(), env!("CARGO_PKG_VERSION"));
@@ -52,8 +57,15 @@ fn main() {
         backend::stand_firm();
         backend::log_memory();
         let (logs, machine) = (backend::logs(), backend::machine());
-        let places =
-            studio::Places { settings, pictures, videos, aside: logs.with_file_name("unsaved"), logs, machine };
+        let places = studio::Places {
+            settings,
+            pictures,
+            videos,
+            aside: logs.with_file_name("unsaved"),
+            handed: arrodes_common::handed::place(&logs),
+            logs,
+            machine,
+        };
         tracing::info!(machine = places.machine, in_tray, "the machine");
         match SystemShell::new(first) {
             Ok(shell) => {
@@ -61,7 +73,9 @@ fn main() {
                 let studio = cx.new(|cx| studio::Studio::new(system, Box::new(shell), places, cx));
                 let desk = cx.new(|cx| {
                     let mut desk = screens::Desk::new(studio, cx);
-                    if !in_tray {
+                    if handed {
+                        desk.open_handed(cx);
+                    } else if !in_tray {
                         desk.open_first(cx);
                     }
                     desk

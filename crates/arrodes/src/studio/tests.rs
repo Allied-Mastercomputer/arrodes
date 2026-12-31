@@ -406,6 +406,7 @@ pub fn places_left(name: &str) -> Places {
         videos: folder.join("videos"),
         logs: folder.join("logs"),
         aside: folder.join("aside"),
+        handed: folder.join("to-open.txt"),
         machine: "Test".into(),
     }
 }

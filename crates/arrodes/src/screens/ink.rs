@@ -11,8 +11,8 @@ use arrodes_core::drawing::mark::{Colour, Kind, Mark};
 use arrodes_core::drawing::scene::{Paint, Writer, ROOM};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{
-    canvas, AnyElement, App, Bounds, ContentMask, Corners, Entity, FillOptions, FillRule, Hsla, IntoElement, LineCap,
-    LineJoin, PathBuilder, PathStyle, Pixels, Point, RenderImage, Rgba, StrokeOptions, Styled, Window,
+    canvas, point, AnyElement, App, Bounds, ContentMask, Corners, Entity, FillOptions, FillRule, Hsla, IntoElement,
+    LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point, RenderImage, Rgba, StrokeOptions, Styled, Window,
 };
 use kurbo::{Affine, BezPath, PathEl, Rect, Shape, Vec2};
 
@@ -208,6 +208,12 @@ impl Inks {
             }
             let mut seen = bounds(view, frame);
             seen.origin += room.origin;
+            // up to the whole pixels the picture below covers, or a line of it stays bare at the edge
+            let scale = window.scale_factor();
+            let (from, to) = (seen.origin, seen.bottom_right());
+            let down = |at: Pixels| Pixels::from((f32::from(at) * scale).floor() / scale);
+            let up = |at: Pixels| Pixels::from((f32::from(at) * scale).ceil() / scale);
+            seen = Bounds::from_corners(point(down(from.x), down(from.y)), point(up(to.x), up(to.y)));
             window.with_content_mask(Some(ContentMask { bounds: seen }), |window| {
                 for ready in &*ready {
                     ready.paint(view, room.origin, window);

@@ -363,7 +363,8 @@ fn shadow(paints: &[Paint], mark: &Mark) -> Vec<Paint> {
 /// Darkens the whole picture but the places that are stressed; `None` when there are none.
 #[must_use]
 pub fn veil<'a>(marks: impl IntoIterator<Item = &'a Mark>, whole: Rect) -> Option<Paint> {
-    let mut veil = path(whole);
+    // a little beyond the picture, which cuts it: its edge would be half as dark on a screen with a scale of its own
+    let mut veil = path(whole.inflate(1.0, 1.0));
     // one veil lies over everything, as dark as the darkest wants it
     let mut dark: Option<f64> = None;
     for mark in marks.into_iter().filter(|mark| !mark.hidden) {

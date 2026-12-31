@@ -189,6 +189,8 @@ pub enum StudioEvent {
     SettingsRequested,
     /// The sheet with all keys.
     ShortcutsRequested,
+    /// The system opens these with the app.
+    FilesHanded(Vec<PathBuf>),
     /// The window with the steps, asked for by a hotkey or in the tray.
     StepsRequested,
     EditPictureRequested,
@@ -211,6 +213,8 @@ pub struct Places {
     pub logs: PathBuf,
     /// Drawings that nobody saved yet: not among the pictures of the person, who could not open them with anything else.
     pub aside: PathBuf,
+    /// Names of files the system asked the app to open.
+    pub handed: PathBuf,
     pub machine: String,
 }
 
@@ -2070,6 +2074,21 @@ impl Studio {
 
     // ---- calls from outside, and helpers ----
 
+    /// The app was called from outside: with files to open, or only to the front.
+    pub fn take_handed(&mut self, cx: &mut Context<'_, Self>) {
+        let (library, place) = (self.system.library.clone(), self.places.handed.clone());
+        let job = move || {
+            let text = library.read_text(&place).unwrap_or_default();
+            if !text.is_empty() {
+                let _ = library.remove(&place);
+            }
+            text.lines().map(PathBuf::from).collect::<Vec<_>>()
+        };
+        Self::work(cx, job, |_, files, cx| {
+            cx.emit(if files.is_empty() { StudioEvent::OpenRequested } else { StudioEvent::FilesHanded(files) });
+        });
+    }
+
     fn poll(&mut self, cx: &mut Context<'_, Self>) {
         while let Some((held, key)) = self.shell.typed_key() {
             cx.emit(StudioEvent::KeyTyped(held, key));
@@ -2078,7 +2097,7 @@ impl Studio {
             tracing::info!(?call, "called");
             match call {
                 Call::Deed(deed) => self.perform(deed, cx),
-                Call::Open => cx.emit(StudioEvent::OpenRequested),
+                Call::Open => self.take_handed(cx),
                 Call::Library => cx.emit(StudioEvent::LibraryRequested),
                 Call::Settings => cx.emit(StudioEvent::SettingsRequested),
                 Call::Shortcuts => cx.emit(StudioEvent::ShortcutsRequested),

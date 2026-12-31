@@ -441,16 +441,19 @@ impl HomeScreen {
     fn what_you_get(&self, words: Words, cx: &Context<'_, Self>) -> AnyElement {
         let tab = self.source(cx) == Source::Tab;
         let now = self.studio.read(cx).settings().edit_first && !tab;
-        let way = |edit: bool, id: &'static str| {
-            let choose = act(cx, move |screen: &mut Self, _, cx| {
+        let choose = |edit: bool| {
+            act(cx, move |screen: &mut Self, _, cx| {
                 screen.set(|settings| settings.edit_first = edit, cx);
-            });
-            Radio::new(id, edit == now, choose).disabled(edit && tab)
+            })
+        };
+        // all of the line can be pressed, and not only the small mark at its end
+        let way = |edit: bool, id: &'static str, name: &'static str| {
+            OptionRow::new(name, Radio::new(id, edit == now, choose(edit)).disabled(edit && tab)).on_press(choose(edit))
         };
         let later = if tab { words.not_with_a_tab() } else { words.edit_first_hint() };
         let rows = [
-            OptionRow::new(words.quick_video(), way(false, "quick")).icon(Icon::Send).detail(words.quick_video_hint()),
-            OptionRow::new(words.edit_first(), way(true, "edit-first")).icon(Icon::Cut).detail(later).disabled(tab),
+            way(false, "quick", words.quick_video()).icon(Icon::Send).detail(words.quick_video_hint()),
+            way(true, "edit-first", words.edit_first()).icon(Icon::Cut).detail(later).disabled(tab),
         ];
         Self::section(words.what_you_get(), OptionList::new(rows), cx)
     }

@@ -3132,6 +3132,24 @@ fn files_are_chosen_as_in_a_folder(cx: &mut TestAppContext) {
     assert_eq!(chosen(&mut user).len(), 3);
 }
 
+/// A picture that is pressed twice in its folder is opened by the app that runs, and no main window comes with it.
+#[gpui_kit::test]
+fn a_file_of_the_system_is_opened(cx: &mut TestAppContext) {
+    let places = crate::studio::tests::places("uc-handed");
+    std::fs::create_dir_all(&places.pictures).unwrap();
+    let (file, handed) = (places.pictures.join("bug.png"), places.handed.clone());
+    std::fs::write(&file, "x").unwrap();
+    let mut user = User::starts_in(places, cx, nothing_wrong);
+    user.settings(|settings| settings.knows_tray = true);
+    user.presses(Slot::Home, "window-close");
+    std::fs::write(&handed, format!("{}\n", file.display())).unwrap();
+    user.calls(Call::Open);
+    user.settle();
+    user.sees(&["Drawing(1)"]);
+    user.calls(Call::Open);
+    assert!(user.windows().contains("Home"), "the next call is only for the window");
+}
+
 /// The main window comes back with a key, without the icon in the tray.
 #[gpui_kit::test]
 fn the_main_window_comes_back_with_a_key(cx: &mut TestAppContext) {

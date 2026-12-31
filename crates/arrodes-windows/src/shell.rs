@@ -17,7 +17,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
-use crate::typing::{self, Typing};
+use crate::typing::{self, Typing, Wanted};
 
 /// How often it is looked whether the taskbar became dark or light.
 const LOOKED_AT: Duration = Duration::from_secs(2);
@@ -77,6 +77,8 @@ pub struct WindowsShell {
     escape: Option<HotKey>,
     /// While a new hotkey is typed.
     typing: Option<Typing>,
+    /// While a deed has Print Screen, and which one.
+    print_screen: Option<(Typing, Deed)>,
     tray: Option<(TrayIcon, Menus)>,
     /// What was pressed in the menu, and when the menu is gone.
     waits: Option<(Instant, Call)>,
@@ -95,6 +97,7 @@ impl WindowsShell {
             hotkeys: Vec::new(),
             escape: None,
             typing: None,
+            print_screen: None,
             tray: None,
             waits: None,
             state: TrayState::default(),
@@ -120,6 +123,18 @@ impl WindowsShell {
         }
     }
 
+    /// Print Screen is taken before the system, when it was taken from its snipping tool.
+    fn hear_print_screen(&mut self) {
+        self.print_screen = None;
+        let alone = |hotkey: &HotKey| hotkey.key == Code::PrintScreen && hotkey.mods.is_empty();
+        let deed = self.hotkeys.iter().find(|(hotkey, _)| alone(hotkey)).map(|(_, deed)| *deed);
+        let Some(deed) = deed.filter(|_| !typing::has_print_screen_itself()) else { return };
+        match Typing::listen(Wanted::PrintScreen) {
+            Ok(ear) => self.print_screen = Some((ear, deed)),
+            Err(error) => tracing::warn!("Print Screen is only heard when Windows lets it through: {error}"),
+        }
+    }
+
     fn menu_call(&self, event: &MenuEvent) -> Option<Call> {
         let (_, menus) = self.tray.as_ref()?;
         menus.calls.iter().find(|(id, _)| id == event.id()).map(|(_, call)| *call)
@@ -141,6 +156,7 @@ impl Shell for WindowsShell {
                 _ => refused.push(deed),
             }
         }
+        self.hear_print_screen();
         refused
     }
 
@@ -151,8 +167,13 @@ impl Shell for WindowsShell {
         }
         // without it the usual keys are still heard by the window
         self.typing = rest
-            .then(Typing::listen)
+            .then(|| Typing::listen(Wanted::NewHotkey))
             .and_then(|typing| typing.map_err(|error| tracing::warn!("the keys are not heard: {error}")).ok());
+        if rest {
+            self.print_screen = None;
+        } else {
+            self.hear_print_screen();
+        }
     }
 
     fn typed_key(&mut self) -> Option<(Held, &'static str)> {
@@ -229,6 +250,11 @@ impl Shell for WindowsShell {
 
     fn next_call(&mut self) -> Option<Call> {
         self.follow_bar();
+        if let Some((ear, deed)) = &self.print_screen {
+            if ear.next().is_some() {
+                return Some(Call::Deed(*deed));
+            }
+        }
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
             if self.escape.is_some_and(|escape| escape.id() == event.id) {
                 return Some(Call::Escape);

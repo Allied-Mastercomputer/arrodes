@@ -4,6 +4,7 @@ pub mod cutter;
 pub mod easel;
 mod folders;
 pub mod fragments;
+pub mod handed;
 pub mod layers;
 pub mod log;
 pub mod mixer;
