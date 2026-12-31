@@ -9,6 +9,7 @@ mod clip;
 mod edited;
 mod encoder;
 mod fall;
+mod fetch;
 mod files;
 mod films;
 mod guard;

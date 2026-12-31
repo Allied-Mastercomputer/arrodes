@@ -2,7 +2,7 @@
 //! into a [`Sink`], which writes it.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -25,7 +25,9 @@ use arrodes_core::settings::KeysStyle;
 use arrodes_core::sound::{mix, outside_pause};
 use windows::core::Error;
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE};
+use windows::Win32::Graphics::Gdi::{
+    MonitorFromPoint, RedrawWindow, MONITOR_DEFAULTTONULL, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE,
+};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -41,6 +43,7 @@ use windows_capture::settings::{
 
 use crate::awake::Awake;
 use crate::encoder::{Encoder, Pixels, VideoWriter};
+use crate::fetch::Fetch;
 use crate::hide::Hidden;
 use crate::input::{self, Input};
 use crate::media::{self, Layout};
@@ -235,6 +238,9 @@ struct Counts {
     written: u64,
     left_out: u64,
     told: Option<Duration>,
+    /// How long the pictures were on their way from the graphics card, and how long they were drawn on, all together.
+    fetched: Duration,
+    drawn: Duration,
 }
 
 impl Counts {
@@ -243,9 +249,13 @@ impl Counts {
         if self.told.is_none_or(|told| now.saturating_sub(told) >= Duration::from_secs(5)) {
             self.told = Some(now);
             let (Self { came, written, left_out, .. }, held) = (&*self, memory() / (1024 * 1024));
+            let each = |all: Duration, of: u64| all.as_millis() / u128::from(of.max(1));
             tracing::info!(
-                "recording {} s: {came} frames came, {written} written, {left_out} left out, {held} MB",
-                now.as_secs()
+                "recording {} s: {came} frames came, {written} written, {left_out} left out, {held} MB, {} ms to fetch one, \
+                 {} ms to draw it",
+                now.as_secs(),
+                each(self.fetched, *came),
+                each(self.drawn, *written)
             );
         }
     }
@@ -301,6 +311,7 @@ impl Pipeline {
     /// with.
     fn collect(&mut self) {
         let arrived = std::mem::take(&mut *lock(&self.arrived.lie));
+        self.counts.fetched = Duration::from_micros(self.arrived.fetching.load(Ordering::Relaxed));
         for Arrived { piece, pixels } in arrived {
             self.counts.came += 1;
             if let Some((number, piece)) = piece {
@@ -363,7 +374,7 @@ impl Pipeline {
             self.pace.written(now);
             return Ok(());
         }
-        let area = self.plan.area;
+        let (area, begun) = (self.plan.area, Instant::now());
         let Some(mut frame) = self.screen.clone().and_then(|pixels| Bitmap::new(area.width, area.height, pixels))
         else {
             return Ok(());
@@ -375,6 +386,7 @@ impl Pipeline {
         let mut pixels = frame.into_bgra();
         flip_rows(&mut pixels, area.width);
         (self.fresh, self.drawn) = (false, seen);
+        self.counts.drawn += begun.elapsed();
         self.pace.written(now);
         self.write(Arc::new(pixels))
     }
@@ -566,6 +578,8 @@ struct Letters {
     came: Condvar,
     /// The file cannot be written any more, so no more pictures are wanted.
     over: AtomicBool,
+    /// Microseconds that were spent on bringing them here.
+    fetching: AtomicU64,
 }
 
 /// What a capture is told when it begins.
@@ -584,6 +598,7 @@ struct Handler {
     piece: Option<(usize, Piece)>,
     app: Option<Host>,
     ground: SharedGround,
+    fetch: Fetch,
 }
 
 impl GraphicsCaptureApiHandler for Handler {
@@ -596,7 +611,7 @@ impl GraphicsCaptureApiHandler for Handler {
             let pipeline = lock(&pipeline);
             (pipeline.plan.area, pipeline.plan.app, pipeline.arrived.clone())
         };
-        Ok(Self { arrived, area, piece, app, ground })
+        Ok(Self { arrived, area, piece, app, ground, fetch: Fetch::default() })
     }
 
     fn on_frame_arrived(&mut self, frame: &mut Frame<'_>, _: InternalCaptureControl) -> Result<(), Self::Error> {
@@ -606,19 +621,29 @@ impl GraphicsCaptureApiHandler for Handler {
         if let Some(app) = self.app {
             return self.app_frame(app, frame);
         }
-        let Some((number, piece)) = &self.piece else { return Ok(()) };
+        let Some((number, piece)) = self.piece else { return Ok(()) };
         let seen = piece.part;
-        let (left, top) = (seen.left.unsigned_abs(), seen.top.unsigned_abs());
-        let part = frame.buffer_crop(left, top, left + seen.width, top + seen.height)?;
-        let mut spare = Vec::new();
-        let pixels = part.as_nopadding_buffer(&mut spare).to_vec();
+        // a monitor that was unplugged sends black at the end: the last picture of it stays instead
+        if !is_on_a_monitor(self.area, &piece) {
+            return Ok(());
+        }
+        let pixels = self.bring(frame, seen)?;
         let whole = (seen.width, seen.height) == (self.area.width, self.area.height);
-        self.arrive((!whole).then_some((*number, *piece)), pixels);
+        self.arrive((!whole).then_some((number, piece)), pixels);
         Ok(())
     }
 }
 
 impl Handler {
+    fn bring(&mut self, frame: &Frame<'_>, part: Area) -> Result<Vec<u8>, Error> {
+        let begun = Instant::now();
+        let wanted = (part.left.unsigned_abs(), part.top.unsigned_abs(), part.width, part.height);
+        let pixels = self.fetch.part(frame, wanted);
+        let took = u64::try_from(begun.elapsed().as_micros()).unwrap_or_default();
+        self.arrived.fetching.fetch_add(took, Ordering::Relaxed);
+        pixels
+    }
+
     /// Lays a picture down for the one who draws, and goes back to Windows for the next.
     fn arrive(&self, piece: Option<(usize, Piece)>, pixels: Vec<u8>) {
         let mut lie = lock(&self.arrived.lie);
@@ -629,7 +654,7 @@ impl Handler {
 
     /// Takes the wanted part out of the picture of a window. The video keeps its size: a part that has another one by now is
     /// drawn as large as it fits, in the middle.
-    fn app_frame(&self, app: Host, frame: &mut Frame<'_>) -> Result<(), Failure> {
+    fn app_frame(&mut self, app: Host, frame: &Frame<'_>) -> Result<(), Failure> {
         if is_minimised(app) {
             return Ok(());
         }
@@ -638,15 +663,10 @@ impl Handler {
         if part.width.wrapping_sub(self.area.width) <= 1 && part.height.wrapping_sub(self.area.height) <= 1 {
             (part.width, part.height) = (self.area.width, self.area.height);
         }
-        let (left, top) = (part.left.unsigned_abs(), part.top.unsigned_abs());
         if part.width == 0 || part.height == 0 {
             return Ok(());
         }
-        let pixels = {
-            let cut = frame.buffer_crop(left, top, left + part.width, top + part.height)?;
-            let mut spare = Vec::new();
-            cut.as_nopadding_buffer(&mut spare).to_vec()
-        };
+        let pixels = self.bring(frame, part)?;
         let (width, height) = (self.area.width, self.area.height);
         let (pixels, shown) = if (part.width, part.height) == (width, height) {
             (pixels, Area { left: 0, top: 0, width, height })
@@ -666,6 +686,15 @@ impl Handler {
         self.arrive(None, pixels);
         Ok(())
     }
+}
+
+/// Whether there still is a monitor where this piece of the picture comes from.
+fn is_on_a_monitor(picture: Area, piece: &Piece) -> bool {
+    let middle = |start: i32, at: i32, long: u32| start + at + long.cast_signed() / 2;
+    let x = middle(picture.left, piece.at.0, piece.part.width);
+    let y = middle(picture.top, piece.at.1, piece.part.height);
+    // SAFETY: a plain call.
+    !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_invalid()
 }
 
 /// Asks an app to draw itself once. Windows only sends a picture when something changes, and an app that stands still would have

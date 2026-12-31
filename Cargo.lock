@@ -519,6 +519,7 @@ dependencies = [
  "gif",
  "global-hotkey",
  "image",
+ "rayon",
  "serde_json",
  "tracing",
  "tray-icon",

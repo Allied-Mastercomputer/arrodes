@@ -1,5 +1,6 @@
 //! Records the microphone and what the machine plays, mixed into one stream. Each can be switched while it runs.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -234,6 +235,7 @@ fn problem(id: Option<&str>) -> Option<String> {
 fn follow(source: &Source, mut from: Origin, wish: &Wish, stop: &AtomicBool, problem: impl Fn(WasapiError)) {
     let _ = wasapi::initialize_mta();
     prefer_sound();
+    let heard = Cell::new(false);
     while !stop.load(Ordering::Relaxed) {
         if let Origin::Device(Direction::Capture, id) = &mut from {
             if wish.changed.swap(false, Ordering::Relaxed) {
@@ -242,9 +244,13 @@ fn follow(source: &Source, mut from: Origin, wish: &Wish, stop: &AtomicBool, pro
         }
         if !source.on.load(Ordering::Relaxed) {
             std::thread::sleep(REST);
-        } else if let Err(error) = listen(source, &from, wish, stop) {
+        } else if let Err(error) = listen(source, &from, wish, stop, &heard) {
             source.lost.store(true, Ordering::Relaxed);
-            problem(error);
+            tracing::warn!("the sound broke off: {error}");
+            // one that was heard until now has gone, as with the screen it belongs to: that is told when no other takes its place
+            if !heard.replace(false) {
+                problem(error);
+            }
             for _ in 0..AGAIN {
                 if !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(REST);
@@ -261,7 +267,13 @@ fn prefer_sound() {
     let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &raw mut task) };
 }
 
-fn listen(source: &Source, from: &Origin, wish: &Wish, stop: &AtomicBool) -> Result<(), WasapiError> {
+fn listen(
+    source: &Source,
+    from: &Origin,
+    wish: &Wish,
+    stop: &AtomicBool,
+    heard: &Cell<bool>,
+) -> Result<(), WasapiError> {
     let (mut client, period, device) = match from {
         Origin::Device(direction, id) => {
             let (device, wanted) = device(*direction, id.as_deref())?;
@@ -279,6 +291,7 @@ fn listen(source: &Source, from: &Origin, wish: &Wish, stop: &AtomicBool) -> Res
     let event = client.set_get_eventhandle()?;
     let reader = client.get_audiocaptureclient()?;
     client.start_stream()?;
+    heard.set(true);
     source.lost.store(false, Ordering::Relaxed);
     let (mut new, mut asked) = (VecDeque::new(), Instant::now());
     let voice = matches!(from, Origin::Device(Direction::Capture, _));
