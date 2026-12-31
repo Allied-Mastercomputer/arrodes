@@ -13,9 +13,10 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyNameTextW, GetKeyState, GetKeyboardLayout, MapVirtualKeyW, ToUnicodeEx, MAPVK_VK_TO_VSC,
-    VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PACKET,
-    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyNameTextW, GetKeyState, GetKeyboardLayout, MapVirtualKeyW, ToUnicodeEx, MAPVK_VK_TO_VSC_EX,
+    VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NUMLOCK, VK_PACKET, VK_PAUSE, VK_PRIOR, VK_RCONTROL, VK_RIGHT,
+    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PostThreadMessageW, SetWindowsHookExW,
@@ -195,6 +196,21 @@ fn third_letter(key: &KBDLLHOOKSTRUCT) -> Option<char> {
 /// Says once that keys arrive, never which.
 static HEARD: Once = Once::new();
 
+/// Where a key is, and whether it is one of those that were added to the first keyboards. Windows looks up some of the added ones
+/// as the keys of the number pad that do the same, and they would be named after those.
+fn place_of(key: u32, looked_up: u32) -> (u32, bool) {
+    const ADDED: [VIRTUAL_KEY; 11] =
+        [VK_PRIOR, VK_NEXT, VK_END, VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_INSERT, VK_DELETE, VK_NUMLOCK];
+    let is = |other: VIRTUAL_KEY| key == u32::from(other.0);
+    if is(VK_PAUSE) {
+        (0x45, false)
+    } else if is(VK_SNAPSHOT) {
+        (0x37, true)
+    } else {
+        (looked_up & 0xFF, looked_up >> 8 == 0xE0 || ADDED.into_iter().any(is))
+    }
+}
+
 fn name_of(key: &KBDLLHOOKSTRUCT) -> String {
     if key.vkCode == u32::from(VK_PACKET.0) {
         // programs for writing Vietnamese and other languages send letters instead of keys
@@ -203,15 +219,14 @@ fn name_of(key: &KBDLLHOOKSTRUCT) -> String {
         HALVES.set(halves);
         return letter.map_or_default(String::from);
     }
-    let extended = u32::from(key.flags.contains(LLKHF_EXTENDED));
     // programs that send keys often leave out where the key is
-    let code = if key.scanCode == 0 {
+    let (code, extended) = if key.scanCode == 0 {
         // SAFETY: the call only looks the key up.
-        unsafe { MapVirtualKeyW(key.vkCode, MAPVK_VK_TO_VSC) }
+        place_of(key.vkCode, unsafe { MapVirtualKeyW(key.vkCode, MAPVK_VK_TO_VSC_EX) })
     } else {
-        key.scanCode
+        (key.scanCode, key.flags.contains(LLKHF_EXTENDED))
     };
-    let place = (code << 16) | (extended << 24);
+    let place = (code << 16) | (u32::from(extended) << 24);
     let mut name = [0_u16; 32];
     // SAFETY: the buffer is passed as a slice with its length.
     let length = unsafe { GetKeyNameTextW(place.cast_signed(), &mut name) };
@@ -232,4 +247,20 @@ unsafe extern "system" fn on_mouse(code: i32, what: WPARAM, data: LPARAM) -> LRE
     }
     // SAFETY: every hook passes the event on.
     unsafe { CallNextHookEx(None, code, what, data) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_without_its_place_is_not_taken_for_one_of_the_number_pad() {
+        let place = |key: VIRTUAL_KEY, looked_up| place_of(u32::from(key.0), looked_up);
+        assert_eq!(place(VK_HOME, 0x47), (0x47, true));
+        assert_eq!(place(VK_DELETE, 0x53), (0x53, true));
+        assert_eq!(place(VK_PAUSE, 0xE11D), (0x45, false), "it would be named Ctrl");
+        assert_eq!(place(VK_SNAPSHOT, 0x54), (0x37, true));
+        assert_eq!(place_of(0x5B, 0xE05B), (0x5B, true), "the Windows key");
+        assert_eq!(place_of(0x41, 0x1E), (0x1E, false));
+    }
 }
