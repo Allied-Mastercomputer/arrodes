@@ -11,6 +11,7 @@ part gets its number and its date.
 Known faults: #9
 
 ### Added
+- A drawing that was saved to be edited later opens in Arrodes with a double click in its folder ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
 - Ctrl+Shift+6 opens the main window from everywhere, also when it was closed. It can be changed in the settings ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
 - The page on which a tab is chosen speaks Vietnamese when Arrodes does ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
 - A finished video is played with Space, stepped through with the arrows and copied with Ctrl+C ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
@@ -24,6 +25,9 @@ Known faults: #9
 - Pictures and videos remember apart what is captured. A picture begins with dragging a part ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Fixed
+- Print Screen opens Arrodes as soon as it is chosen. Before, Windows could go on opening its own snipping tool ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
+- "Quick" and "Edit first" can be chosen by pressing anywhere on their line ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
+- A picture whose rest is dimmed has no light line at its edge in the editor. The saved file never had one ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
 - A browser tab on which nothing moves is recorded with its picture. Before, the video had only sound ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
 - A video with few pictures is completed. Before, "Saving the video" could stand there for ever ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
 - After a tab was recorded the keys go to the window with the video, and no longer to the browser ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
