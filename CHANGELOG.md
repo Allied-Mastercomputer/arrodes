@@ -10,7 +10,21 @@ part gets its number and its date.
 
 Known faults: #9
 
+### Added
+- A finished video is played with Space, stepped through with the arrows and copied with Ctrl+C ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+- The part of a picture can be put right: drag beside it for another one, move it with the arrows, resize it with Shift and the arrows ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+- The wheel makes a line thicker or thinner while drawing over the screen, and Ctrl+X cuts a mark ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+- "Shortcuts" in the main window and in the tray opens the sheet with all keys, as F1 does ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+
+### Changed
+- "Take another" is now "Take again": the wrong picture is given up and not kept, and the choice is there again ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+- Pictures and videos remember apart what is captured. A picture begins with dragging a part ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+
 ### Fixed
+- A text that was just typed can be moved and resized at once ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+- The whole picture is copied, also right after a mark was drawn on it ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+- Ctrl+V puts in the picture that was copied last, and not an older mark ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+- Steps: the buttons stay in their places after copying ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 - Video editor: the end that is pulled follows the pointer. Before, pulling the start moved the end of the video ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
 - Video editor: a press on the video goes to that moment, and the tools no longer move away when a zoom, a hidden place or a text is added ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
 - Video editor: moments that were marked in a quick video are on the timeline, also after the app was closed ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
