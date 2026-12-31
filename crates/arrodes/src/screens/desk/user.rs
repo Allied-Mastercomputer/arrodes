@@ -418,6 +418,13 @@ impl<'a> User<'a> {
         assert!(!did.iter().any(|did| did.contains(unwanted)), "{did:?}");
     }
 
+    /// The part of the video that is kept, while its frame is pulled.
+    pub fn cropped(&mut self) -> kurbo::Rect {
+        let files = self.desk.read_with(self.cx, |desk, _| desk.files.as_ref().and_then(WeakEntity::upgrade)).unwrap();
+        let video = files.read_with(self.cx, |files, _| files.video()).unwrap();
+        video.read_with(self.cx, |video, _| video.cropped())
+    }
+
     /// Begins a picture at the main window.
     #[track_caller]
     pub fn takes_a_picture(&mut self) {

@@ -7,8 +7,8 @@ use allied_gpui::{
 use arrodes_core::project::{Edit, Happening, Stretch};
 use arrodes_core::timeline::{catch, drag, parting, stacks, step, Caught, Grip, Room, CLOSEST};
 use gpui_kit::{
-    canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, IntoElement, ObjectFit, ParentElement,
-    Pixels, Styled, StyledImage, Window,
+    canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Pixels, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 
 use super::{Chosen, EditorScreen, Group, Hold};
@@ -17,8 +17,12 @@ use crate::words::Words;
 
 /// So long keys and clicks are shown on the timeline, in milliseconds.
 const SHOWN: u64 = 1200;
-/// In a video that is more than so many times as long, their blocks are too narrow for words.
-const NARROW: u64 = 14;
+/// So many rows under the recording have room without scrolling.
+const ROWS: f32 = 4.0;
+/// So many small pictures stand along the recording.
+const PICTURES: u64 = 12;
+/// The timeline never takes more of the window than this.
+const MOST: f32 = 0.45;
 /// The steps between two times over the rows, in milliseconds; the first that leaves room for the words is taken.
 const TICKS: [u64; 14] =
     [100, 200, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000];
@@ -195,6 +199,15 @@ impl EditorScreen {
         let edge = if start { origin.from } else { origin.to };
         let held = catch(edge.saturating_add_signed(way), &self.near_in_recording(i), reach);
         self.change_on(|edit| edit.pull(i, start, held.at, least, length), cx);
+        let now = self.film.as_ref().and_then(|film| film.project.edit.clips.get(i)).map(|clip| clip.source.from);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "milliseconds of a video"
+        )]
+        let gone = now.map_or(0, |now| (now.saturating_sub(origin.from) as f64 / clip.speed).round() as u64);
+        self.sight.lead = if start { gone } else { 0 };
         self.guide = self.film.as_ref().and_then(|film| {
             let edit = &film.project.edit;
             let (source, span) = (edit.clips.get(i)?.source, edit.clip_span(i)?);
@@ -283,6 +296,7 @@ impl EditorScreen {
             let length = self.length();
             let closeness = parting(marks, APART, length).unwrap_or(CLOSEST);
             self.sight = self.sight.closer(closeness, first, length).follow(first, length);
+            self.whole = self.sight.span >= length;
             cx.notify();
         }
     }
@@ -291,6 +305,7 @@ impl EditorScreen {
     pub(super) fn look_closer(&mut self, by: f64, cx: &mut Context<'_, Self>) {
         let length = self.length();
         self.sight = self.sight.closer(self.sight.closeness(length) * by, self.at, length);
+        self.whole = self.sight.span >= length;
         cx.notify();
     }
 
@@ -306,7 +321,13 @@ impl EditorScreen {
         for (when, label, chosen) in all {
             for (piece, span) in edit.shown_spans(when).into_iter().enumerate() {
                 let Some(seen) = self.sight.seen(span) else { continue };
-                let choose = act(cx, move |screen: &mut Self, _, cx| screen.choose(chosen, cx));
+                let choose = act(cx, move |screen: &mut Self, _, cx| {
+                    // what it does is seen only while it lasts
+                    if !(span.0..span.1).contains(&screen.at) {
+                        screen.seek(span.0, cx);
+                    }
+                    screen.choose(chosen, cx);
+                });
                 // the name of a piece stays while it is pulled, else it would slip out of the hand
                 let block = TimelineBlock::new(format!("{chosen:?}-{piece}"), label.clone(), seen, choose)
                     .icon(icon)
@@ -325,16 +346,27 @@ impl EditorScreen {
         let clips = (0..edit.clips.len()).filter_map(|i| {
             let (from, to) = edit.clip_span(i)?;
             let span = self.sight.seen((from, to))?;
-            let (from, to) = (from.max(self.sight.from), to.min(self.sight.from + self.sight.span));
-            let choose = act(cx, move |screen: &mut Self, _, cx| screen.choose(Chosen::Clip(i), cx));
-            // the small pictures that lie in this clip
-            let count = film.strip.len();
-            #[allow(clippy::cast_possible_truncation, reason = "there are a dozen pictures")]
-            let index = |at: u64| (at * count as u64 / edit.length().max(1)) as usize;
-            let pictures = film.strip.get(index(from)..(index(to) + 1).min(count)).unwrap_or_default().to_vec();
+            let (begin, end) = self.sight.stretch();
+            let (from, to) = (from.max(begin), to.min(end));
+            let choose = act(cx, move |screen: &mut Self, window, cx| {
+                screen.go_to_pointer((from, to), window, cx);
+                screen.choose(Chosen::Clip(i), cx);
+            });
+            // as many small pictures as have room, each from the moment of the recording that stands there
+            let count = ((to - from) * PICTURES).div_ceil(self.sight.span.max(1)).max(1);
+            let moments = (0..count).map(|part| from + (to - from) * (2 * part + 1) / (2 * count));
+            let pictures: Vec<_> = moments
+                .filter_map(|at| {
+                    let (_, source) = edit.source_at(at)?;
+                    film.strip.iter().min_by_key(|(at, _)| at.abs_diff(source)).map(|(_, picture)| picture.clone())
+                })
+                .collect();
+            let selected = self.chosen == Some(Chosen::Clip(i));
             let block = TimelineBlock::new(format!("clip-{i}"), words.part_number(i + 1), span, choose)
                 .fixed()
-                .selected(self.chosen == Some(Chosen::Clip(i)));
+                .selected(selected);
+            // the accent is for the one that is chosen
+            let block = if selected { block } else { block.tone(NoteTone::Neutral) };
             let block = self.movable(block, Chosen::Clip(i), span, cx);
             Some(if pictures.is_empty() {
                 block
@@ -359,22 +391,36 @@ impl EditorScreen {
     fn pressed(&self, film: &super::Film, words: Words, cx: &Context<'_, Self>) -> Vec<TimelineBlock> {
         let edit = &film.project.edit;
         // a narrow one has no room for words
-        let named = SHOWN * NARROW >= self.sight.span;
-        let pressed = film.events.iter().enumerate().filter_map(|(i, event)| {
+        let least = self.time_of(Look::of(cx).part.field_narrow, cx);
+        let mut shown: Vec<(usize, Icon, String, (u64, u64))> = Vec::new();
+        for (i, event) in film.events.iter().enumerate() {
             let (icon, label) = match &event.what {
                 Happening::Keys { shown } if edit.keys => (Icon::Keys, shown.clone()),
                 Happening::Press { .. } if edit.clicks => (Icon::Click, words.click().to_owned()),
-                _ => return None,
+                _ => continue,
             };
-            let from = edit.shown_at(event.at)?;
-            let span = self.sight.seen((from, (from + SHOWN).min(edit.length())))?;
+            let Some(from) = edit.shown_at(event.at) else { continue };
+            let to = (from + SHOWN).min(edit.length());
+            if let Some((_, before, said, span)) = shown.last_mut().filter(|(.., span)| span.0 <= from && from < span.1)
+            {
+                if *before == Icon::Keys && icon == Icon::Keys && label.starts_with(said.as_str()) {
+                    // a word that is being typed is one block, and not one for each letter
+                    (*said, span.1) = (label, to);
+                    continue;
+                }
+                span.1 = from;
+            }
+            shown.push((i, icon, label, (from, to)));
+        }
+        let pressed = shown.into_iter().filter_map(|(i, icon, label, (from, to))| {
+            let span = self.sight.seen((from, to))?;
             let go = act(cx, move |screen: &mut Self, _, cx| {
                 screen.choose_none(cx);
                 screen.group = Group::Mouse;
                 screen.seek(from, cx);
             });
-            let block = TimelineBlock::new(format!("event-{i}"), if named { label } else { String::new() }, span, go);
-            Some(if named { block.icon(icon) } else { block }.tone(NoteTone::Warning))
+            let label = if to - from >= least { label } else { String::new() };
+            Some(TimelineBlock::new(format!("event-{i}"), label, span, go).icon(icon).tone(NoteTone::Warning))
         });
         pressed.collect()
     }
@@ -421,12 +467,12 @@ impl EditorScreen {
         let edit = &film.project.edit;
         let marks = film.events.iter().filter(|event| event.what == Happening::Mark);
         let marks: Vec<u64> = marks.filter_map(|event| edit.shown_at(event.at)).collect();
-        let end = self.sight.from + self.sight.span;
+        let (begin, end) = self.sight.stretch();
         let mut over: Vec<AnyElement> = Vec::new();
         // those that would lie on each other stand as one with their number
         for stack in stacks(&marks, self.time_of(Look::of(cx).density.icon_lg, cx)) {
             let (first, all) = (stack.start, marks[stack].to_vec());
-            if all[0] < self.sight.from || all[0] > end {
+            if all[0] < begin || all[0] > end {
                 continue;
             }
             let label = if all.len() > 1 { words.marks_here(all.len()) } else { words.mark_number(first + 1) };
@@ -435,14 +481,33 @@ impl EditorScreen {
             let mark = TimelineMark::new(format!("mark-{first}"), label, at, press).count(count).selected(here);
             over.push(mark.into_any_element());
         }
-        let guide = self.guide.filter(|guide| (self.sight.from..=end).contains(&guide.at));
+        let guide = self.guide.filter(|guide| (begin..=end).contains(&guide.at));
         over.extend(guide.map(|guide| {
             TimelineGuide::new(self.sight.place(guide.at), exact(guide.at)).caught(guide.caught).into_any_element()
         }));
         over
     }
 
-    pub(super) fn timeline(&self, words: Words, cx: &Context<'_, Self>) -> WindowPanel {
+    /// The red line goes to where a part was pressed. Its ends are for pulling, and leave the line where it is.
+    fn go_to_pointer(&mut self, (from, to): (u64, u64), window: &Window, cx: &mut Context<'_, Self>) {
+        let left = self.lanes.left() + Look::of(cx).part.timeline_label;
+        let at = self.sight.from + self.time_of((window.mouse_position().x - left).max(Pixels::ZERO), cx);
+        let edge = self.reach(cx);
+        if (from + edge..to.saturating_sub(edge)).contains(&at) {
+            self.seek(at, cx);
+        }
+    }
+
+    /// As high as the recording and some rows, whatever is on them: what is added finds its place without moving the picture and the
+    /// tools away from the hand.
+    fn lanes_height(window: &Window, cx: &App) -> Pixels {
+        let look = Look::of(cx);
+        let (d, part) = (&look.density, &look.part);
+        let rows = d.control_lg + part.timeline_clip + part.timeline_row * ROWS + d.inline_gap * (ROWS + 1.0);
+        rows.min(window.viewport_size().height * MOST)
+    }
+
+    pub(super) fn timeline(&self, words: Words, window: &Window, cx: &Context<'_, Self>) -> WindowPanel {
         let panel = WindowPanel::new(PanelSide::Bottom);
         let Some(film) = &self.film else { return panel };
         let edit = &film.project.edit;
@@ -514,11 +579,17 @@ impl EditorScreen {
             .child(self.ruler(words, cx))
             .children(rows)
             .over(self.over(film, words, cx));
+        let content = div()
+            .relative()
+            .child(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full())
+            .child(lanes);
         panel.child(
             div()
-                .relative()
-                .child(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full())
-                .child(lanes),
+                .id("lanes")
+                .h(Self::lanes_height(window, cx))
+                .overflow_y_scroll()
+                .pr(Look::of(cx).density.inset)
+                .child(content),
         )
     }
 
@@ -527,8 +598,9 @@ impl EditorScreen {
         let count = levels.len() as u64;
         (0..count)
             .map(|i| {
-                let source =
-                    edit.source_at(self.sight.from + self.sight.span * i / count).map_or(0, |(_, source)| source);
+                // nothing is heard before the video begins or after its end
+                let at = (self.sight.from + self.sight.span * i / count).checked_sub(self.sight.lead);
+                let Some((_, source)) = at.and_then(|at| edit.source_at(at)) else { return 0.0 };
                 let at = usize::try_from(source * count / recorded.max(1)).unwrap_or_default();
                 levels.get(at).copied().unwrap_or_default()
             })

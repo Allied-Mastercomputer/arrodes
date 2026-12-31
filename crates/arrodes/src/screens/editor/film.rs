@@ -9,7 +9,7 @@ use gpui_kit::{
 use kurbo::{Rect, Vec2};
 
 use super::{Chosen, EditorScreen, Hold, RATIOS};
-use crate::screens::draw::pull_frame;
+use crate::screens::draw::{begins_anew, new_frame, pull_frame};
 use crate::screens::ink;
 use crate::screens::place::View;
 use crate::screens::support::{act, change, hint};
@@ -109,7 +109,11 @@ impl EditorScreen {
     fn press_picture(&mut self, event: &MouseDownEvent, cx: &mut Context<'_, Self>) {
         let (from, at) = (event.position, self.point_at(event.position));
         if let Some(before) = self.crop {
-            self.hold = Some(Hold::Frame { side: None, from, before });
+            self.hold = Some(if begins_anew(before, at, self.picture_view().0) {
+                Hold::NewFrame { from }
+            } else {
+                Hold::Frame { side: None, from, before }
+            });
             return;
         }
         match self.chosen {
@@ -189,6 +193,13 @@ impl EditorScreen {
                 let (seen, way) = (self.picture_view().0, self.way(from, event.position));
                 self.crop = Some(shaped(pull_frame(before, side, way, 0, seen), RATIOS[self.ratio], seen));
                 cx.notify();
+            }
+            Some(Hold::NewFrame { from }) => {
+                let (from, to) = (self.point_at(from), self.point_at(event.position));
+                if let Some(frame) = new_frame(from, to, RATIOS[self.ratio], self.picture_view().0) {
+                    self.crop = Some(frame);
+                    cx.notify();
+                }
             }
         }
     }
@@ -309,6 +320,7 @@ impl EditorScreen {
         let above = WindowBar::top()
             .child(div().text(&look.text.label_13_strong).child(words.crop_the_video()))
             .child(hint(size, cx))
+            .child(hint(words.how_to_crop_the_video(), cx))
             .end(shapes);
         let whole = act(cx, |screen: &mut Self, _, cx| {
             let (seen, _) = screen.picture_view();
@@ -321,7 +333,7 @@ impl EditorScreen {
         let below = WindowBar::bottom()
             .child(whole)
             .end(Button::new("cancel", words.cancel()).tone(Tone::Secondary).on_click(cancel))
-            .end(Button::new("agree", words.crop()).icon(Icon::Check).tone(Tone::Accent).on_click(agree));
+            .end(Button::new("agree", words.crop_it()).icon(Icon::Check).tone(Tone::Accent).on_click(agree));
         (above, below)
     }
 }

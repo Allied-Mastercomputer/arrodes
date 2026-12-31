@@ -15,9 +15,11 @@ use allied_gpui::{Icon, WindowFrame};
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::export::Choice;
 use arrodes_core::port::POLL;
-use arrodes_core::project::{Edit, Event, FacePart, Happening, Project, Stretch, CAMERA, EVENTS, MICROPHONE, SYSTEM};
+use arrodes_core::project::{
+    Clip, Edit, Event, FacePart, Happening, Project, Stretch, CAMERA, EVENTS, MICROPHONE, SYSTEM,
+};
 use arrodes_core::timeline::{Caught, Grip, Sight};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use gpui_kit::{
     div, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Styled,
@@ -32,7 +34,7 @@ use crate::words::Words;
 /// How high the picture in the window is made, in pixels.
 const HEIGHT: u32 = 720;
 /// The small pictures on the strip of the screen.
-const STRIP: u32 = 12;
+const STRIP: u32 = 24;
 const STRIP_HEIGHT: u32 = 72;
 /// From one picture to the next while it plays.
 const TURN: Duration = POLL;
@@ -114,6 +116,8 @@ enum Hold {
     Words { text: usize, from: Point<Pixels>, before: (f64, f64) },
     /// The frame of the crop: which handle, where it was taken hold of, and the frame then.
     Frame { side: Option<usize>, from: Point<Pixels>, before: Rect },
+    /// Another part of the picture is drawn, from there on.
+    NewFrame { from: Point<Pixels> },
 }
 
 /// The recording, once it was read.
@@ -123,11 +127,13 @@ struct Film {
     has_camera: bool,
     /// How many bytes the recording takes: what an export will take can be told from it.
     bytes: u64,
-    strip: Vec<Arc<RenderImage>>,
+    /// Small pictures of the recording, each with its moment there: what was cut and moved finds its own.
+    strip: Vec<(u64, Arc<RenderImage>)>,
     microphone: Vec<f32>,
     system: Vec<f32>,
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "each is a switch of its own in the window")]
 pub struct EditorScreen {
     studio: Entity<Studio>,
     folder: PathBuf,
@@ -159,6 +165,10 @@ pub struct EditorScreen {
     lanes: Bounds<Pixels>,
     /// The piece of the video the timeline shows.
     sight: Sight,
+    /// The timeline shows all of the video, however long that becomes.
+    whole: bool,
+    /// A text was just added, and is to be written at once.
+    writes: bool,
     /// Where the dragged end stands, for the line through all rows.
     guide: Option<Caught>,
     /// While the page for the export is shown: what the file is to be.
@@ -208,6 +218,8 @@ impl EditorScreen {
             filing: false,
             hold: None,
             sight: Sight::whole(1),
+            whole: true,
+            writes: false,
             guide: None,
             past: Vec::new(),
             ahead: Vec::new(),
@@ -287,18 +299,24 @@ impl EditorScreen {
             let more = cx.background_executor().spawn(async move {
                 let loud = |path: &Path| films.loudness(path, BARS).unwrap_or_default();
                 let (microphone, system) = (loud(&folder.join(MICROPHONE)), loud(&project.system(&folder)));
-                let length = project.edit.length();
+                let length = project.length;
+                let all = Clip { source: Stretch { from: 0, to: length }, speed: 1.0 };
+                let whole = Edit { clips: vec![all], ..project.edit.clone() };
+                let project = Project { edit: whole, ..project };
                 let strip = (0..STRIP).filter_map(|i| {
-                    let at = arrodes_core::project::time(length * u64::from(i) / u64::from(STRIP));
-                    films.edited_picture(&folder, &project, at, STRIP_HEIGHT).ok()
+                    // the middle of the stretch each of them stands for
+                    let at = length * (2 * u64::from(i) + 1) / (2 * u64::from(STRIP));
+                    let picture =
+                        films.edited_picture(&folder, &project, arrodes_core::project::time(at), STRIP_HEIGHT);
+                    Some((at, picture.ok()?))
                 });
-                (microphone, system, strip.collect::<Vec<Bitmap>>())
+                (microphone, system, strip.collect::<Vec<(u64, Bitmap)>>())
             });
             let (microphone, system, strip) = more.await;
             let _ = screen.update(cx, |screen: &mut Self, cx| {
                 if let Some(film) = screen.film.as_mut() {
                     (film.microphone, film.system) = (microphone, system);
-                    film.strip = strip.iter().map(to_image).collect();
+                    film.strip = strip.iter().map(|(at, picture)| (*at, to_image(picture))).collect();
                 }
                 cx.notify();
             });
@@ -435,7 +453,10 @@ impl EditorScreen {
 
     fn changed(&mut self, cx: &mut Context<'_, Self>) {
         self.at = self.at.min(self.length().saturating_sub(1));
-        self.sight = self.sight.inside(self.length());
+        // under the hand that pulls an end the timeline stands still
+        if self.hold.is_none() {
+            self.settle_sight();
+        }
         if self.playing.is_some() && self.hold.is_none() {
             // it is heard the way it is now
             self.playing = Some((Instant::now(), self.at));
@@ -447,6 +468,11 @@ impl EditorScreen {
             let _ = screen.update(cx, |screen: &mut Self, cx| screen.write(cx));
         }));
         cx.notify();
+    }
+
+    fn settle_sight(&mut self) {
+        let length = self.length();
+        self.sight = if self.whole { Sight::whole(length) } else { self.sight.inside(length) };
     }
 
     /// Notes in the recording that a video was made of it.
@@ -577,9 +603,15 @@ impl EditorScreen {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn cropped(&self) -> Rect {
+        self.crop.expect("the frame is being pulled")
+    }
+
     fn release(&mut self, cx: &mut Context<'_, Self>) {
         let held = self.hold.take();
         self.guide = None;
+        self.settle_sight();
         if held.is_none() {
             return;
         }
@@ -623,6 +655,11 @@ impl EditorScreen {
             }
             _ => {}
         });
+        if std::mem::take(&mut self.writes) {
+            // what stands there is only an example, so the first letter takes its place
+            field.update(cx, |field, cx| field.focus(window, cx));
+            cx.on_next_frame(window, |_, window, cx| window.dispatch_action(Box::new(SelectAll), cx));
+        }
         self.letters = Some(Letters { text: i, field, _follow: follow });
     }
 
@@ -750,7 +787,7 @@ impl Render for EditorScreen {
                 .child(self.head(words, cx))
                 .child(div().flex().flex_1().min_h_0().child(self.stage(cx)).child(panel))
                 .child(self.tools(words, window, cx))
-                .child(self.timeline(words, cx))
+                .child(self.timeline(words, window, cx))
         };
         let screen = cx.weak_entity();
         let (moves, ends) = (screen.clone(), screen);

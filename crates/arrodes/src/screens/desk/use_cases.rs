@@ -2718,6 +2718,15 @@ fn crop_the_video_and_change_ones_mind(cx: &mut TestAppContext) {
     user.presses(Slot::Editor, "Crop");
     user.presses(Slot::Editor, "Crop");
     user.presses(Slot::Editor, "Whole picture");
+    // a part is drawn right on the picture
+    let (left, right) = (user.finds(Slot::Editor, "Free").unwrap(), user.finds(Slot::Editor, "Whole picture").unwrap());
+    let middle = gpui_kit::point((left.left() + right.right()) / 2.0, (left.bottom() + right.top()) / 2.0);
+    let way = gpui_kit::point(gpui_kit::px(60.0), gpui_kit::px(40.0));
+    let whole = user.cropped();
+    user.drags_between(Slot::Editor, middle - way, middle + way);
+    let part = user.cropped();
+    assert!(part.width() < whole.width() / 2.0 && part.height() < whole.height() / 2.0, "{part:?} of {whole:?}");
+    user.presses(Slot::Editor, "Whole picture");
     user.presses(Slot::Editor, "Cancel");
     user.machine.did();
     user.presses(Slot::Editor, "Play");
@@ -2837,6 +2846,35 @@ fn join_pictures_out_of_the_library(cx: &mut TestAppContext) {
 }
 
 // ---- what came with the new windows ----
+
+/// The moments that were marked while a quick video was recorded are in the editor as well, also after the app was closed.
+#[gpui_kit::test]
+fn the_marks_of_a_quick_video_come_along(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-marks-along", cx, |machine, _| machine.seconds.store(60, Ordering::Relaxed));
+    user.records();
+    user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    let video = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    let marks = vec![Duration::from_secs(10), Duration::from_secs(40)];
+    user.studio.update(user.cx, |studio, cx| studio.was_marked(&video, marks, cx));
+    user.settle();
+    user.presses(Slot::Done, "Edit");
+    user.settle();
+    assert!(user.can_press(Slot::Editor, "Mark 1") && user.can_press(Slot::Editor, "Mark 2"));
+}
+
+/// What is added to a video takes its place on the timeline, and the tools stay under the hand.
+#[gpui_kit::test]
+fn the_tools_of_a_video_stand_still(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-still-tools", cx, nothing_wrong);
+    records_to_edit(&mut user);
+    let before = user.finds(Slot::Editor, "Split").unwrap();
+    for tool in ["Zoom", "Hide", "Text"] {
+        user.presses(Slot::Editor, tool);
+        assert_eq!(user.finds(Slot::Editor, "Split").unwrap(), before, "after {tool}");
+    }
+}
 
 /// The keys stand in the middle of the region, also after its edge was pulled.
 #[gpui_kit::test]

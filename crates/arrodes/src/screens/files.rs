@@ -202,6 +202,14 @@ impl FilesScreen {
         }
     }
 
+    #[cfg(test)]
+    pub fn video(&self) -> Option<Entity<EditorScreen>> {
+        self.files.iter().find_map(|opened| match &opened.view {
+            View::Video(screen) => Some(screen.clone()),
+            View::Picture(..) => None,
+        })
+    }
+
     /// The picture with this number, while it is open.
     #[must_use]
     pub fn picture(&self, number: u64) -> Option<Entity<DrawScreen>> {

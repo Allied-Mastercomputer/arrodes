@@ -256,7 +256,7 @@ impl Default for Style {
         Self {
             colour,
             line: LINES[1],
-            words: WORDS[3],
+            words: WORDS[5],
             opacity: 1.0,
             shadow: false,
             dashed: false,

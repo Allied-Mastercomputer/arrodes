@@ -57,6 +57,30 @@ pub fn side_at(frame: Rect, at: kurbo::Point, reach: f64) -> Option<usize> {
     SIDES.iter().position(|side| there && (side.across, side.down) == (across, down))
 }
 
+/// A new frame from where the mouse was pressed to where it is now; none while that is too small to be meant.
+pub fn new_frame(from: kurbo::Point, to: kurbo::Point, ratio: Option<f64>, whole: Rect) -> Option<Rect> {
+    let inside = |at: kurbo::Point| kurbo::Point::new(at.x.clamp(whole.x0, whole.x1), at.y.clamp(whole.y0, whole.y1));
+    let (from, to) = (inside(from), inside(to));
+    let (mut width, mut height) = ((to.x - from.x).abs(), (to.y - from.y).abs());
+    if width < LEAST || height < LEAST {
+        return None;
+    }
+    let (left, up) = (to.x < from.x, to.y < from.y);
+    if let Some(ratio) = ratio {
+        let across = if left { from.x - whole.x0 } else { whole.x1 - from.x };
+        let down = if up { from.y - whole.y0 } else { whole.y1 - from.y };
+        width = width.max(height * ratio).min(across).min(down * ratio);
+        height = width / ratio;
+    }
+    let corner = (if left { from.x - width } else { from.x }, if up { from.y - height } else { from.y });
+    Some(Rect::from_origin_size(corner, (width, height)))
+}
+
+/// Whether a press there begins a new frame: beside the one there is, or while that is still everything.
+pub fn begins_anew(frame: Rect, at: kurbo::Point, whole: Rect) -> bool {
+    !frame.contains(at) || frame.width() > whole.width() - 1.0 && frame.height() > whole.height() - 1.0
+}
+
 /// The frame after one of its handles, or all of it, was pulled so far.
 pub fn pull_frame(before: Rect, side: Option<usize>, way: Vec2, ratio: usize, whole: Rect) -> Rect {
     let Some(side) = side.and_then(|side| SIDES.get(side)) else {
@@ -156,7 +180,8 @@ impl DrawScreen {
             (Some(Drag::View { .. } | Drag::Frame { side: None, .. }), _) => CursorStyle::ClosedHand,
             _ if self.space => CursorStyle::OpenHand,
             (_, Tool::View) => CursorStyle::OpenHand,
-            (_, Tool::Choose | Tool::Crop) => CursorStyle::Arrow,
+            (_, Tool::Choose) => CursorStyle::Arrow,
+            (_, Tool::Crop) if self.crop.is_some_and(|frame| frame != self.work.whole()) => CursorStyle::Arrow,
             (_, Tool::Text) => CursorStyle::IBeam,
             _ => CursorStyle::Crosshair,
         }

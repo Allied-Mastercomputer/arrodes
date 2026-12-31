@@ -554,6 +554,7 @@ impl EditorScreen {
         let text = self.studio.read(cx).words().text().to_owned();
         let caption = Caption { when, text, middle: (0.5, 0.15), size: Caption::SIZES[1], colour: colours()[0].0 };
         self.change(|edit| edit.texts.push(caption), cx);
+        self.writes = true;
         let last = self.film.as_ref().map_or(0, |film| film.project.edit.texts.len());
         self.choose(Chosen::Text(last.saturating_sub(1)), cx);
     }

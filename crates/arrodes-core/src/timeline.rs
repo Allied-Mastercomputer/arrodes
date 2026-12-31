@@ -80,12 +80,15 @@ pub fn step(at: u64, pictures: i64, fps: u32, length: u64) -> u64 {
 pub struct Sight {
     pub from: u64,
     pub span: u64,
+    /// How much later the video begins on the timeline while its start is cut off: the end that is pulled goes with the hand, and
+    /// everything behind it stands still. It closes up once it is let go.
+    pub lead: u64,
 }
 
 impl Sight {
     #[must_use]
     pub fn whole(length: u64) -> Self {
-        Self { from: 0, span: length.max(1) }
+        Self { from: 0, span: length.max(1), lead: 0 }
     }
 
     /// How near it is: 1 shows the whole video.
@@ -109,7 +112,7 @@ impl Sight {
         let around = around.clamp(self.from, self.from + self.span);
         let share = (around - self.from) as f64 / self.span.max(1) as f64;
         let from = around.saturating_sub((share * span as f64).round() as u64);
-        Self { from, span }.inside(length)
+        Self { from, span, lead: 0 }.inside(length)
     }
 
     /// Shows an earlier or later piece.
@@ -131,14 +134,20 @@ impl Sight {
     #[must_use]
     pub fn inside(self, length: u64) -> Self {
         let span = self.span.clamp(1, length.max(1));
-        Self { from: self.from.min(length.max(1) - span), span }
+        Self { from: self.from.saturating_sub(self.lead).min(length.max(1) - span), span, lead: 0 }
+    }
+
+    /// The first and the last moment of the video that are seen.
+    #[must_use]
+    pub fn stretch(self) -> (u64, u64) {
+        (self.from.saturating_sub(self.lead), (self.from + self.span).saturating_sub(self.lead))
     }
 
     /// The place of a moment, from 0 at the left to 1 at the right; beyond them for one that is not seen.
     #[must_use]
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "a share of the timeline")]
     pub fn place(self, at: u64) -> f32 {
-        ((at as f64 - self.from as f64) / self.span.max(1) as f64) as f32
+        ((at as f64 + self.lead as f64 - self.from as f64) / self.span.max(1) as f64) as f32
     }
 
     /// The moment at a place.
@@ -150,15 +159,16 @@ impl Sight {
         reason = "milliseconds of a video"
     )]
     pub fn moment(self, place: f32) -> u64 {
-        self.from + (f64::from(place.clamp(0.0, 1.0)) * self.span as f64).round() as u64
+        let at = self.from + (f64::from(place.clamp(0.0, 1.0)) * self.span as f64).round() as u64;
+        at.saturating_sub(self.lead)
     }
 
     /// Where a block begins and ends, as two places; `None` when nothing of it is seen. One that goes on beyond the timeline has
     /// its end there, so that nobody takes the edge of the window for it.
     #[must_use]
     pub fn seen(self, (from, to): (u64, u64)) -> Option<(f32, f32)> {
-        let end = self.from + self.span;
-        (from < end && to > self.from).then(|| (self.place(from), self.place(to)))
+        let (begin, end) = self.stretch();
+        (from < end && to > begin).then(|| (self.place(from), self.place(to)))
     }
 }
 
@@ -233,7 +243,7 @@ mod tests {
     fn a_closer_look_keeps_its_place_and_stays_inside() {
         let whole = Sight::whole(100_000);
         let near = whole.closer(4.0, 50_000, 100_000);
-        assert_eq!(near, Sight { from: 37_500, span: 25_000 });
+        assert_eq!(near, Sight { from: 37_500, span: 25_000, lead: 0 });
         assert!((near.place(50_000) - whole.place(50_000)).abs() < 1e-3);
         assert_eq!(near.closer(1.0, 50_000, 100_000), whole);
         assert_eq!(whole.closer(1000.0, 100_000, 100_000).span, 2500, "no nearer than the closest");
@@ -241,13 +251,17 @@ mod tests {
         assert_eq!(near.moved(-1_000_000, 100_000).from, 0);
         assert_eq!(near.follow(90_000, 100_000).from, 75_000);
         assert_eq!(near.follow(40_000, 100_000), near);
-        assert_eq!(near.inside(10_000), Sight { from: 0, span: 10_000 });
+        assert_eq!(near.inside(10_000), Sight { from: 0, span: 10_000, lead: 0 });
+        // two seconds are cut off at the start: what is left stands where it stood, and closes up afterwards
+        let cut = Sight { lead: 2000, ..Sight::whole(10_000) };
+        assert_eq!((cut.place(0), cut.place(8000), cut.moment(0.5)), (0.2, 1.0, 3000));
+        assert_eq!((cut.stretch(), cut.inside(8000)), ((0, 8000), Sight::whole(8000)));
         assert_eq!(near.moment(near.place(41_234)), 41_234);
     }
 
     #[test]
     fn only_the_seen_part_of_a_block_is_shown() {
-        let sight = Sight { from: 1000, span: 1000 };
+        let sight = Sight { from: 1000, span: 1000, lead: 0 };
         assert_eq!(sight.seen((1250, 1500)), Some((0.25, 0.5)));
         assert_eq!(sight.seen((0, 5000)), Some((-1.0, 4.0)), "it goes on beyond both ends");
         assert_eq!(sight.seen((0, 1000)), None);

@@ -7,7 +7,7 @@ mod file;
 mod panel;
 mod stage;
 
-pub use stage::{pull_frame, SIDES};
+pub use stage::{begins_anew, new_frame, pull_frame, SIDES};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -84,6 +84,8 @@ enum Drag {
     View { from: Point<Pixels>, origin: (f32, f32) },
     /// The part that is kept is pulled at one of its handles, or as a whole.
     Frame { side: Option<usize>, from: kurbo::Point, before: Rect },
+    /// Another part is drawn, from there on.
+    NewFrame { from: kurbo::Point },
 }
 
 #[allow(clippy::struct_excessive_bools, reason = "each is a switch of its own in the window")]
@@ -439,9 +441,11 @@ impl DrawScreen {
             return;
         }
         if let Some(before) = self.crop {
-            if before.contains(at) {
-                self.drag = Some(Drag::Frame { side: None, from: at, before });
-            }
+            self.drag = Some(if begins_anew(before, at, self.work.whole()) {
+                Drag::NewFrame { from: at }
+            } else {
+                Drag::Frame { side: None, from: at, before }
+            });
             return;
         }
         let writer = self.writer.clone();
@@ -546,6 +550,13 @@ impl DrawScreen {
                     self.work.reframe(frame);
                 }
                 cx.notify();
+            }
+            Some(Drag::NewFrame { from }) => {
+                let to = self.at(event.position);
+                if let Some(frame) = new_frame(from, to, bars::RATIOS[self.ratio], self.work.whole()) {
+                    self.crop = Some(frame);
+                    cx.notify();
+                }
             }
             None if self.work.hand.is_busy() => {
                 let (at, reach, writer) = (self.at(event.position), self.reach(cx), self.writer.clone());

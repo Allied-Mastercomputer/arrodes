@@ -143,7 +143,7 @@ impl EditorScreen {
             .child(tool("hide", Icon::Blur, words.hide(), Self::add_veil))
             .child(tool("text", Icon::Text, words.text(), Self::add_text))
             .child(tool("mark", Icon::Flag, words.mark_it(), Self::mark_here))
-            .child(tool("crop", Icon::Crop, words.crop(), Self::begin_crop));
+            .child(tool("crop", Icon::Crop, words.crop_it(), Self::begin_crop));
         let middle = group()
             .child(quiet("first", Icon::SkipBack, words.to_the_start(), Self::first))
             .child(quiet("play", icon, name, Self::toggle_play).tone(Tone::Secondary))

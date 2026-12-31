@@ -202,14 +202,16 @@ impl DoneScreen {
         let length = millis(choice.length);
         let mut near: Vec<u64> = self.studio.read(cx).marked_in(&self.path).iter().map(|at| millis(*at)).collect();
         near.extend([0, length]);
+        // the bars stand beside the pictures
+        let look = Look::of(cx);
+        let frames = self.lane.size.width - look.density.inset_wide * 2.0;
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             clippy::cast_precision_loss,
             reason = "milliseconds of a video"
         )]
-        let reach =
-            (f32::from(Look::of(cx).density.inset) / f32::from(self.lane.size.width).max(1.0) * length as f32) as u64;
+        let reach = (f32::from(look.density.inset) / f32::from(frames).max(1.0) * length as f32) as u64;
         let held = catch(millis(moved), &near, if to.free { 0 } else { reach });
         let at = time(held.at);
         self.set_choice(&|choice| if start { choice.cut_from(at) } else { choice.cut_to(at) }, cx);

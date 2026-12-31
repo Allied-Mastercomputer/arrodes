@@ -23,7 +23,7 @@ use arrodes_core::port::{
     Browser, Call, Extras, Film, Host, Monitor, PortError, PortResult, Program, RecordPlan, Replay, Report, Shell,
     Shot, Speaker, System, Take, TrayMenus, TrayState, POLL,
 };
-use arrodes_core::project::{Project, CAMERA, EVENTS, MICROPHONE, SCREEN, SYSTEM};
+use arrodes_core::project::{Event, Happening, Project, CAMERA, EVENTS, MICROPHONE, SCREEN, SYSTEM};
 use arrodes_core::session::{Effect, Session};
 use arrodes_core::settings::{hotkey_text, AfterPicture, AppSound, Deed, Held, Hotkeys, Naming, Settings, Source};
 use arrodes_core::steps::{Action, Steps};
@@ -208,6 +208,26 @@ pub struct Places {
     /// Drawings that nobody saved yet: not among the pictures of the person, who could not open them with anything else.
     pub aside: PathBuf,
     pub machine: String,
+}
+
+impl Places {
+    /// Where the moments are kept that were marked in a finished video, which has no place for them itself.
+    fn marks_of(&self, video: &Path) -> PathBuf {
+        let mut name = video.file_name().unwrap_or_default().to_owned();
+        name.push(".jsonl");
+        self.aside.with_file_name("marks").join(name)
+    }
+}
+
+fn read_marks(library: &dyn arrodes_core::repository::LibraryRepository, file: &Path) -> Vec<Duration> {
+    let events = library.read_text(file).map_or_default(|text| Event::read_all(&text));
+    let marks = events.iter().filter(|event| event.what == Happening::Mark);
+    marks.map(|event| arrodes_core::project::time(event.at)).collect()
+}
+
+fn as_events(marks: &[Duration]) -> String {
+    let event = |at: &Duration| Event { at: arrodes_core::project::millis(*at), what: Happening::Mark };
+    Event::write_all(&marks.iter().map(event).collect::<Vec<_>>())
 }
 
 /// The same files as anybody can open them: a drawing with layers goes out as the picture it is when it is finished.
@@ -1243,7 +1263,7 @@ impl Studio {
             }
             if let Some(report) = Self::report(report, cx).flatten() {
                 Self::tell_problems(&report, cx);
-                studio.marked.insert(report.path.clone(), report.marks.clone());
+                studio.keep_marks(&report.path, report.marks.clone(), cx);
                 cx.emit(if report.path.is_dir() {
                     StudioEvent::RecordedToEdit(report.path)
                 } else {
@@ -1276,6 +1296,25 @@ impl Studio {
 
     // ---- finished videos ----
 
+    #[cfg(test)]
+    pub fn was_marked(&mut self, video: &Path, marks: Vec<Duration>, cx: &Context<'_, Self>) {
+        self.keep_marks(video, marks, cx);
+    }
+
+    /// They are found again when the app was closed in between.
+    fn keep_marks(&mut self, video: &Path, marks: Vec<Duration>, cx: &Context<'_, Self>) {
+        if !marks.is_empty() && !video.is_dir() {
+            let (library, file, text) = (self.system.library.clone(), self.places.marks_of(video), as_events(&marks));
+            let keep = async move {
+                if let Err(error) = library.save_text(&file, &text) {
+                    tracing::warn!("the marks were not kept: {error}");
+                }
+            };
+            cx.background_executor().spawn(keep).detach();
+        }
+        self.marked.insert(video.to_owned(), marks);
+    }
+
     /// The moments that were marked while this video was recorded.
     #[must_use]
     pub fn marked_in(&self, path: &Path) -> &[Duration] {
@@ -1292,14 +1331,18 @@ impl Studio {
         cx: &mut Context<'_, Self>,
         then: impl FnOnce(&mut Self, Option<(Film, Vec<Bitmap>)>, &mut Context<'_, Self>) + 'static,
     ) {
-        let films = self.system.films.clone();
+        let (films, library) = (self.system.films.clone(), self.system.library.clone());
+        let (video, noted) = (path.clone(), self.places.marks_of(&path));
         let job = move || {
             let film = films.open(&path)?;
             let moments: Vec<Duration> = (0..count).map(|i| film.length * i / count.max(1)).collect();
-            Ok((film, films.pictures(&path, &moments, height)?))
+            Ok((film, films.pictures(&path, &moments, height)?, read_marks(&*library, &noted)))
         };
         Self::work(cx, job, |studio, read, cx| {
-            let read = Self::report(read, cx);
+            let read = Self::report(read, cx).map(|(film, pictures, marks)| {
+                studio.marked.entry(video).or_insert(marks);
+                (film, pictures)
+            });
             then(studio, read, cx);
         });
     }
@@ -1309,12 +1352,13 @@ impl Studio {
     pub fn edit_video(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         let (films, library) = (self.system.films.clone(), self.system.library.clone());
         let videos = self.video_folder().to_owned();
+        let (known, noted) = (self.marked_in(&path).to_vec(), self.places.marks_of(&path));
         let job = move || -> PortResult<PathBuf> {
             let projects = library.all(std::slice::from_ref(&videos)).into_iter();
             let begun = projects.filter(|entry| entry.kind == Kind::Project).map(|entry| entry.path).find(|folder| {
                 let text = library.read_text(&Project::file(folder)).ok();
                 text.and_then(|text| Project::from_text(&text))
-                    .is_some_and(|known| known.source.as_ref() == Some(&path))
+                    .is_some_and(|project| project.source.as_ref() == Some(&path))
             });
             if let Some(folder) = begun {
                 return Ok(folder);
@@ -1326,6 +1370,10 @@ impl Studio {
             let project = Project::of_video(path, (film.width, film.height), fps, length);
             let folder = library.free_path(&videos, &name, "");
             library.save_text(&Project::file(&folder), &project.to_text())?;
+            let marks = if known.is_empty() { read_marks(&*library, &noted) } else { known };
+            if !marks.is_empty() {
+                library.save_text(&folder.join(EVENTS), &as_events(&marks))?;
+            }
             Ok(folder)
         };
         Self::work(cx, job, |studio, folder, cx| {
@@ -1620,14 +1668,17 @@ impl Studio {
     /// Gives a file another name.
     pub fn rename(&mut self, path: PathBuf, name: String, cx: &mut Context<'_, Self>) {
         let library = self.system.library.clone();
-        Self::work(
-            cx,
-            move || library.rename(&path, &name),
-            |studio, renamed, cx| {
-                Self::report(renamed, cx);
-                studio.refresh_library(cx);
-            },
-        );
+        let (known, noted) = (self.marked_in(&path).to_vec(), self.places.marks_of(&path));
+        let job = move || {
+            let marks = if known.is_empty() { read_marks(&*library, &noted) } else { known };
+            library.rename(&path, &name).map(|path| (path, marks))
+        };
+        Self::work(cx, job, |studio, renamed, cx| {
+            if let Some((path, marks)) = Self::report(renamed, cx) {
+                studio.keep_marks(&path, marks, cx);
+            }
+            studio.refresh_library(cx);
+        });
     }
 
     fn folders(&self) -> [PathBuf; 3] {

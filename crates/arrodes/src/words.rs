@@ -675,6 +675,8 @@ words! {
     keys_and_clicks: "Phím, chuột", "Keys, clicks";
     click: "Bấm chuột", "Click";
     crop_the_video: "Cắt khung hình", "Crop the video";
+    crop_it: "Cắt khung", "Crop";
+    how_to_crop_the_video: "Kéo chuột quanh phần muốn giữ. Muốn video ngắn lại thì kéo hai đầu của nó trên dòng thời gian", "Drag around the part to keep. To make the video shorter, pull its ends on the timeline";
     whole_picture: "Cả khung hình", "Whole picture";
     unreadable_hint: "File trong thư mục này bị thiếu hoặc hỏng", "A file in its folder is missing or broken";
     export: "Xuất video", "Export";
