@@ -11,6 +11,8 @@ part gets its number and its date.
 Known faults: #9
 
 ### Added
+- Ctrl+Shift+6 opens the main window from everywhere, also when it was closed. It can be changed in the settings ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
+- The page on which a tab is chosen speaks Vietnamese when Arrodes does ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
 - A finished video is played with Space, stepped through with the arrows and copied with Ctrl+C ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 - The part of a picture can be put right: drag beside it for another one, move it with the arrows, resize it with Shift and the arrows ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 - The wheel makes a line thicker or thinner while drawing over the screen, and Ctrl+X cuts a mark ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
@@ -22,6 +24,12 @@ Known faults: #9
 - Pictures and videos remember apart what is captured. A picture begins with dragging a part ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Fixed
+- A browser tab on which nothing moves is recorded with its picture. Before, the video had only sound ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
+- A video with few pictures is completed. Before, "Saving the video" could stand there for ever ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
+- After a tab was recorded the keys go to the window with the video, and no longer to the browser ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
+- A picture that is begun in the menu of the tray does not show that menu ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
+- Steps: F5 and the other keys of its kind are named, and the keys of Arrodes itself are left out ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
+- The samples of the themes in the settings are seen whole ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
 - Record steps with its key or from the tray opens the window with the steps. Before, they were recorded and nothing showed it ([7bb25f6](https://github.com/Allied-Mastercomputer/arrodes/commit/7bb25f6))
 - The card of the last moments tells how long the video really is ([7bb25f6](https://github.com/Allied-Mastercomputer/arrodes/commit/7bb25f6))
 - Library: the old name is marked when a file is renamed, so the first letter takes its place ([7d8c1b1](https://github.com/Allied-Mastercomputer/arrodes/commit/7d8c1b1))
