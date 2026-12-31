@@ -10,23 +10,26 @@ part gets its number and its date.
 
 Known faults: #2
 
+## [0.3.11] - 2026-12-31
+
 ### Added
-- Several pictures and videos are open in one window at the same time, each in a tab of its own
+- Several pictures and videos are open in one window at the same time, each in a tab of its own ([9d3753b](https://github.com/Allied-Mastercomputer/arrodes/commit/9d3753b))
 - "New picture" and "New video" in that window begin at once (Ctrl N), and the result comes as one more tab. The arrow beside
-  them has the other ways: a region, an app, the screen, an empty sheet, what was copied, or a file
-- "Take another" after a picture was taken, and the hotkey does the same. The last picture waits in the Library with its marks
-- "Save to edit later" in the picture editor keeps every mark movable, in a file of this app
+  them has the other ways: a region, an app, the screen, an empty sheet, what was copied, or a file ([9d3753b](https://github.com/Allied-Mastercomputer/arrodes/commit/9d3753b))
+- "Take another" after a picture was taken, and the hotkey does the same. The last picture waits in the Library with its marks ([b2dc21d](https://github.com/Allied-Mastercomputer/arrodes/commit/b2dc21d))
+- "Save to edit later" in the picture editor keeps every mark movable, in a file of this app ([b2dc21d](https://github.com/Allied-Mastercomputer/arrodes/commit/b2dc21d))
 
 ### Fixed
-- Save in the picture editor makes a picture of everything on the sheet that anybody can open, and no longer a file of this app
-- Save as asks the system for the name and the folder
-- A drawing with layers that is copied or dragged out of the Library goes out as a PNG
+- Save in the picture editor makes a picture of everything on the sheet that anybody can open, and no longer a file of this app ([b2dc21d](https://github.com/Allied-Mastercomputer/arrodes/commit/b2dc21d))
+- Save as asks the system for the name and the folder ([b2dc21d](https://github.com/Allied-Mastercomputer/arrodes/commit/b2dc21d))
+- A drawing with layers that is copied or dragged out of the Library goes out as a PNG ([b2dc21d](https://github.com/Allied-Mastercomputer/arrodes/commit/b2dc21d))
 - The picture no longer jumps when a mark is chosen in a narrow window. The bar above has one row at any width, and what finds no
-  room there is in a list, in a card or under "More tools"
+  room there is in a list, in a card or under "More tools" ([d46dbc4](https://github.com/Allied-Mastercomputer/arrodes/commit/d46dbc4))
+- A picture that was just taken and opened in the editor is not lost without a word when it is closed ([cffc9a4](https://github.com/Allied-Mastercomputer/arrodes/commit/cffc9a4))
 
 ### Changed
-- The main window stays open while a picture is taken, and comes back after a recording. Only the person closes it
-- The main window is still at the place that was chosen in it, and no longer goes back to "Record video"
+- The main window stays open while a picture is taken, and comes back after a recording. Only the person closes it ([5d05aa9](https://github.com/Allied-Mastercomputer/arrodes/commit/5d05aa9))
+- The main window is still at the place that was chosen in it, and no longer goes back to "Record video" ([5d05aa9](https://github.com/Allied-Mastercomputer/arrodes/commit/5d05aa9))
 
 ## [0.3.10] - 2026-12-30
 
@@ -167,7 +170,9 @@ Known faults: #2
 
 The first version.
 
-[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/301a8c4...main
+[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/cffc9a4...main
+[0.3.11]: https://github.com/Allied-Mastercomputer/arrodes/compare/459de53...cffc9a4
+[0.3.10]: https://github.com/Allied-Mastercomputer/arrodes/compare/301a8c4...459de53
 [0.3.9]: https://github.com/Allied-Mastercomputer/arrodes/compare/012778f...301a8c4
 [0.3.8]: https://github.com/Allied-Mastercomputer/arrodes/compare/7e7d1af...75d22dc
 [0.3.7]: https://github.com/Allied-Mastercomputer/arrodes/compare/eb31fcd...7e7d1af
