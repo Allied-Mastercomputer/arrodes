@@ -3100,6 +3100,38 @@ fn the_part_that_was_taken_is_put_right(cx: &mut TestAppContext) {
     assert!(other.x1 < first.x0 && other.width() > 100.0, "{other:?}");
 }
 
+/// Files are chosen as in every folder: a press takes one, Ctrl adds one, Shift takes a row, and the arrows go on.
+#[gpui_kit::test]
+fn files_are_chosen_as_in_a_folder(cx: &mut TestAppContext) {
+    let places = crate::studio::tests::places("uc-folder-ways");
+    std::fs::create_dir_all(&places.pictures).unwrap();
+    for name in ["one", "two", "three"] {
+        std::fs::write(places.pictures.join(format!("{name}.png")), "x").unwrap();
+    }
+    let mut user = User::starts_in(places, cx, nothing_wrong);
+    user.presses(Slot::Home, "Library");
+    let chosen = |user: &mut User<'_>| {
+        let home = user.desk.read_with(user.cx, |desk, _| desk.home.as_ref().and_then(WeakEntity::upgrade).unwrap());
+        home.read_with(user.cx, HomeScreen::chosen_names)
+    };
+    user.presses(Slot::Home, "one");
+    user.presses(Slot::Home, "two");
+    assert_eq!(chosen(&mut user), ["two"]);
+    user.presses(Slot::Home, "two");
+    assert_eq!(chosen(&mut user), ["two"], "a second press does not let go of it");
+    user.presses_with(Slot::Home, "one", gpui_kit::Modifiers::control());
+    assert_eq!(chosen(&mut user).len(), 2);
+    user.types(Slot::Home, "home");
+    let first = chosen(&mut user);
+    user.types(Slot::Home, "right");
+    let second = chosen(&mut user);
+    assert!(first.len() == 1 && second.len() == 1 && first != second);
+    user.types(Slot::Home, "home");
+    let last = ["one", "two", "three"].into_iter().find(|name| ![&first[0], &second[0]].contains(&&(*name).to_owned()));
+    user.presses_with(Slot::Home, last.unwrap(), gpui_kit::Modifiers::shift());
+    assert_eq!(chosen(&mut user).len(), 3);
+}
+
 /// What was just drawn is still chosen, and the whole picture is copied all the same.
 #[gpui_kit::test]
 fn the_picture_is_copied_right_after_a_mark(cx: &mut TestAppContext) {

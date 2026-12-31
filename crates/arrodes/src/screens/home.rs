@@ -201,6 +201,11 @@ impl HomeScreen {
         self.place
     }
 
+    #[cfg(test)]
+    pub fn chosen_names(&self, cx: &App) -> Vec<String> {
+        self.library.read(cx).chosen_names(cx)
+    }
+
     /// Shows another place, as from the tray.
     pub fn go(&mut self, place: Place, cx: &mut Context<'_, Self>) {
         if self.place == Place::Settings && place != Place::Settings {

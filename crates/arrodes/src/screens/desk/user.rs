@@ -242,6 +242,12 @@ impl<'a> User<'a> {
 
     #[track_caller]
     pub fn presses(&mut self, slot: Slot, label: &str) {
+        self.presses_with(slot, label, Modifiers::default());
+    }
+
+    /// With keys held down, as for choosing one more.
+    #[track_caller]
+    pub fn presses_with(&mut self, slot: Slot, label: &str, keys: Modifiers) {
         // it is in the title bar of the system, unless there is none
         if label == "window-close" && self.finds(slot, label).is_none() {
             self.closes(slot);
@@ -253,12 +259,15 @@ impl<'a> User<'a> {
         // pressing a window brings it to the front
         let _ = self.cx.update_window(window, |_, window, _| window.activate_window());
         let mut cx = VisualTestContext::from_window(window, self.cx);
-        cx.simulate_mouse_move(at, None, Modifiers::default());
-        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        if keys != Modifiers::default() {
+            cx.simulate_modifiers_change(keys);
+        }
+        cx.simulate_mouse_move(at, None, keys);
+        cx.simulate_mouse_down(at, MouseButton::Left, keys);
         // a hand is never quite still
         let shaken = at + gpui_kit::point(shake, shake);
-        cx.simulate_mouse_move(shaken, MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_up(shaken, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(shaken, MouseButton::Left, keys);
+        cx.simulate_mouse_up(shaken, MouseButton::Left, keys);
         self.settle();
     }
 

@@ -333,7 +333,7 @@ words! {
     reading_video: "Đang đọc video…", "Reading the video…";
     today: "Hôm nay", "Today";
     yesterday: "Hôm qua", "Yesterday";
-    library_hint: "Bấm để chọn, bấm đúp để mở, kéo để thả vào chat", "Click to pick, double-click to open, drag into a chat";
+    library_hint: "Bấm để chọn, giữ Ctrl để chọn thêm, bấm đúp để mở, kéo để thả vào chat", "Click to pick, Ctrl for more, double-click to open, drag into a chat";
     nothing_found_hint: "Thử tên khác, hoặc chọn Tất cả", "Try another name, or choose All";
     default_microphone: "Micro mặc định", "Default microphone";
     default_speaker: "Loa mặc định", "Default speaker";

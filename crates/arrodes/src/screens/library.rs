@@ -1,6 +1,7 @@
 //! Everything the person has made.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -11,11 +12,11 @@ use allied_gpui::{
     NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar,
 };
 use arrodes_core::library::{is_unsaved, Entry, Filter, Kind};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use gpui_kit::{
     canvas, div, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Window,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::preferences::gigabytes;
@@ -46,6 +47,9 @@ pub struct LibraryScreen {
     filter: Filter,
     search: Entity<InputState>,
     chosen: Vec<PathBuf>,
+    /// The file that was pressed last: a row of files begins there.
+    anchor: Option<PathBuf>,
+    scroll: ScrollHandle,
     /// How many pages of tiles are shown.
     pages: usize,
     /// Where each tile stands in the window.
@@ -111,6 +115,8 @@ impl LibraryScreen {
             filter: Filter::default(),
             search,
             chosen: Vec::new(),
+            anchor: None,
+            scroll: ScrollHandle::new(),
             pages: 1,
             places: Rc::default(),
             room: Rc::default(),
@@ -153,6 +159,69 @@ impl LibraryScreen {
         entries.iter().filter(|entry| self.chosen.contains(&entry.path)).cloned().collect()
     }
 
+    /// The names of what is chosen.
+    #[cfg(test)]
+    pub fn chosen_names(&self, cx: &App) -> Vec<String> {
+        self.chosen_entries(cx).into_iter().map(|entry| entry.name).collect()
+    }
+
+    /// As in every folder: a press takes this file only, with Ctrl one more or one less, and with Shift all up to it.
+    fn choose(&mut self, path: &Path, one_more: bool, all_to: bool, cx: &mut Context<'_, Self>) {
+        let page = self.page(cx);
+        let at = |path: &Path| page.iter().position(|entry| entry.path == path);
+        if let (true, Some(from), Some(to)) = (all_to, self.anchor.as_deref().and_then(at), at(path)) {
+            self.chosen = page[from.min(to)..=from.max(to)].iter().map(|entry| entry.path.clone()).collect();
+            cx.notify();
+            return;
+        }
+        match self.chosen.iter().position(|chosen| chosen == path) {
+            Some(at) if one_more => drop(self.chosen.remove(at)),
+            None if one_more => self.chosen.push(path.to_owned()),
+            _ => self.chosen = vec![path.to_owned()],
+        }
+        self.anchor = Some(path.to_owned());
+        cx.notify();
+    }
+
+    /// The arrows go from one file to the next, and what they come to is brought into sight.
+    fn go_on(&mut self, key: &str, cx: &mut Context<'_, Self>) {
+        let page = self.page(cx);
+        let now = self.chosen.last().and_then(|path| page.iter().position(|entry| entry.path == *path));
+        let to = match (now, key) {
+            (None, _) | (_, "home") => 0,
+            (_, "end") => page.len().saturating_sub(1),
+            (Some(now), "left") => now.saturating_sub(1),
+            (Some(now), "right") => now + 1,
+            (Some(now), _) => self.in_the_next_row(&page, now, key == "down").unwrap_or(now),
+        };
+        let Some(entry) = page.get(to) else { return };
+        let path = entry.path.clone();
+        self.choose(&path, false, false, cx);
+        if let Some(tile) = self.places.borrow().get(&path) {
+            let (room, mut offset) = (self.room.get(), self.scroll.offset());
+            if tile.bottom() > room.bottom() {
+                offset.y -= tile.bottom() - room.bottom();
+            } else if tile.top() < room.top() {
+                offset.y += room.top() - tile.top();
+            }
+            self.scroll.set_offset(offset);
+        }
+    }
+
+    /// The file right above or below, also when a day ends with a row that is not full.
+    fn in_the_next_row(&self, page: &[Entry], now: usize, down: bool) -> Option<usize> {
+        let places = self.places.borrow();
+        let from = *places.get(&page[now].path)?;
+        let there = page.iter().enumerate().filter_map(|(i, entry)| Some((i, *places.get(&entry.path)?)));
+        let there =
+            there.filter(|(_, tile)| if down { tile.top() >= from.bottom() } else { tile.bottom() <= from.top() });
+        let far = |tile: &Bounds<Pixels>| {
+            let way = tile.center() - from.center();
+            (f32::from(way.y.abs()), f32::from(way.x.abs()))
+        };
+        there.min_by(|(_, a), (_, b)| far(a).partial_cmp(&far(b)).unwrap_or(Ordering::Equal)).map(|(i, _)| i)
+    }
+
     fn tile(&self, entry: &Entry, words: Words, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let thumb = self.thumbs.read(cx).get(entry).cloned();
         let picture = thumb.as_ref().and_then(|thumb| thumb.image.clone());
@@ -163,12 +232,9 @@ impl LibraryScreen {
             id.clone(),
             cover(picture, cx),
             entry.name.clone(),
-            act(cx, move |screen: &mut Self, _, cx| {
-                match screen.chosen.iter().position(|chosen| *chosen == path) {
-                    Some(at) => drop(screen.chosen.remove(at)),
-                    None => screen.chosen.push(path.clone()),
-                }
-                cx.notify();
+            act(cx, move |screen: &mut Self, window, cx| {
+                let keys = window.modifiers();
+                screen.choose(&path, keys.control || keys.platform, keys.shift, cx);
             }),
         )
         .detail(about(entry, thumb.as_ref(), rescued, words))
@@ -330,6 +396,12 @@ impl LibraryScreen {
         })
         .detach();
         field.update(cx, |field, cx| field.focus(window, cx));
+        // the first letter takes the place of the old name
+        cx.on_next_frame(window, |_, window, cx| {
+            // the field is drawn in this frame, and hears of it in the one after
+            cx.on_next_frame(window, |_, window, cx| window.dispatch_action(Box::new(SelectAll), cx));
+            cx.notify();
+        });
         self.naming = Some((path, field));
         cx.notify();
     }
@@ -407,6 +479,14 @@ impl LibraryScreen {
             "a" if event.keystroke.modifiers.control => {
                 let entries = self.studio.read(cx).entries();
                 self.chosen = entries.iter().filter(|e| self.filter.takes(e)).map(|e| e.path.clone()).collect();
+            }
+            "left" | "right" | "up" | "down" | "home" | "end"
+                if !self.search.read(cx).focus_handle(cx).is_focused(window) =>
+            {
+                self.go_on(event.keystroke.key.as_str(), cx);
+            }
+            "f" if event.keystroke.modifiers.control => {
+                self.search.update(cx, |search, cx| search.focus(window, cx));
             }
             "enter" => {
                 if let [entry] = self.chosen_entries(cx).as_slice() {
@@ -634,6 +714,7 @@ impl Render for LibraryScreen {
                             .flex_1()
                             .min_w_0()
                             .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
                             .p(d.card_padding)
                             .children(groups)
                             .when(more, |tiles| {
