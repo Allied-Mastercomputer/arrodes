@@ -11,6 +11,8 @@ part gets its number and its date.
 Known faults: #9
 
 ### Added
+- Ctrl+Z in the library brings back what went to the bin ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- With GIF as the usual kind of video, a quick recording becomes a GIF by itself; the video is kept as well ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - A drawing that was saved to be edited later opens in Arrodes with a double click in its folder ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
 - Ctrl+Shift+6 opens the main window from everywhere, also when it was closed. It can be changed in the settings ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
 - The page on which a tab is chosen speaks Vietnamese when Arrodes does ([a3fd5b9](https://github.com/Allied-Mastercomputer/arrodes/commit/a3fd5b9))
@@ -20,11 +22,27 @@ Known faults: #9
 - "Shortcuts" in the main window and in the tray opens the sheet with all keys, as F1 does ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Changed
+- Escape no longer closes the tab of a picture; Ctrl+W and its cross do ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- A GIF opens in the program Windows has for it ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- A file that is made of a video is called like that video ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - "Take another" is now "Take again": the wrong picture is given up and not kept, and the choice is there again ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 - Library: a press takes one file, Ctrl adds one, Shift takes a row, the arrows go on, and Ctrl+F searches. Before, every press added one more ([7d8c1b1](https://github.com/Allied-Mastercomputer/arrodes/commit/7d8c1b1))
 - Pictures and videos remember apart what is captured. A picture begins with dragging a part ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Fixed
+- What is hidden can no longer be read: blocks and blur grow with the size of the writing, in pictures and in videos ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- A changed picture that was only copied is not lost: closing it asks first ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- Looking around in a picture no longer marks it as changed ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- The keys that steer Arrodes are not in the videos it makes ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- "Record another" and then Escape brings the finished video back, with its trimming ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- The space bar plays a finished video also after something else was pressed ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- "Folder" of a finished video opens with the file chosen ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- The highlighter begins in yellow and keeps its own colour ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- Two pictures that changed places go back in one step, with their numbers ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- Library: Enter answers the question about several files, Escape gives the search up, and a file that got another name stays chosen ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- Library: long names are cut in the middle, so that the time is seen; the whole name shows when the pointer rests on it ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- Library: the answer after deleting covers neither the filter nor the search ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
+- The panel of a sheet stays in its place when a picture is chosen ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - Print Screen opens Arrodes as soon as it is chosen. Before, Windows could go on opening its own snipping tool ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
 - "Quick" and "Edit first" can be chosen by pressing anywhere on their line ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
 - A picture whose rest is dimmed has no light line at its edge in the editor. The saved file never had one ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
