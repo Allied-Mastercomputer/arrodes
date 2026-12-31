@@ -10,8 +10,10 @@ part gets its number and its date.
 
 Known faults: #2
 
+## [0.3.13] - 2026-12-31
+
 ### Fixed
-- The chosen tab stays in sight when the window is made narrower
+- The chosen tab stays in sight when the window is made narrower ([d39ac1c](https://github.com/Allied-Mastercomputer/arrodes/commit/d39ac1c))
 
 ## [0.3.12] - 2026-12-31
 
@@ -180,7 +182,8 @@ Known faults: #2
 
 The first version.
 
-[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/46c7ac7...main
+[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/d39ac1c...main
+[0.3.13]: https://github.com/Allied-Mastercomputer/arrodes/compare/46c7ac7...d39ac1c
 [0.3.12]: https://github.com/Allied-Mastercomputer/arrodes/compare/cffc9a4...46c7ac7
 [0.3.11]: https://github.com/Allied-Mastercomputer/arrodes/compare/459de53...cffc9a4
 [0.3.10]: https://github.com/Allied-Mastercomputer/arrodes/compare/301a8c4...459de53
