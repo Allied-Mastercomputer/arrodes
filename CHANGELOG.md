@@ -11,6 +11,12 @@ part gets its number and its date.
 Known faults: #9
 
 ### Fixed
+- Video editor: the end that is pulled follows the pointer. Before, pulling the start moved the end of the video ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
+- Video editor: a press on the video goes to that moment, and the tools no longer move away when a zoom, a hidden place or a text is added ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
+- Video editor: moments that were marked in a quick video are on the timeline, also after the app was closed ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
+- The bars that trim a video stand beside the part that is kept, and cover neither it nor a mark ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
+- Crop: the part to keep is drawn right on the picture, in the video editor and in the picture editor ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
+- Text in the picture editor begins larger ([d3de8fa](https://github.com/Allied-Mastercomputer/arrodes/commit/d3de8fa))
 - A region that reaches over to the next monitor ends where the button is let go there ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
 - The main window is never higher than the screen has room for, so the button to start is always seen ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
 - A screen of 4K is recorded with nearly 30 new pictures a second, where a laptop had 20 to 24 before ([12bc4e1](https://github.com/Allied-Mastercomputer/arrodes/commit/12bc4e1))
