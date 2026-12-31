@@ -10,10 +10,35 @@ part gets its number and its date.
 
 Known faults: #2
 
-## [0.3.13] - 2026-12-31
+## [0.4.0] - 2026-12-31
+
+The first version given out since 0.2.3. This is what is new since then; the versions below have every change.
+
+### Added
+- One main window for recording, pictures, editing, the library and the settings
+- Recording an app, a browser tab, or a region that reaches over several screens, at 24, 30 or 60 pictures a second
+- An editor for videos: cut, zoom, hide, write, set a ground, and change the sound, also in a video from elsewhere
+- An editor for pictures: several files in tabs, marks that can be moved, resized and turned, and drawings that keep their layers
+- "New picture", "New video" and "Take another": the next one is one press away
+- Pressed keys can be moved, made larger and given another look, also while recording
+- Print Screen can be the shortcut. The app takes it from Windows when asked, and gives it back
+- Linux (Wayland), with a package for Debian and Ubuntu
+- A log a fault can be found with: "Open the log folder" in the menu of the tray
+
+### Changed
+- Camera, sound, keys and the rate can be changed while recording
+- Save in the picture editor makes a PNG or JPEG that anybody can open, and Save as asks the system for a name and a folder
+- The main window stays open until the person closes it
 
 ### Fixed
+- The screen does not zoom in and back for a moment when a region is asked for
+- Recordings of an app, and those with the camera on, keep their full rate
+- A recording goes on when Windows ends the capture or the sound device changes, and the machine stays awake
 - The chosen tab stays in sight when the window is made narrower ([d39ac1c](https://github.com/Allied-Mastercomputer/arrodes/commit/d39ac1c))
+
+### Before you start it
+- Quit an older version from its tray menu first: versions up to 0.3.9 do not make room for a newer one
+- Two screens with different scales have not been tried yet. What is known to be wrong is in [issue 2](https://github.com/Allied-Mastercomputer/arrodes/issues/2)
 
 ## [0.3.12] - 2026-12-31
 
@@ -182,8 +207,8 @@ Known faults: #2
 
 The first version.
 
-[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/d39ac1c...main
-[0.3.13]: https://github.com/Allied-Mastercomputer/arrodes/compare/46c7ac7...d39ac1c
+[Unreleased]: https://github.com/Allied-Mastercomputer/arrodes/compare/v0.4.0...main
+[0.4.0]: https://github.com/Allied-Mastercomputer/arrodes/compare/v0.2.3...v0.4.0
 [0.3.12]: https://github.com/Allied-Mastercomputer/arrodes/compare/cffc9a4...46c7ac7
 [0.3.11]: https://github.com/Allied-Mastercomputer/arrodes/compare/459de53...cffc9a4
 [0.3.10]: https://github.com/Allied-Mastercomputer/arrodes/compare/301a8c4...459de53
