@@ -1,14 +1,14 @@
 # Changelog
 
 What each version changed for the person who uses it. The newest stands first. What is still wrong is one list in
-[issue 2](https://github.com/Allied-Mastercomputer/arrodes/issues/2).
+[issue 9](https://github.com/Allied-Mastercomputer/arrodes/issues/9).
 
 A change is written here in the commit that makes it, under "Unreleased". When the version is raised, that
 part gets its number and its date.
 
 ## [Unreleased]
 
-Known faults: #2
+Known faults: #9
 
 ## [0.4.0] - 2026-12-31
 
