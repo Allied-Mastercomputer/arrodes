@@ -350,6 +350,7 @@ impl Desk {
             StudioEvent::LibraryRequested => self.open_at(At::Library, None, cx),
             StudioEvent::SettingsRequested => self.open_preferences(Page::General, cx),
             StudioEvent::ShortcutsRequested => self.open_shortcuts(cx),
+            StudioEvent::StepsRequested => self.open_steps(cx),
             StudioEvent::EditPictureRequested => self.open_at(At::EditPicture, None, cx),
             StudioEvent::EditVideoRequested => self.open_at(At::EditVideo, None, cx),
             StudioEvent::LossRequested { again } => {

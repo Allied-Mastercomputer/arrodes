@@ -399,6 +399,8 @@ struct Saved {
     small: Option<Arc<Bitmap>>,
     /// Its length, as a person reads it.
     length: String,
+    /// The same in whole seconds: less than what is kept when that has only just begun.
+    seconds: Option<u64>,
 }
 
 /// The card after a video.
@@ -433,7 +435,8 @@ impl ReplayCard {
 
     pub fn show(&mut self, path: PathBuf, made: Made, cx: &mut Context<'_, Self>) {
         self.made = made;
-        self.saved = Some(Saved { path: path.clone(), picture: None, small: None, length: String::new() });
+        self.saved =
+            Some(Saved { path: path.clone(), picture: None, small: None, length: String::new(), seconds: None });
         let card = cx.weak_entity();
         // a recording that can still be edited is a folder, and its picture is in the file of the screen
         let film = if path.extension().is_some() { path.clone() } else { path.join(SCREEN) };
@@ -441,9 +444,10 @@ impl ReplayCard {
             studio.read_film(film, 1, HEIGHT, cx, move |_, read, cx| {
                 let Some((film, pictures)) = read else { return };
                 let small = pictures.first().map(|picture| Arc::new(picture.fitted(DRAGGED.0, DRAGGED.1)));
+                let seconds = Some(film.length.as_secs());
                 let (picture, length) = (pictures.first().map(to_image), clock(film.length));
                 let _ = card.update(cx, |card, cx| {
-                    card.saved = Some(Saved { path, picture, small, length });
+                    card.saved = Some(Saved { path, picture, small, length, seconds });
                     cx.notify();
                 });
             });
@@ -513,7 +517,9 @@ impl Render for ReplayCard {
         let saved = self.saved.as_ref().map(|saved| {
             let (title, detail) = match self.made {
                 Made::Recorded => (words.video_saved().to_owned(), words.drag_or_paste()),
-                Made::Moments => (words.saved_moments(seconds), words.drag_or_paste()),
+                Made::Moments => {
+                    (words.saved_moments(saved.seconds.unwrap_or(seconds).min(seconds)), words.drag_or_paste())
+                }
                 Made::Rescued => (words.recording_rescued().to_owned(), words.recording_rescued_detail()),
             };
             let mut card = FloatingCard::new(title, detail)

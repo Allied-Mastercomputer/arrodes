@@ -189,6 +189,8 @@ pub enum StudioEvent {
     SettingsRequested,
     /// The sheet with all keys.
     ShortcutsRequested,
+    /// The window with the steps, asked for by a hotkey or in the tray.
+    StepsRequested,
     EditPictureRequested,
     EditVideoRequested,
     /// The running recording is to go, and with `again` a new one takes its place.
@@ -2164,8 +2166,15 @@ impl Studio {
             Deed::Pause => self.toggle_pause(cx),
             Deed::Draw => self.set_drawing(!self.recording.draws, cx),
             Deed::Mark => self.mark_moment(cx),
-            Deed::Steps if self.records_steps() => self.stop_steps(cx),
-            Deed::Steps => self.record_steps(cx),
+            Deed::Steps => {
+                // the window first: without it nobody sees that every press is written down
+                cx.emit(StudioEvent::StepsRequested);
+                if self.records_steps() {
+                    self.stop_steps(cx);
+                } else {
+                    self.record_steps(cx);
+                }
+            }
         }
     }
 

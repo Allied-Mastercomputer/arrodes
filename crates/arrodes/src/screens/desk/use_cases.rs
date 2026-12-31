@@ -3132,6 +3132,22 @@ fn files_are_chosen_as_in_a_folder(cx: &mut TestAppContext) {
     assert_eq!(chosen(&mut user).len(), 3);
 }
 
+/// The hotkey for the steps shows their window: nobody would know that they are recorded, or could stop them.
+#[gpui_kit::test]
+fn steps_begun_with_a_key_are_seen(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-steps-key", cx, nothing_wrong);
+    user.calls(Call::Deed(Deed::Steps));
+    user.sees(&["Home", "Steps"]);
+    assert!(user.studio.read_with(user.cx, |studio, _| studio.records_steps()));
+    user.machine.elsewhere(Action::Typing);
+    user.settle();
+    user.calls(Call::Deed(Deed::Steps));
+    user.sees(&["Home", "Steps"]);
+    let (records, count) =
+        user.studio.read_with(user.cx, |studio, _| (studio.records_steps(), studio.steps().all().len()));
+    assert_eq!((records, count), (false, 1), "they are still there");
+}
+
 /// What was just drawn is still chosen, and the whole picture is copied all the same.
 #[gpui_kit::test]
 fn the_picture_is_copied_right_after_a_mark(cx: &mut TestAppContext) {
