@@ -81,6 +81,8 @@ pub struct FilesScreen {
     asks: bool,
     /// Another tab was chosen, and the keys go to it.
     turned: bool,
+    /// Has the keys while the person is asked about all files.
+    focus: FocusHandle,
 }
 
 impl EventEmitter<FilesEvent> for FilesScreen {}
@@ -121,14 +123,23 @@ impl View {
 }
 
 impl FilesScreen {
-    pub fn new(studio: Entity<Studio>, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        // a field that goes takes the keys with it, and no shortcut would work after that
+        cx.on_focus_lost(window, |files: &mut Self, window, cx| {
+            let focus = match files.files.get(files.chosen) {
+                Some(opened) if !files.asks => opened.view.focus(cx),
+                _ => files.focus.clone(),
+            };
+            window.focus(&focus, cx);
+        })
+        .detach();
         cx.subscribe(&studio, |_, _, event: &StudioEvent, cx| {
             if matches!(event, StudioEvent::ExportChanged | StudioEvent::SettingsChanged) {
                 cx.notify();
             }
         })
         .detach();
-        Self { studio, files: Vec::new(), chosen: 0, open: None, asks: false, turned: false }
+        Self { studio, files: Vec::new(), chosen: 0, open: None, asks: false, turned: false, focus: cx.focus_handle() }
     }
 
     /// Opens a file in a new tab, or turns to the tab it has already.
@@ -259,7 +270,14 @@ impl FilesScreen {
             self.turn_to(index, cx);
         }
         match view {
-            View::Picture(_, screen) => screen.update(cx, DrawScreen::close),
+            View::Picture(_, screen) => {
+                let name = self.names(self.studio.read(cx).words(), cx).swap_remove(index);
+                let others = self.files.len() > 1;
+                screen.update(cx, |screen, cx| {
+                    screen.is_called(name, others);
+                    screen.close(cx);
+                });
+            }
             View::Video(screen) => screen.update(cx, EditorScreen::close),
         }
         self.open = None;
@@ -352,11 +370,20 @@ impl FilesScreen {
         .detach();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
-        let (key, keys) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
-        if key == "escape" && (self.asks || self.open.is_some()) {
-            (self.asks, self.open) = (false, None);
+    /// What lies over the files goes first. The file below must not hear of the key.
+    fn give_up(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        if event.keystroke.key == "escape" && (self.asks || self.open.is_some()) {
+            (self.asks, self.open, self.turned) = (false, None, true);
             cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<'_, Self>) {
+        let (key, keys) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        // the answer that loses nothing, unless a button has the keys
+        if self.asks && key == "enter" && self.focus.is_focused(window) {
+            self.save_all(cx);
             cx.stop_propagation();
             return;
         }
@@ -643,7 +670,16 @@ impl FilesScreen {
             .answer(Button::new("stay", words.cancel()).tone(Tone::Ghost).on_click(stay))
             .answer(Button::new("lose-all", words.close_without_saving()).tone(Tone::Secondary).on_click(lose))
             .answer(Button::new("save-all", words.save_all()).tone(Tone::Accent).on_click(save));
-        let shell = div().absolute().top_0().left_0().size_full().occlude().flex().items_center().justify_center();
+        let shell = div()
+            .track_focus(&self.focus)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center();
         Some(shell.bg(look.color.surface_scrim).child(question).into_any_element())
     }
 }
@@ -651,13 +687,21 @@ impl FilesScreen {
 impl Titled for FilesScreen {
     fn title(&self, cx: &App) -> String {
         match self.files.get(self.chosen).map(|opened| &opened.view) {
-            Some(View::Picture(_, screen)) => screen.read(cx).title(cx),
+            Some(view @ View::Picture(..)) => {
+                let name = self.names(self.studio.read(cx).words(), cx).swap_remove(self.chosen);
+                // the dot tells of changes that are in no file yet
+                if view.is_changed(cx) {
+                    format!("• {name}")
+                } else {
+                    name
+                }
+            }
             Some(View::Video(screen)) => screen.read(cx).title(cx),
             None => "Arrodes".to_owned(),
         }
     }
 
-    fn closing(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+    fn closing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.open = None;
         match self.unsaved(cx).len() {
             0 => self.shut_all(cx),
@@ -665,6 +709,7 @@ impl Titled for FilesScreen {
             1 if self.files.len() == 1 => self.shut(0, cx),
             _ => {
                 self.asks = true;
+                window.focus(&self.focus, cx);
                 cx.notify();
             }
         }
@@ -687,12 +732,13 @@ impl Render for FilesScreen {
             View::Picture(_, screen) => screen.into_any_element(),
             View::Video(screen) => screen.into_any_element(),
         });
-        let keys = cx.listener(|files: &mut Self, event: &KeyDownEvent, _, cx| files.key(event, cx));
+        let keys = cx.listener(|files: &mut Self, event: &KeyDownEvent, window, cx| files.key(event, window, cx));
+        let give_up = cx.listener(|files: &mut Self, event: &KeyDownEvent, _, cx| files.give_up(event, cx));
         let frame = WindowFrame::new()
             .children(title)
             .child(strip)
             .child(div().flex_1().min_h_0().w_full().children(content))
             .children(self.question(words, cx));
-        div().size_full().on_key_down(keys).child(frame)
+        div().size_full().capture_key_down(give_up).on_key_down(keys).child(frame)
     }
 }

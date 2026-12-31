@@ -2879,6 +2879,7 @@ fn take_new_pictures_from_the_editor(cx: &mut TestAppContext) {
     user.presses(Slot::Drawing(1), "New picture");
     user.sees(&["Drawing(1)", "Home", "Pick(1)"]);
     assert_eq!(veiled(&user), 1, "the editor is not in the way");
+    assert_eq!(user.machine.veiled_in_shot.load(Ordering::Relaxed), 1, "and was gone before the picture was taken");
     user.types(PICK, "escape");
     user.sees(&["Drawing(1)", "Home"]);
     assert_eq!(veiled(&user), 0, "and is there again");
@@ -2901,14 +2902,42 @@ fn take_new_pictures_from_the_editor(cx: &mut TestAppContext) {
     user.presses(Slot::Drawing(3), "Do not save");
     user.sees(&["Drawing(2)", "Drawing(4)", "Home"]);
     let before = count(&mut user);
-    user.presses(Slot::Drawing(2), "window-close");
-    user.presses(Slot::Drawing(2), "Cancel");
-    user.sees(&["Drawing(2)", "Drawing(4)", "Home"]);
+    for no in ["Cancel", "escape"] {
+        user.presses(Slot::Drawing(2), "window-close");
+        if no == "escape" {
+            user.types(Slot::Drawing(2), no);
+        } else {
+            user.presses(Slot::Drawing(2), no);
+        }
+        assert!(!user.can_press(Slot::Drawing(2), "Save all"), "{no} takes it back");
+        user.sees(&["Drawing(2)", "Drawing(4)", "Home"]);
+    }
     user.presses(Slot::Drawing(2), "window-close");
     user.presses(Slot::Drawing(2), "Save all");
     user.waits(1);
     user.sees(&["Home"]);
     assert_eq!(count(&mut user), before + 2, "both are there as pictures");
+}
+
+/// A picture that was just taken is in no file, so its tab does not go without a word, although nothing was drawn on it.
+#[gpui_kit::test]
+fn a_picture_that_was_just_taken_is_not_lost_in_the_editor(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-just-taken", cx, nothing_wrong);
+    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take the picture");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Edit, "Open in the picture editor");
+    user.types(Slot::Drawing(1), "ctrl-w");
+    assert!(user.can_press(Slot::Drawing(1), "Do not save"), "it asks first");
+    user.types(Slot::Drawing(1), "escape");
+    // a number is typed at the side, and that side is closed
+    user.types(Slot::Drawing(1), "r");
+    user.drags(Slot::Drawing(1), (500.0, 350.0), (700.0, 450.0));
+    user.presses(Slot::Drawing(1), "Everything about this mark");
+    user.presses(Slot::Drawing(1), "from-left-input");
+    user.presses(Slot::Drawing(1), "Everything about this mark");
+    user.types(Slot::Drawing(1), "ctrl-w");
+    assert!(user.can_press(Slot::Drawing(1), "Do not save"), "the shortcuts still work");
 }
 
 /// Pictures and videos stand side by side, and a video that is made goes on whatever is looked at.
@@ -3013,12 +3042,59 @@ fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
         for letter in ["r", "a", "n"] {
             user.types(drawing, letter);
             user.drags_between(drawing, middle - gpui_kit::point(way, way), middle + gpui_kit::point(way, way));
+            if letter == "n" {
+                // the next press puts the next number, so none of them is chosen by itself
+                let there = middle - gpui_kit::point(way, way);
+                user.types(drawing, "v");
+                user.drags_between(drawing, there, there);
+            }
             assert_eq!(room(&mut user), before, "a mark of {letter} is chosen, narrow: {narrow}");
             user.presses(drawing, "Everything about this mark");
             user.presses(drawing, "Everything about this mark");
             user.presses(drawing, "Remove");
             assert!(!user.can_press(drawing, "Remove"), "{letter} is gone, and the button keeps its place");
             assert_eq!(room(&mut user), before);
+        }
+    }
+}
+
+/// Whatever is in hand, no button of the bar lies under another one, in any language and at the widths where it folds.
+#[gpui_kit::test]
+fn the_bar_has_room_for_whatever_is_in_hand(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-roomy", cx, nothing_wrong);
+    user.has_a_picture();
+    let path = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    user.presses(Slot::Card, "Close the card");
+    user.studio.update(user.cx, |studio, cx| studio.open_picture(path, cx));
+    user.settle();
+    let drawing = Slot::Drawing(1);
+    let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Files]);
+    let least = user.cx.update(|cx| Look::of(cx).part.window_page_width * 0.8);
+    let height = user.cx.update(|cx| Look::of(cx).part.window_page_height);
+    for language in [arrodes_core::settings::Language::English, arrodes_core::settings::Language::Vietnamese] {
+        user.studio.update(user.cx, |studio, cx| studio.change_settings(|settings| settings.language = language, cx));
+        let remove = user.studio.read_with(user.cx, |studio, _| studio.words().remove());
+        for letter in ["r", "a", "p", "t", "n", "b", "s"] {
+            user.cx.simulate_window_resize(window, size(least, height));
+            user.settle();
+            user.types(drawing, letter);
+            let middle = gpui_kit::point(least / 2.0, height / 2.0);
+            let way = gpui_kit::point(least / 10.0, least / 10.0);
+            user.drags_between(drawing, middle - way, middle + way);
+            user.types(drawing, "escape");
+            user.types(drawing, "v");
+            user.drags_between(drawing, middle, middle);
+            for step in 0..24u8 {
+                let wide = least * (1.0 + f32::from(step) * 0.05);
+                user.cx.simulate_window_resize(window, size(wide, height));
+                user.settle();
+                let Some(remove) = user.finds(drawing, remove) else { continue };
+                for button in ["size-number-more", "size-number-usual"] {
+                    if let Some(place) = user.finds(drawing, button) {
+                        assert!(place.right() <= remove.left(), "{button} of {letter} at {wide}, {language:?}");
+                    }
+                }
+            }
         }
     }
 }

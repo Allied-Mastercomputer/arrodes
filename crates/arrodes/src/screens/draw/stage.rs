@@ -356,7 +356,8 @@ impl DrawScreen {
         let (level, upright) = rulers.map_or((None, None), |(level, upright)| (Some(level), Some(upright)));
         let empty = self.work.is_sheet() && self.work.hand.sheet.items().is_empty();
         let empty = empty.then(|| {
-            let state = div().occlude().w(look.part.window_dialog_width).child(self.empty_card(words, cx));
+            let card = div().occlude().child(self.empty_card(words, cx));
+            let state = div().flex().justify_center().w(look.part.window_dialog_width).child(card);
             div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(state)
         });
         let warned = self.warned.then(|| ScreenNote::new(words.drop_changes()).mark(Icon::Alert, NoteTone::Warning));

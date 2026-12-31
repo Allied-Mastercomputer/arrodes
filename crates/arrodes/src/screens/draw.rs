@@ -38,6 +38,8 @@ use crate::studio::Studio;
 const ZOOMS: (f32, f32) = (0.25, 4.0);
 /// The bar with every look, colour and size needs so many times the width of a page.
 const WIDE: f32 = 1.2;
+/// And so many times of that with the usual sizes as well.
+const SIZED: f32 = 1.15;
 /// From one line of the grid to the next, in pixels of the picture.
 const GRID: f64 = 20.0;
 
@@ -170,6 +172,10 @@ impl Drawn for DrawScreen {
     /// How far the room for the drawing reaches does not depend on the tools at its left, so it cannot go back and forth.
     fn is_narrow(&self) -> bool {
         self.has_file() && self.room.right() > Pixels::ZERO && self.room.right() < self.wide
+    }
+
+    fn is_tight(&self) -> bool {
+        self.has_file() && self.room.right() < self.wide * SIZED
     }
 
     fn touched(&mut self, cx: &mut Context<'_, Self>) {

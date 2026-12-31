@@ -817,7 +817,8 @@ impl Desk {
         } else if edit && work.is_taken() {
             self.open_edit(work.clone(), cx);
         } else if edit {
-            self.open_drawing_of(work.clone(), file, false, cx);
+            let unsaved = file.is_none();
+            self.open_file_tab(work.clone(), file, false, unsaved, cx);
         } else if let Some(file) = file {
             self.open_card(work.clone(), file, cx);
         } else {
@@ -922,7 +923,7 @@ impl Desk {
         let least = size(least.window_page_width * 0.8, least.window_page_height);
         let options = WindowOptions { window_min_size: Some(least), ..Self::workshop(cx) };
         self.open_titled(Slot::Files, options, cx, move |window, cx| {
-            let screen = cx.new(|cx| FilesScreen::new(studio, cx));
+            let screen = cx.new(|cx| FilesScreen::new(studio, window, cx));
             let own = screen.downgrade();
             let new = desk.update(cx, |desk: &mut Self, _| {
                 desk.files = Some(own);
@@ -945,15 +946,17 @@ impl Desk {
                 if let Some(source) = *source {
                     self.studio.update(cx, |studio, cx| studio.set_source(source, cx));
                 }
-                self.put_files_away(cx);
-                if *purpose == Purpose::Video {
-                    if self.windows.contains_key(&Slot::Home) {
-                        self.put_home_away(cx);
+                let purpose = *purpose;
+                self.once_files_are_away(cx, move |desk, cx| {
+                    if purpose == Purpose::Video {
+                        if desk.windows.contains_key(&Slot::Home) {
+                            desk.put_home_away(cx);
+                        }
+                        desk.start(Start::Begin(purpose), false, cx);
+                    } else {
+                        desk.studio.update(cx, |studio, cx| studio.begin(purpose, cx));
                     }
-                    self.start(Start::Begin(*purpose), false, cx);
-                } else {
-                    self.studio.update(cx, |studio, cx| studio.begin(*purpose, cx));
-                }
+                });
             }
             FilesEvent::Draw(number, event) => self.follow_drawing(Some(*number), event, cx),
             FilesEvent::NewSheet => self.open_drawing(Work::sheet(), true, cx),
@@ -981,10 +984,19 @@ impl Desk {
         }
     }
 
-    /// The files are not seen while something is taken for them. The window stays as it is: nothing in it is closed.
-    fn put_files_away(&mut self, cx: &mut Context<'_, Self>) {
+    /// The files are not seen while something is taken for them. The window stays as it is: nothing in it is closed. What is taken
+    /// begins after that, or the window would be in the picture.
+    fn once_files_are_away(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        begin: impl FnOnce(&mut Self, &mut Context<'_, Self>) + 'static,
+    ) {
         self.taking = true;
         self.veil_files(true, cx);
+        let desk = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = desk.update(cx, begin);
+        });
     }
 
     /// Whether something was taken for them. They are seen again.
@@ -1061,7 +1073,8 @@ impl Desk {
             DrawEvent::OpenWindow(work) => {
                 self.close(slot, cx);
                 self.go_home_quietly(cx);
-                self.open_drawing(work.clone(), false, cx);
+                // it is in no file yet, and closing it has to ask
+                self.open_file_tab(work.clone(), None, false, true, cx);
             }
             DrawEvent::Pin(work) => {
                 if number.is_none() {
@@ -1072,8 +1085,9 @@ impl Desk {
             }
             DrawEvent::TakeOne => {
                 self.adding = number;
-                self.put_files_away(cx);
-                self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
+                self.once_files_are_away(cx, |desk, cx| {
+                    desk.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx));
+                });
             }
             DrawEvent::Open(_) => {}
             DrawEvent::Another => self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx)),
@@ -1097,7 +1111,7 @@ impl Desk {
                 let _ = desk.update(cx, |desk, cx| {
                     desk.close(slot, cx);
                     if let PinEvent::Draw(work) = event {
-                        desk.open_drawing((**work).clone(), false, cx);
+                        desk.open_file_tab((**work).clone(), None, false, true, cx);
                     }
                 });
             })

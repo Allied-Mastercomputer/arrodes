@@ -1,5 +1,6 @@
 //! The tools for drawing, wherever they are used: on a picture, on a sheet, and on the screen while it is recorded.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use allied_gpui::{
@@ -15,8 +16,8 @@ use arrodes_core::drawing::mark::{
 };
 use arrodes_core::drawing::scene::Writer;
 use gpui_kit::{
-    div, AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled,
+    div, AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Window,
 };
 
 use super::ink::colour;
@@ -66,6 +67,10 @@ pub trait Drawn: Sized + 'static {
     /// when they are asked for.
     fn is_narrow(&self) -> bool {
         false
+    }
+    /// Whether there is no room for the usual sizes beside the one that is typed.
+    fn is_tight(&self) -> bool {
+        self.is_narrow()
     }
     /// Something was drawn or changed.
     fn touched(&mut self, cx: &mut Context<'_, Self>);
@@ -441,7 +446,7 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
             let worded = matches!(about, About::Text | About::Sign);
             bar = bar
                 .child(ToolbarSeparator)
-                .children((!worded && !narrow).then(|| thickness(&style, cx)))
+                .children((!worded && !view.is_tight()).then(|| thickness(&style, cx)))
                 .child(size_in_numbers(view.lists_sizes(), worded, &style, words, cx));
         }
     }
@@ -642,7 +647,17 @@ fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Floating
         });
         let known = colours().iter().position(|other| *other == style.colour);
         let names = colours().into_iter().zip(words.colours()).map(|(of, name)| (name.into(), colour(of, 1.0)));
-        Swatches::new(names.collect(), known.unwrap_or(INKS.len()), pick)
+        let mut upper: Vec<(SharedString, Hsla)> = names.collect();
+        // one row of them is wider than the card
+        let half = upper.len().div_ceil(2);
+        let lower = upper.split_off(half);
+        let (pick, known) = (Rc::new(pick), known.unwrap_or(INKS.len()));
+        let row = |colours: Vec<(SharedString, Hsla)>, first: usize| {
+            let (pick, none) = (pick.clone(), colours.len());
+            let pick = move |to: &usize, window: &mut Window, cx: &mut App| pick(&(first + to), window, cx);
+            Swatches::new(colours, known.checked_sub(first).unwrap_or(none), pick)
+        };
+        div().flex().flex_col().gap(look.density.row_gap).child(row(upper, 0)).child(row(lower, half))
     });
     let title = if view.is_narrow() { words.colour() } else { words.own_colour() };
     FloatingCard::new(title, "").action(

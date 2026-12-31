@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,6 +72,8 @@ pub struct Machine {
     pub kept_out: AtomicBool,
     /// The windows that are there and not seen yet, and those that were veiled at any time.
     pub veiled: Mutex<(HashSet<isize>, usize)>,
+    /// How many of them there were when the screen was looked at last.
+    pub veiled_in_shot: AtomicUsize,
     /// How long videos are; the usual length when zero.
     pub seconds: AtomicU64,
     /// Where the pointer is on the desktop; somewhere in the middle when nobody says.
@@ -206,6 +208,7 @@ impl Screen for Parts {
             return Err(PortError::failed("screenshot", "refused"));
         }
         self.0.note("look");
+        self.0.veiled_in_shot.store(self.0.veiled.lock().unwrap().0.len(), Ordering::Relaxed);
         let picture = Bitmap::filled(area.width, area.height, [9, 9, 9, 255]);
         let pointer = is(&self.0.pointer).then(|| (Bitmap::filled(16, 16, [255; 4]), (420, 300)));
         Ok(Shot { area, picture, pointer })

@@ -285,7 +285,7 @@ fn draw_all(album: &mut Album) {
         let s = studio.clone();
         album.take(name, size, move |window, cx| {
             cx.new(|cx| {
-                let mut screen = crate::screens::files::FilesScreen::new(s, cx);
+                let mut screen = crate::screens::files::FilesScreen::new(s, window, cx);
                 for number in 1..=count {
                     let file = (number % 3 == 1).then(|| format!("Error on ordering {number}.png").into());
                     let (work, unsaved) = (Box::new(work()), number % 3 == 2);

@@ -40,6 +40,8 @@ pub(super) struct FileOf {
     /// The menu is open.
     pub menu: bool,
     asked: Option<Asked>,
+    /// The name on its tab, when that is another one, and whether other files are open beside it.
+    beside: Option<(String, bool)>,
     /// Counts the changes, so that one that comes while the file is written is not taken for saved.
     pub changes: u64,
 }
@@ -81,6 +83,11 @@ impl DrawScreen {
             None if self.work.is_sheet() => words.new_sheet().to_owned(),
             None => format!("{} {}", words.picture(), self.since),
         }
+    }
+
+    /// What the question about its changes says of it.
+    pub fn is_called(&mut self, name: String, others: bool) {
+        self.file.beside = Some((name, others));
     }
 
     /// Closes it at once, or asks first when changes would be lost.
@@ -339,7 +346,9 @@ impl DrawScreen {
                     screen.file.asked = None;
                     screen.save(true, cx);
                 });
-                Question::new(Icon::Download, words.save_the_changes(&self.name(words)), words.they_are_lost())
+                let (name, others) = self.file.beside.clone().unwrap_or_else(|| (self.name(words), false));
+                let lost = if others { words.they_are_lost() } else { words.they_are_lost_alone() };
+                Question::new(Icon::Download, words.save_the_changes(&name), lost)
                     .tone(NoteTone::Warning)
                     .answer(give_up())
                     .answer(Button::new("do-not-save", words.do_not_save()).tone(Tone::Secondary).on_click(drop))

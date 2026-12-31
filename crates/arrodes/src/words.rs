@@ -243,7 +243,7 @@ words! {
     close_the_others: "Đóng các file khác", "Close the others";
     close_the_saved: "Đóng các file đã lưu", "Close those that are saved";
     look_at_it: "Xem", "Look at it";
-    what_was_drawn_is_lost: "Không lưu thì những gì đã vẽ sẽ mất", "Without saving, what was drawn on them is lost";
+    what_was_drawn_is_lost: "Không lưu thì sẽ mất", "What is not saved is lost";
     close_without_saving: "Đóng, không lưu", "Close without saving";
     save_all: "Lưu hết", "Save all";
     another_is_exported: "Đang xuất một video khác", "Another video is being exported";
@@ -252,6 +252,7 @@ words! {
     clear_everything: "Xóa hết", "Clear everything";
     comes_back: "Ctrl Z để lấy lại", "Ctrl Z brings it back";
     they_are_lost: "Đóng tab này thì những thay đổi này mất. Các file khác vẫn mở", "They are lost when this tab closes. The other files stay open";
+    they_are_lost_alone: "Đóng tab này thì những thay đổi này mất", "They are lost when this tab closes";
     do_not_save: "Không lưu", "Do not save";
     drawings_become_part: "Hình vẽ sẽ dính vào ảnh, và không lấy lại được ảnh gốc", "The drawings become part of the picture, and the original cannot be brought back";
     write_it_over: "Ghi đè", "Write over";
