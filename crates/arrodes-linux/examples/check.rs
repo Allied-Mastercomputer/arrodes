@@ -52,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         microphone: None,
         theme: String::new(),
         appearance: Appearance::default(),
+        language: arrodes_core::settings::Language::default(),
     };
     if only_replay {
         let mut replay = system.recorder.keep(plan, Duration::from_secs(10))?;

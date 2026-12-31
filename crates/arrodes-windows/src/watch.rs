@@ -3,7 +3,7 @@
 use std::sync::mpsc;
 
 use arrodes_core::port::{PortResult, Watcher};
-use arrodes_core::steps::Action;
+use arrodes_core::steps::{does_something, is_numbered, Action};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -14,9 +14,6 @@ use crate::input::{Heard, Input};
 
 /// Longer names are texts, not names of buttons.
 const LONGEST_NAME: usize = 60;
-/// Keys that do something even without Ctrl, Alt or Win.
-const DOING: [&str; 5] = ["Enter", "Esc", "Tab", "Delete", "Backspace"];
-
 /// Watches through the keyboard and mouse hooks.
 pub struct HookWatcher;
 
@@ -33,9 +30,9 @@ impl Watcher for HookWatcher {
                 }
                 match event {
                     Heard::Down(at) => tell(Action::Click { at, target: names.as_ref().and_then(|n| n.at(at)) }),
-                    // what a program sends belongs to the letters that were typed
+                    // what a program sends belongs to the letters that were typed, but none of them is a key such as F5
                     Heard::Keys { press, command }
-                        if !press.sent && (command || DOING.contains(&press.text.as_str())) =>
+                        if !press.sent && (command || does_something(&press.text)) || is_numbered(&press.text) =>
                     {
                         tell(Action::Shortcut(press.text));
                     }

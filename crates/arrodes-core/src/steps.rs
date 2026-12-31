@@ -6,6 +6,18 @@ use crate::area::Area;
 use crate::bitmap::{Bitmap, Packed};
 use crate::settings::Language;
 
+/// Whether it is one of the keys from F1 on.
+#[must_use]
+pub fn is_numbered(key: &str) -> bool {
+    key.strip_prefix('F').is_some_and(|number| number.parse::<u8>().is_ok())
+}
+
+/// Whether a key does something also without Ctrl, Alt or the key of the system, and writes nothing: such as F5.
+#[must_use]
+pub fn does_something(key: &str) -> bool {
+    is_numbered(key) || matches!(key, "Enter" | "Esc" | "Tab" | "Delete" | "Backspace")
+}
+
 /// Something the person did in another application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -145,6 +157,12 @@ mod tests {
         let pixel = |left, top| picture.crop(Area { left, top, width: 1, height: 1 }).unwrap().into_bgra();
         assert_ne!(pixel(50, 50), [0, 0, 0, 255]);
         assert_eq!(pixel(2, 2), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_key_that_writes_nothing_is_a_step_of_its_own() {
+        assert!(does_something("F5") && does_something("F12") && does_something("Enter"));
+        assert!(!does_something("F") && !does_something("a") && !does_something("Fn"));
     }
 
     #[test]

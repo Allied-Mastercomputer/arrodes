@@ -1091,6 +1091,7 @@ impl Studio {
             microphone: self.chosen_microphone(),
             theme: self.settings.theme.clone(),
             appearance: self.settings.appearance,
+            language: self.settings.language,
         }
     }
 
@@ -1588,6 +1589,12 @@ impl Studio {
     fn add_step(&mut self, action: Action, cx: &mut Context<'_, Self>) {
         if self.watching.is_none() || self.steps.continues(&action) {
             return;
+        }
+        // the keys of this app, such as the one that ends the steps, are not part of the way to the bug
+        if let Action::Shortcut(pressed) = &action {
+            if Deed::ALL.into_iter().any(|deed| hotkey_text(self.settings.hotkeys.get(deed)) == *pressed) {
+                return;
+            }
         }
         let place = match action {
             Action::Click { at, .. } => at,
@@ -2166,6 +2173,7 @@ impl Studio {
             Deed::Pause => self.toggle_pause(cx),
             Deed::Draw => self.set_drawing(!self.recording.draws, cx),
             Deed::Mark => self.mark_moment(cx),
+            Deed::Open => cx.emit(StudioEvent::OpenRequested),
             Deed::Steps => {
                 // the window first: without it nobody sees that every press is written down
                 cx.emit(StudioEvent::StepsRequested);

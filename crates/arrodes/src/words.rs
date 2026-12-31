@@ -347,6 +347,7 @@ words! {
     step_words: "Mô tả bước", "What was done";
     remove_step: "Xóa bước này", "Remove this step";
     no_steps_hint: "Bấm Bắt đầu rồi thao tác trên app cần test", "Press Start, then use the app under test";
+    steps_are_heard: "Đang ghi. Cứ thao tác trên app cần test", "Recording. Now use the app under test";
     steps_hint: "Mỗi lần bấm chuột hay phím tắt là một bước", "Every click or hotkey is a step";
     clear_steps: "Xóa hết các bước", "Clear all steps";
     boxed: "Khung", "Box";
@@ -1088,8 +1089,8 @@ impl Words {
     pub fn how_to_quit(self, keys: &str) -> String {
         say!(
             self,
-            "{keys} để chụp; bấm chuột phải vào icon cạnh đồng hồ để thoát",
-            "{keys} captures; right-click its icon by the clock to quit"
+            "{keys} để mở lại; bấm chuột phải vào icon cạnh đồng hồ để thoát",
+            "{keys} opens it again; right-click its icon by the clock to quit"
         )
     }
 
@@ -1210,6 +1211,7 @@ impl Words {
             Deed::LastRegion => ("Chụp lại vùng lần trước", "Capture the last region again"),
             Deed::HideKeys => ("Ẩn phím khi gõ mật khẩu", "Hide keys while typing a password"),
             Deed::Pause => ("Tạm dừng, hoặc quay tiếp", "Pause, or go on"),
+            Deed::Open => ("Mở cửa sổ chính", "Open the main window"),
             Deed::Replay | Deed::Draw | Deed::Mark | Deed::Steps => return self.deed(deed),
         };
         match self.0 {
@@ -1230,6 +1232,7 @@ impl Words {
             Deed::Draw => self.draw_on_the_screen(),
             Deed::Mark => self.mark_this_moment(),
             Deed::Steps => self.record_steps(),
+            Deed::Open => self.deed_long(deed),
         }
     }
 

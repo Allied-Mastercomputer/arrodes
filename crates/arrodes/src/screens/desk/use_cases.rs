@@ -3132,6 +3132,17 @@ fn files_are_chosen_as_in_a_folder(cx: &mut TestAppContext) {
     assert_eq!(chosen(&mut user).len(), 3);
 }
 
+/// The main window comes back with a key, without the icon in the tray.
+#[gpui_kit::test]
+fn the_main_window_comes_back_with_a_key(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-open-key", cx, nothing_wrong);
+    user.presses(Slot::Home, "window-close");
+    user.settle();
+    assert!(!user.windows().contains("Home"));
+    user.calls(Call::Deed(Deed::Open));
+    user.sees(&["Home"]);
+}
+
 /// The hotkey for the steps shows their window: nobody would know that they are recorded, or could stop them.
 #[gpui_kit::test]
 fn steps_begun_with_a_key_are_seen(cx: &mut TestAppContext) {
@@ -3140,6 +3151,7 @@ fn steps_begun_with_a_key_are_seen(cx: &mut TestAppContext) {
     user.sees(&["Home", "Steps"]);
     assert!(user.studio.read_with(user.cx, |studio, _| studio.records_steps()));
     user.machine.elsewhere(Action::Typing);
+    user.machine.elsewhere(Action::Shortcut("Ctrl + Shift + 1".into()));
     user.settle();
     user.calls(Call::Deed(Deed::Steps));
     user.sees(&["Home", "Steps"]);

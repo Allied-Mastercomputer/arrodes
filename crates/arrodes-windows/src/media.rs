@@ -11,8 +11,8 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_FRIENDLY_NAME_Attribute, MFTranscodeContainerType_FMPEG4, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264,
     MFSTARTUP_FULL, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_REGISTER_TYPE_INFO, MF_MPEG4SINK_MIN_FRAGMENT_DURATION, MF_MT_MAJOR_TYPE,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ALL_STREAMS,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 
@@ -64,7 +64,17 @@ pub fn media_type(major: &GUID) -> Result<IMFMediaType> {
     }
 }
 
-pub fn writer(path: &Path, layout: Layout, hardware: bool) -> Result<IMFSinkWriter> {
+/// How a writer takes what it is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// It holds back whoever writes faster than it can encode.
+    Encoding,
+    /// It takes everything at once. Held back, a copy of a video with few pictures would never end: the writer waits for the next
+    /// picture, which comes only behind the sound it does not take.
+    Copying,
+}
+
+pub fn writer(path: &Path, layout: Layout, hardware: bool, pace: Pace) -> Result<IMFSinkWriter> {
     let wishes = attributes()?;
     let container = match layout {
         Layout::Whole => &MFTranscodeContainerType_MPEG4,
@@ -74,6 +84,7 @@ pub fn writer(path: &Path, layout: Layout, hardware: bool) -> Result<IMFSinkWrit
     unsafe {
         wishes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, container)?;
         wishes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware.into())?;
+        wishes.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, (pace == Pace::Copying).into())?;
         if layout == Layout::Fragments {
             // older versions of Windows do not know it and choose the length themselves
             wishes.SetUINT64(&MF_MPEG4SINK_MIN_FRAGMENT_DURATION, FRAGMENT)?;
@@ -201,7 +212,7 @@ fn number(place: usize) -> u32 {
 }
 
 fn writer_for(streams: &[Option<IMFMediaType>], to: &Path) -> Result<(IMFSinkWriter, Vec<Option<u32>>)> {
-    let writer = writer(to, Layout::Whole, true)?;
+    let writer = writer(to, Layout::Whole, true, Pace::Copying)?;
     let mut places = Vec::new();
     // SAFETY: the types live for the calls.
     unsafe {

@@ -23,7 +23,7 @@ use arrodes_core::port::{
     Browser, Browsers, Extras, Films, PortError, PortResult, RecordPlan, Report, TabRecording, Take,
 };
 use arrodes_core::repository::LibraryRepository;
-use arrodes_core::settings::Appearance;
+use arrodes_core::settings::{Appearance, Language};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -46,7 +46,7 @@ const LARGEST: u64 = 256 * 1024 * 1024;
 const TAB_END: Duration = Duration::from_secs(15);
 
 /// The page for one recording, in the colours of the app.
-fn dressed_page(fps: u32, microphone: bool, name: &str, appearance: Appearance) -> String {
+fn dressed_page(fps: u32, microphone: bool, name: &str, appearance: Appearance, language: Language) -> String {
     let look = theme(name).unwrap_or(THEMES[0]);
     let (scheme, colours) = match appearance {
         Appearance::Dark => ("dark", colours(look.on(Shade::Dark))),
@@ -59,6 +59,7 @@ fn dressed_page(fps: u32, microphone: bool, name: &str, appearance: Appearance) 
     PAGE.replace("{fps}", &fps.to_string())
         .replace("{microphone}", &microphone.to_string())
         .replace("{scheme}", scheme)
+        .replace("{language}", if language == Language::Vietnamese { "vi" } else { "en" })
         .replace("{look}", &format!("  {}\n  {colours}", sizes()))
 }
 
@@ -153,7 +154,7 @@ impl TabRecording for TabRecorder {
         let writing = plan.path.with_file_name(format!("{UNFINISHED}{name}"));
         let mut key = [0; 16];
         getrandom::fill(&mut key).map_err(|e| PortError::failed("browser", e))?;
-        let page = dressed_page(plan.fps, plan.extras.microphone, &plan.theme, plan.appearance);
+        let page = dressed_page(plan.fps, plan.extras.microphone, &plan.theme, plan.appearance, plan.language);
         let tab = Tab::open(&writing, &format!("{:032x}", u128::from_ne_bytes(key)), page).map_err(failed)?;
         tab.shared.change(|state| {
             (state.microphone, state.sound) = (plan.extras.microphone, plan.extras.system_sound);
@@ -617,7 +618,10 @@ mod tests {
 
     fn opened(name: &str) -> (Tab, PathBuf) {
         let path = std::env::temp_dir().join(format!("arrodes-tab-{name}-{}.mp4", std::process::id()));
-        (Tab::open(&path, KEY, dressed_page(30, true, "github", Appearance::System)).unwrap(), path)
+        (
+            Tab::open(&path, KEY, dressed_page(30, true, "github", Appearance::System, Language::Vietnamese)).unwrap(),
+            path,
+        )
     }
 
     #[test]

@@ -463,13 +463,14 @@ impl Desk {
             // it is the answer to what the person did, and is seen although they are in another program by now
             let own_windows = desk.read_with(cx, |desk, cx| desk.studio.read(cx).system().own_windows.clone());
             if let Some((own_windows, number)) = own_windows.ok().zip(number(window)).filter(|_| in_front) {
-                let shown = cx.background_executor().timer(DRAWN);
-                cx.foreground_executor()
-                    .spawn(async move {
-                        shown.await;
-                        own_windows.bring_forward(number);
-                    })
-                    .detach();
+                let handle = window.window_handle();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(DRAWN).await;
+                    own_windows.bring_forward(number);
+                    // a browser whose page was just closed takes the keyboard for itself
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                })
+                .detach();
             }
             if has_no_bar(window) {
                 let _ = desk.update(cx, |desk, cx| {
@@ -1479,7 +1480,7 @@ impl Desk {
         if studio.settings().knows_tray {
             return;
         }
-        let (words, keys) = (studio.words(), hotkey_text(studio.settings().hotkeys.get(Deed::Picture)));
+        let (words, keys) = (studio.words(), hotkey_text(studio.settings().hotkeys.get(Deed::Open)));
         self.open_notice((words.still_running().to_owned(), words.how_to_quit(&keys)), cx);
         self.studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.knows_tray = true, cx));
     }

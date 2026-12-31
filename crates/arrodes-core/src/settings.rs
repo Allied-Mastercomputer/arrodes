@@ -148,10 +148,12 @@ pub enum Deed {
     Mark,
     /// Records what is done step by step, or ends that.
     Steps,
+    /// Brings the main window to the front, also out of the tray.
+    Open,
 }
 
 impl Deed {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Picture,
         Self::Video,
         Self::Replay,
@@ -161,6 +163,7 @@ impl Deed {
         Self::Draw,
         Self::Mark,
         Self::Steps,
+        Self::Open,
     ];
 }
 
@@ -178,6 +181,7 @@ pub struct Hotkeys {
     pub draw: String,
     pub mark: String,
     pub steps: String,
+    pub open: String,
 }
 
 impl Default for Hotkeys {
@@ -193,6 +197,7 @@ impl Default for Hotkeys {
             draw: String::new(),
             mark: String::new(),
             steps: String::new(),
+            open: digit(6),
         }
     }
 }
@@ -210,6 +215,7 @@ impl Hotkeys {
             Deed::Draw => &self.draw,
             Deed::Mark => &self.mark,
             Deed::Steps => &self.steps,
+            Deed::Open => &self.open,
         }
     }
 
@@ -236,6 +242,7 @@ impl Hotkeys {
             Deed::Draw => &mut self.draw,
             Deed::Mark => &mut self.mark,
             Deed::Steps => &mut self.steps,
+            Deed::Open => &mut self.open,
         } = keys;
         Ok(())
     }

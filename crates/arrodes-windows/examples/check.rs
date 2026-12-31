@@ -116,6 +116,7 @@ mod windows_check {
             microphone: None,
             theme: String::new(),
             appearance: Appearance::Dark,
+            language: arrodes_core::settings::Language::default(),
         }
     }
 

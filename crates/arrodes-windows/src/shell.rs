@@ -21,6 +21,8 @@ use crate::typing::{self, Typing};
 
 /// How often it is looked whether the taskbar became dark or light.
 const LOOKED_AT: Duration = Duration::from_secs(2);
+/// How long the pressed line of a menu takes to fade. It would be in the picture of the screen until then.
+const FADES: Duration = Duration::from_millis(400);
 
 /// The menus of the tray, and what their entries call.
 struct Menus {
@@ -76,6 +78,8 @@ pub struct WindowsShell {
     /// While a new hotkey is typed.
     typing: Option<Typing>,
     tray: Option<(TrayIcon, Menus)>,
+    /// What was pressed in the menu, and when the menu is gone.
+    waits: Option<(Instant, Call)>,
     state: TrayState,
     /// The taskbar the icon was made for, and when that was last looked at.
     bar: (Bar, Instant),
@@ -92,6 +96,7 @@ impl WindowsShell {
             escape: None,
             typing: None,
             tray: None,
+            waits: None,
             state: TrayState::default(),
             bar: (bar(), Instant::now()),
             first,
@@ -234,9 +239,17 @@ impl Shell for WindowsShell {
             }
         }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if let Some(call) = self.menu_call(&event) {
-                return Some(call);
+            match self.menu_call(&event) {
+                // both begin with a picture of the screen
+                Some(call @ Call::Deed(Deed::Picture | Deed::Video)) if self.state == TrayState::Waiting => {
+                    self.waits = Some((Instant::now() + FADES, call));
+                }
+                Some(call) => return Some(call),
+                None => {}
             }
+        }
+        if let Some((_, call)) = self.waits.take_if(|(at, _)| Instant::now() >= *at) {
+            return Some(call);
         }
         while let Ok(event) = TrayIconEvent::receiver().try_recv() {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {

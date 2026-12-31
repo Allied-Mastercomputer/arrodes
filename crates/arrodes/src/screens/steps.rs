@@ -157,7 +157,10 @@ impl Render for StepsScreen {
             .gap(d.inline_gap)
             .children(rows)
             .when(empty, |list| {
-                list.child(EmptyState { title: words.no_steps().into(), hint: words.no_steps_hint().into() })
+                list.child(EmptyState {
+                    title: words.no_steps().into(),
+                    hint: if recording { words.steps_are_heard() } else { words.no_steps_hint() }.into(),
+                })
             })
             .children((empty || recording).then(|| div().p(d.inset).child(hint(words.steps_hint(), cx))));
         let list = WindowPanel::new(PanelSide::Start).child(steps).child(div().flex_none().child(clear));

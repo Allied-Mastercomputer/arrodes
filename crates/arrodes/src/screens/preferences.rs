@@ -410,7 +410,7 @@ impl PreferencesScreen {
             .flex_none()
             .gap(d.row_gap)
             .child(div().text(&look.text.label_13_strong).child(words.theme()))
-            .child(div().grid().grid_cols(4).gap(d.section_gap).children(tiles))
+            .child(div().grid().grid_cols(3).gap(d.section_gap).children(tiles))
     }
 
     fn recording(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {

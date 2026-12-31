@@ -17,7 +17,7 @@ use crate::health::Health;
 use crate::part::Part;
 use crate::project::Project;
 use crate::repository::{LibraryRepository, SettingsRepository};
-use crate::settings::{Appearance, Deed, Held, Hotkeys, KeysLook, KeysPlace, KeysStyle};
+use crate::settings::{Appearance, Deed, Held, Hotkeys, KeysLook, KeysPlace, KeysStyle, Language};
 use crate::steps::Action;
 
 /// Why the system could not do what was asked.
@@ -163,6 +163,7 @@ pub struct RecordPlan {
     /// The colours of the app, for what is shown elsewhere while it records, as the page that asks for a tab.
     pub theme: String,
     pub appearance: Appearance,
+    pub language: Language,
 }
 
 /// What a finished recording was like.

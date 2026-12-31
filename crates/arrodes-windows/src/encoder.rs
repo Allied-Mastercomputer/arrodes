@@ -21,7 +21,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 
 use crate::guard::Guard;
-use crate::media::{hardware_may, media_type, pair, writer, Layout};
+use crate::media::{hardware_may, media_type, pair, writer, Layout, Pace};
 use crate::record::Format;
 use crate::sound::{CHANNELS, RATE};
 
@@ -115,7 +115,7 @@ impl Encoder {
     pub fn new(format: Format, path: &Path, layout: Layout, hardware: bool) -> Result<Self> {
         let hardware = hardware && hardware_may(format.width, format.height);
         let guard = hardware.then(Guard::new);
-        let writer = Writer(writer(path, layout, hardware)?);
+        let writer = Writer(writer(path, layout, hardware, Pace::Encoding)?);
         // SAFETY: the types live for the calls.
         let (picture, sound) = unsafe {
             let picture = writer.0.AddStream(&picture_type(format, true)?)?;
@@ -227,7 +227,7 @@ pub struct SoundFile {
 
 impl SoundFile {
     pub fn new(path: &Path) -> Result<Self> {
-        let writer = Writer(writer(path, Layout::Fragments, false)?);
+        let writer = Writer(writer(path, Layout::Fragments, false, Pace::Encoding)?);
         // SAFETY: the types live for the calls.
         let stream = unsafe {
             let stream = writer.0.AddStream(&sound_type(true)?)?;

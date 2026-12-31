@@ -1,5 +1,6 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{language}" translate="no">
+<meta name="google" content="notranslate">
 <meta charset="utf-8">
 <title>Arrodes: record a tab</title>
 <meta name="color-scheme" content="{scheme}">
@@ -65,10 +66,39 @@
   <p id="note">This page comes from Arrodes on this computer. Nothing is sent anywhere.</p>
 </main>
 <script type="module">
+// the page is written in English; for a person who reads Vietnamese every text finds its other one here
+const VIETNAMESE = {
+  "Which tab should be recorded?": "Quay tab nào?",
+  "The browser shows its list of tabs. Do this there:": "Trình duyệt sẽ hiện danh sách tab. Làm như sau ở đó:",
+  "In the browser's window": "Trong cửa sổ của trình duyệt",
+  "1. Pick the tab": "1. Chọn tab",
+  "Any tab, also one in another window": "Tab nào cũng được, kể cả ở cửa sổ khác",
+  "2. Leave the tab's sound on": "2. Để bật tiếng của tab",
+  "3. Press Share": "3. Bấm Share (Chia sẻ)",
+  "What the video shows now": "Video đang thấy như thế này",
+  "Choose the tab": "Chọn tab",
+  "Another tab": "Tab khác",
+  "Stop": "Dừng",
+  "This page comes from Arrodes on this computer. Nothing is sent anywhere.": "Trang này do Arrodes trên máy này mở. Không có gì được gửi đi đâu.",
+  "This browser cannot record a tab. Use a newer Chrome or Edge.": "Trình duyệt này không quay được tab. Dùng Chrome hoặc Edge mới hơn.",
+  "This recording is over": "Lượt quay này đã kết thúc",
+  "No tab was chosen here. Close this page and begin again in Arrodes.": "Chưa chọn tab nào. Đóng trang này rồi bắt đầu lại trong Arrodes.",
+  "No tab was chosen. Press the button to try again.": "Chưa chọn tab nào. Bấm nút để thử lại.",
+  "This tab could not be recorded": "Không quay được tab này",
+  "Recording this tab": "Đang quay tab này",
+  "Work in any other tab or app. Keep this page open: closing it ends the recording.": "Cứ làm việc ở tab hay app khác. Để trang này mở: đóng nó là dừng quay.",
+  "Recording this tab without a microphone: the browser does not allow it. Keep this page open.": "Đang quay tab này không có micro: trình duyệt không cho phép. Để trang này mở.",
+  "The recording ended": "Đã quay xong",
+  "Done. The video is in Arrodes; this page can be closed.": "Xong. Video nằm trong Arrodes; có thể đóng trang này.",
+};
+const t = (text) => "{language}" === "vi" ? VIETNAMESE[text] ?? text : text;
+for (let texts = document.createTreeWalker(document.querySelector("main"), NodeFilter.SHOW_TEXT), text; (text = texts.nextNode());) {
+  text.data = t(text.data);
+}
 const [title, words, steps, seenNow, choose, tools, other, stop, time, note] =
   ["title", "say", "steps", "seen", "choose", "tools", "other", "stop", "time", "note"].map((id) => document.getElementById(id));
 const film = seenNow.querySelector("video");
-const say = (text) => { words.textContent = text };
+const say = (text) => { words.textContent = t(text) };
 const post = (place, body) => fetch(place, { method: "POST", body });
 const KIND = ["video/mp4;codecs=avc1.640033,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4;codecs=avc1.640033,opus", "video/mp4"]
   .find((kind) => window.MediaRecorder?.isTypeSupported(kind));
@@ -106,7 +136,7 @@ const wait = async () => {
     if (!answer || answer.endsWith("stop")) {
       over = true;
       choose.hidden = steps.hidden = true;
-      title.textContent = "This recording is over";
+      title.textContent = t("This recording is over");
       say("No tab was chosen here. Close this page and begin again in Arrodes.");
       early?.then((voice) => voice.getTracks().forEach((track) => track.stop())).catch(() => {});
       window.close();
@@ -126,7 +156,7 @@ const painter = (first, sized) => {
   const made = new MediaStreamTrackGenerator({ kind: "video" });
   const to = made.writable.getWriter();
   const canvas = new OffscreenCanvas(1, 1), pen = canvas.getContext("2d", { alpha: false });
-  let drawing = null, face = null, last = null, came = 0, size = "", sent = -1, shift = 0, work = Promise.resolve();
+  let drawing = null, face = null, last = null, came = 0, size = "", sent = -1, putAt = 0, shift = 0, work = Promise.resolve();
   let whole = null, changed = 0, timer = 0, found;
   const ready = new Promise((done) => { found = done });
   // the size is that of the tab once it stood still for a moment; both sides are even, as the video wants them
@@ -160,12 +190,14 @@ const painter = (first, sized) => {
     } else {
       out = new VideoFrame(frame, { timestamp });
     }
-    sent = timestamp;
+    (sent = timestamp, putAt = performance.now());
     await to.write(out);
   };
   const next = (what) => { work = work.then(what).catch(() => {}); return work };
   // a tab that stands still sends no pictures, and what is drawn on it must be seen all the same
   const again = () => next(() => last && put(last, last.timestamp + shift + (performance.now() - came) * 1000));
+  // Without this a page on which nothing moves would be a video without a picture: the recorder leaves out what has only one.
+  const beat = setInterval(() => { if (whole && performance.now() - putAt > 400) again() }, 500);
   const follow = async (reader) => {
     for (;;) {
       const { value, done } = await reader.read();
@@ -180,7 +212,7 @@ const painter = (first, sized) => {
         last = value;
         const here = performance.now();
         // the times of another tab begin anew, and the video goes on
-        if (value.timestamp + shift <= sent) shift = sent + Math.round((here - came) * 1000) - value.timestamp;
+        if (value.timestamp + shift <= sent) shift = sent + Math.round((here - putAt) * 1000) - value.timestamp;
         came = here;
         const now = value.displayWidth + " " + value.displayHeight;
         if (now !== size && !whole) {
@@ -192,6 +224,7 @@ const painter = (first, sized) => {
       });
       if (!whole) settle();
     }
+    clearInterval(beat);
     await next(() => { last?.close(); last = null; return to.close() });
   };
   follow(from).catch(() => {});
@@ -203,7 +236,7 @@ const painter = (first, sized) => {
   };
   // a tab that moves shows the new face with its next picture
   const show = (now) => next(() => { face?.picture.close(); face = now }).then(() => performance.now() - came > 30 && again());
-  return { made, ready, show, change, draw: (picture) => next(() => { drawing?.close(); drawing = picture }).then(again) };
+  return { made, ready, show, change, again, draw: (picture) => next(() => { drawing?.close(); drawing = picture }).then(again) };
 };
 
 const pick = async () => {
@@ -244,7 +277,7 @@ choose.onclick = async () => {
   } catch (error) {
     tell("it could not be recorded: " + error);
     tab.getTracks().forEach((track) => track.stop());
-    title.textContent = "This tab could not be recorded";
+    title.textContent = t("This tab could not be recorded");
     say(String(error));
   }
 };
@@ -252,7 +285,7 @@ choose.onclick = async () => {
 const record = async (tab) => {
   choose.hidden = steps.hidden = note.hidden = true;
   tools.hidden = time.hidden = seenNow.hidden = false;
-  title.textContent = "Recording this tab";
+  title.textContent = t("Recording this tab");
   say("Work in any other tab or app. Keep this page open: closing it ends the recording.");
   film.srcObject = new MediaStream(tab.getVideoTracks());
 
@@ -309,12 +342,19 @@ const record = async (tab) => {
     const seconds = Math.floor((past + (since === null ? 0 : performance.now() - since)) / 1000);
     time.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
   }, 500);
-  const end = () => { if (recorder.state !== "inactive") recorder.stop() };
+  let ending = false;
+  const end = async () => {
+    if (ending) return;
+    ending = true;
+    // the last picture stands until now
+    await paint?.again();
+    if (recorder.state !== "inactive") recorder.stop();
+  };
   recorder.onstop = async () => {
     [...tab.getTracks(), ...(voice?.getTracks() ?? [])].forEach((track) => track.stop());
     clearInterval(clock);
     tools.hidden = seenNow.hidden = time.hidden = true;
-    title.textContent = "The recording ended";
+    title.textContent = t("The recording ended");
     await sent;
     await post("ended");
     say("Done. The video is in Arrodes; this page can be closed.");
