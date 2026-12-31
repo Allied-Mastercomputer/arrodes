@@ -13,6 +13,8 @@ Known faults: #9
 ### Fixed
 - A region that reaches over to the next monitor ends where the button is let go there ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
 - The main window is never higher than the screen has room for, so the button to start is always seen ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
+- A screen of 4K is recorded with nearly 30 new pictures a second, where a laptop had 20 to 24 before ([12bc4e1](https://github.com/Allied-Mastercomputer/arrodes/commit/12bc4e1))
+- A video does not end in black when the recorded screen is unplugged ([12bc4e1](https://github.com/Allied-Mastercomputer/arrodes/commit/12bc4e1))
 - Windows open on the monitor that is worked on ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
 - The pressed keys follow the region when its edge is pulled ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
 - Home, the arrows, Delete and Pause have their own names in a video when another program sends them ([1195f32](https://github.com/Allied-Mastercomputer/arrodes/commit/1195f32))
