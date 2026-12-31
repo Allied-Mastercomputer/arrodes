@@ -108,6 +108,8 @@ pub struct DrawScreen {
     pub(super) room: Bounds<Pixels>,
     /// From here on every tool has its place in the window.
     wide: Pixels,
+    /// How wide the whole window is, whatever stands beside the drawing.
+    whole: Pixels,
     view: View,
     /// How many pixels of the screen one of the interface is: 1.5 at 150%.
     scale: f32,
@@ -239,6 +241,7 @@ impl DrawScreen {
             moved: None,
             room: Bounds::default(),
             wide: Look::of(cx).part.window_page_width * WIDE,
+            whole: window.viewport_size().width,
             view: View { origin: (0.0, 0.0), zoom: 1.0 },
             scale: 1.0,
             drag: None,
@@ -344,6 +347,12 @@ impl DrawScreen {
     // ---- the view ----
 
     /// Finds the view for the room there is. Over the desktop a picture lies exactly where it was taken.
+    /// Whether everything about a mark stands beside the drawing. The room for the drawing cannot tell: the panel takes a part of
+    /// it, and would go as soon as it has come.
+    fn has_panel_room(&self) -> bool {
+        self.whole >= self.wide
+    }
+
     fn look_from(&mut self, room: Bounds<Pixels>, scale: f32) {
         (self.room, self.scale) = (room, scale);
         if let (Place::There(monitor), Some(shot)) = (self.place, self.work.shot()) {

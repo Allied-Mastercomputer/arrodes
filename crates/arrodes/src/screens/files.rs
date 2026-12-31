@@ -12,7 +12,8 @@ use arrodes_core::drawing::work::Work;
 use arrodes_core::settings::Source;
 use gpui_kit::{
     deferred, div, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, Styled, Subscription, Window,
+    IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window,
 };
 
 use super::draw::{DrawEvent, DrawScreen, Place};
@@ -631,7 +632,7 @@ impl FilesScreen {
         Some(deferred(place.child(div().occlude().on_mouse_down_out(away).child(menu))).into_any_element())
     }
 
-    fn question(&self, words: Words, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    fn question(&self, words: Words, window: &Window, cx: &Context<'_, Self>) -> Option<AnyElement> {
         if !self.asks {
             return None;
         }
@@ -663,7 +664,10 @@ impl FilesScreen {
         });
         let lose = act(cx, |files: &mut Self, _, cx| files.shut_all(cx));
         let save = act(cx, |files: &mut Self, _, cx| files.save_all(cx));
-        let body = div().flex().flex_col().gap(look.density.section_gap).child(OptionList::new(rows)).children(making);
+        // the answers stay in sight however many there are
+        let most = window.viewport_size().height / 2.0;
+        let list = div().id("unsaved").max_h(most).overflow_y_scroll().child(OptionList::new(rows));
+        let body = div().flex().flex_col().gap(look.density.section_gap).child(list).children(making);
         let question = Question::new(Icon::Download, words.save_so_many(count), words.what_was_drawn_is_lost())
             .tone(NoteTone::Warning)
             .child(body)
@@ -738,7 +742,7 @@ impl Render for FilesScreen {
             .children(title)
             .child(strip)
             .child(div().flex_1().min_h_0().w_full().children(content))
-            .children(self.question(words, cx));
+            .children(self.question(words, window, cx));
         div().size_full().capture_key_down(give_up).on_key_down(keys).child(frame)
     }
 }

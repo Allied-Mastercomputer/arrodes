@@ -16,7 +16,7 @@ use arrodes_core::drawing::mark::{
 };
 use arrodes_core::drawing::scene::Writer;
 use gpui_kit::{
-    div, AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    div, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
 
@@ -614,6 +614,26 @@ fn more<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Option<Menu> {
     )
 }
 
+/// Every colour that is offered. One row of them is wider than a card or a panel, so there are two.
+pub fn all_colours(
+    known: Option<usize>,
+    pick: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    words: Words,
+    cx: &App,
+) -> Div {
+    let names = colours().into_iter().zip(words.colours()).map(|(of, name)| (name.into(), colour(of, 1.0)));
+    let mut upper: Vec<(SharedString, Hsla)> = names.collect();
+    let half = upper.len().div_ceil(2);
+    let lower = upper.split_off(half);
+    let (pick, known) = (Rc::new(pick), known.unwrap_or(INKS.len()));
+    let row = |colours: Vec<(SharedString, Hsla)>, first: usize| {
+        let (pick, none) = (pick.clone(), colours.len());
+        let pick = move |to: &usize, window: &mut Window, cx: &mut App| pick(&(first + to), window, cx);
+        Swatches::new(colours, known.checked_sub(first).unwrap_or(none), pick)
+    };
+    div().flex().flex_col().gap(Look::of(cx).density.row_gap).child(row(upper, 0)).child(row(lower, half))
+}
+
 fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> FloatingCard {
     let hand = view.hand();
     let style = hand.sheet.only_chosen().map_or(hand.style, |(_, mark)| mark.style);
@@ -646,18 +666,7 @@ fn own_colour<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Floating
             view.restyle(|style| style.colour = colour, cx);
         });
         let known = colours().iter().position(|other| *other == style.colour);
-        let names = colours().into_iter().zip(words.colours()).map(|(of, name)| (name.into(), colour(of, 1.0)));
-        let mut upper: Vec<(SharedString, Hsla)> = names.collect();
-        // one row of them is wider than the card
-        let half = upper.len().div_ceil(2);
-        let lower = upper.split_off(half);
-        let (pick, known) = (Rc::new(pick), known.unwrap_or(INKS.len()));
-        let row = |colours: Vec<(SharedString, Hsla)>, first: usize| {
-            let (pick, none) = (pick.clone(), colours.len());
-            let pick = move |to: &usize, window: &mut Window, cx: &mut App| pick(&(first + to), window, cx);
-            Swatches::new(colours, known.checked_sub(first).unwrap_or(none), pick)
-        };
-        div().flex().flex_col().gap(look.density.row_gap).child(row(upper, 0)).child(row(lower, half))
+        all_colours(known, pick, words, cx)
     });
     let title = if view.is_narrow() { words.colour() } else { words.own_colour() };
     FloatingCard::new(title, "").action(

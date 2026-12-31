@@ -171,7 +171,7 @@ impl DrawScreen {
         // the colours open below the colours, the menu below its button
         let left = self.open == Some(Open::Colour);
         let details =
-            (self.open == Some(Open::More) && self.is_narrow()).then(|| self.details_card(words, cx)).flatten();
+            (self.open == Some(Open::More) && !self.has_panel_room()).then(|| self.details_card(words, cx)).flatten();
         let open = details.or_else(|| tools::beside(self, words, cx));
         div()
             .relative()
@@ -194,7 +194,7 @@ impl DrawScreen {
         });
         let panel = ToolButton::new("panel", Icon::PanelRight, words.arrange(), open).pressed(self.panel);
         // everything about one mark takes the place of the panel, so there is nothing to open then
-        let panel = (self.open != Some(Open::More) || self.is_narrow()).then(|| Toolbar::new().child(panel));
+        let panel = (self.open != Some(Open::More) || !self.has_panel_room()).then(|| Toolbar::new().child(panel));
         div()
             .flex()
             .w_full()
@@ -259,7 +259,8 @@ impl DrawScreen {
             Chip::new("rulers", words.rulers(), self.rulers, rulers).icon(Icon::Ruler).into_any_element(),
             hint(note, cx).into_any_element(),
         ];
-        let narrow = self.is_narrow();
+        // it reaches below the panel as well
+        let narrow = !self.has_panel_room();
         let looking = looking.into_iter().take(if narrow { 5 } else { 7 });
         let pin = act(cx, |screen: &mut Self, _, cx| cx.emit(DrawEvent::Pin(screen.work.clone())));
         let save = act(cx, |screen: &mut Self, _, cx| screen.save(false, cx));

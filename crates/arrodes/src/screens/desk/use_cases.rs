@@ -3099,6 +3099,46 @@ fn the_bar_has_room_for_whatever_is_in_hand(cx: &mut TestAppContext) {
     }
 }
 
+/// Everything about a mark opens beside the drawing or over it. The drawing is seen whole next to it, and nothing goes back and forth.
+#[gpui_kit::test]
+fn the_details_of_a_mark_leave_the_drawing_whole(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-details", cx, nothing_wrong);
+    user.has_a_picture();
+    let path = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    user.presses(Slot::Card, "Close the card");
+    user.studio.update(user.cx, |studio, cx| studio.open_picture(path, cx));
+    user.settle();
+    let drawing = Slot::Drawing(1);
+    let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Files]);
+    let page = user.cx.update(|cx| size(Look::of(cx).part.window_page_width, Look::of(cx).part.window_page_height));
+    let room = |user: &mut User<'_>| {
+        user.cx.run_until_parked();
+        let _ = user.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
+        let screen = user.desk.read_with(user.cx, |desk, cx| desk.drawing(1, cx).unwrap().1);
+        screen.read_with(user.cx, |screen, _| screen.room)
+    };
+    user.types(drawing, "r");
+    let middle = room(&mut user).center();
+    let way = gpui_kit::point(page.width / 20.0, page.width / 20.0);
+    user.drags_between(drawing, middle - way, middle + way);
+    user.presses(drawing, "Everything about this mark");
+    for step in 0..24u8 {
+        let wide = page.width * f32::from(step).mul_add(0.05, 0.8);
+        user.cx.simulate_window_resize(window, size(wide, page.height));
+        user.settle();
+        let now = room(&mut user);
+        for _ in 0..3 {
+            assert_eq!(room(&mut user), now, "it stands still at {wide}");
+        }
+        let field = user.finds(drawing, "from-left-input").expect("the details are there");
+        let more = user.finds(drawing, "size-number-more").expect("the size is there");
+        if wide >= page.width * 1.2 {
+            assert!(now.right() <= field.left(), "the panel takes nothing of the drawing at {wide}");
+        }
+        assert!(more.right() <= now.right(), "the bar is seen whole at {wide}");
+    }
+}
+
 /// A picture is opened, drawn on, and nothing of it is lost by accident.
 #[gpui_kit::test]
 fn open_draw_on_and_save_a_picture_as_a_file(cx: &mut TestAppContext) {

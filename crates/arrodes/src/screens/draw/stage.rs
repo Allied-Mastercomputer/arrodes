@@ -20,7 +20,7 @@ use super::bars::RATIOS;
 use super::{Drag, DrawScreen, Place};
 use crate::screens::ink;
 use crate::screens::support::{act, change, everywhere, hint, Titled};
-use crate::screens::tools::{Drawn, Open};
+use crate::screens::tools::Open;
 use crate::words::Words;
 
 /// A part of a picture is never cut smaller than this.
@@ -248,11 +248,12 @@ impl DrawScreen {
     fn measured(cx: &Context<'_, Self>) -> impl IntoElement {
         let screen = cx.weak_entity();
         let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-            let scale = window.scale_factor();
+            let (scale, whole) = (window.scale_factor(), window.viewport_size().width);
             let _ = screen.update(cx, |screen: &mut Self, cx| {
-                let before = (screen.room, screen.view);
+                let before = (screen.room, screen.view, screen.whole);
+                screen.whole = whole;
                 screen.look_from(bounds, scale);
-                if (screen.room, screen.view) != before {
+                if (screen.room, screen.view, screen.whole) != before {
                     let screen = cx.weak_entity();
                     cx.defer(move |cx| drop(screen.update(cx, |_, cx| cx.notify())));
                 }
@@ -394,7 +395,7 @@ impl DrawScreen {
             .child(upper)
             .child(div().flex().flex_1().min_h_0().items_start().gap(d.row_gap).child(tools).child(seen));
         // where it is narrow, everything about a mark lies over the drawing
-        let beside = self.open == Some(Open::More) && !self.is_narrow();
+        let beside = self.open == Some(Open::More) && self.has_panel_room();
         let panel = match self.details(words, cx).filter(|_| beside) {
             Some(details) => Some(details),
             None => self.panel.then(|| self.side_panel(words, window, cx)),

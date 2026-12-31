@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use allied_gpui::{
     Button, Chip, FloatingCard, Icon, Look, Note, NoteTone, NumberField, OptionList, OptionRow, PanelSide, Segmented,
-    Select, SliderRow, Styling, Swatches, Switch, Tone, WindowPanel,
+    Select, SliderRow, Styling, Switch, Tone, WindowPanel,
 };
 use arrodes_core::drawing::hand::Hand;
 use arrodes_core::drawing::join::Way;
@@ -18,9 +18,8 @@ use gpui_kit::{
 
 use super::panel::section;
 use super::{DrawEvent, DrawScreen};
-use crate::screens::ink::colour;
 use crate::screens::support::{act, change, hint};
-use crate::screens::tools::{colours, Drawn};
+use crate::screens::tools::{all_colours, colours, Drawn};
 use crate::studio::Studio;
 use crate::words::Words;
 
@@ -262,15 +261,13 @@ impl DrawScreen {
             screen.refill(on.then(|| colours()[1]), cx);
         });
         let paint = change(cx, |screen: &mut Self, to: &usize, _, cx| screen.refill(Some(colours()[*to]), cx));
-        let shades = colours().into_iter().zip(words.colours());
-        let shades = shades.map(|(of, name)| (name.into(), colour(of, 1.0))).collect();
         let known = inside.and_then(|inside| colours().iter().position(|other| *other == inside));
         let filled = div()
             .flex()
             .items_center()
             .gap(look.density.row_gap)
             .child(Switch::new("fill", inside.is_some(), fill))
-            .child(Swatches::new(shades, known.unwrap_or(usize::MAX), paint));
+            .child(all_colours(known, paint, words, cx));
         let mut rows = vec![section(words.fill_it(), filled, cx).into_any_element()];
         if matches!(shape, ShapeLook::Box | ShapeLook::Rounded) {
             let round = if shape == ShapeLook::Rounded { mark.style.corners } else { 0.0 };
