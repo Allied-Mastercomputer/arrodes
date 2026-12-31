@@ -18,9 +18,13 @@ Known faults: #9
 
 ### Changed
 - "Take another" is now "Take again": the wrong picture is given up and not kept, and the choice is there again ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
+- Library: a press takes one file, Ctrl adds one, Shift takes a row, the arrows go on, and Ctrl+F searches. Before, every press added one more ([7d8c1b1](https://github.com/Allied-Mastercomputer/arrodes/commit/7d8c1b1))
 - Pictures and videos remember apart what is captured. A picture begins with dragging a part ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Fixed
+- Record steps with its key or from the tray opens the window with the steps. Before, they were recorded and nothing showed it ([7bb25f6](https://github.com/Allied-Mastercomputer/arrodes/commit/7bb25f6))
+- The card of the last moments tells how long the video really is ([7bb25f6](https://github.com/Allied-Mastercomputer/arrodes/commit/7bb25f6))
+- Library: the old name is marked when a file is renamed, so the first letter takes its place ([7d8c1b1](https://github.com/Allied-Mastercomputer/arrodes/commit/7d8c1b1))
 - A text that was just typed can be moved and resized at once ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 - The whole picture is copied, also right after a mark was drawn on it ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 - Ctrl+V puts in the picture that was copied last, and not an older mark ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
