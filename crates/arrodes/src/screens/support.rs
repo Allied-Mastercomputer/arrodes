@@ -12,9 +12,9 @@ use arrodes_core::port::{Monitor, OwnWindows, System, POLL};
 use gpui_kit::component::window_paddings;
 use gpui_kit::{
     canvas, div, img, size, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, DisplayId, Div,
-    Entity, IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, ObjectFit,
-    ParentElement, Pixels, Point, Render, RenderImage, SharedString, Size, Styled, StyledImage, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions,
+    Entity, IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Size, Styled, StyledImage, Task,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -260,6 +260,29 @@ pub fn everywhere<E: MouseEvent>(heard: impl Fn(&E, &mut Window, &mut App) + 'st
         });
     };
     canvas(|_, _, _| {}, listen).absolute().size_0()
+}
+
+/// Hears a drag with the left button where it has left the window, as when it goes on to the next monitor. The window it began in
+/// is told of it to the end, but no element is: each of them hears only what happens over it.
+pub fn beyond(
+    moved: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+    released: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let outside = |window: &Window, place: Point<Pixels>| {
+        !Bounds { origin: Point::default(), size: window.viewport_size() }.contains(&place)
+    };
+    div()
+        .absolute()
+        .child(everywhere(move |event: &MouseMoveEvent, window, cx| {
+            if event.pressed_button == Some(MouseButton::Left) && outside(window, event.position) {
+                moved(event, window, cx);
+            }
+        }))
+        .child(everywhere(move |event: &MouseUpEvent, window, cx| {
+            if event.button == MouseButton::Left && outside(window, event.position) {
+                released(event, window, cx);
+            }
+        }))
 }
 
 /// Tells whether the pointer is over the element this stands in, whatever else lies there. The hover of an element ends where a

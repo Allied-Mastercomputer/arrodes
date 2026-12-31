@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use super::place::{on_desktop, View};
 use super::support::{act, change, everywhere, keep_out, over, stay_in_front, to_clear_image, Floating};
-use crate::studio::Studio;
+use crate::studio::{Studio, StudioEvent};
 use crate::words::Words;
 
 /// How far the keys stand from the edges of the video, at a scale of 100 %.
@@ -131,6 +131,13 @@ impl KeysScreen {
         });
         let front = stay_in_front(window, &system, cx);
         let floating = Floating::new(&system, monitor);
+        // they stand in the region, which can be pulled to another place before it is recorded
+        cx.subscribe(&studio, |_, _, event: &StudioEvent, cx| {
+            if matches!(event, StudioEvent::RecordingChanged) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             studio,
             monitor,

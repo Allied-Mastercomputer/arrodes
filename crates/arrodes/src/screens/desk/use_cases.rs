@@ -860,6 +860,22 @@ fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
     user.presses(Slot::Bar, "30");
 }
 
+/// The button goes up over the next monitor, outside of the window the drag began in.
+#[gpui_kit::test]
+fn a_region_ends_on_the_next_monitor(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-ends-there", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
+    let to_the_last_edge = |user: &mut User<'_>, slot: Slot| {
+        let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&slot]);
+        user.cx.update_window(window, |_, window, _| window.viewport_size().width).unwrap()
+    };
+    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take the picture");
+    let edge = to_the_last_edge(&mut user, PICK);
+    let place = |x: Pixels, y: f32| gpui_kit::point(x, gpui_kit::px(y));
+    user.drags_between(PICK, place(edge / 2.0, 200.0), place(edge * 1.2, 400.0));
+    assert!(!user.windows().contains("Pick(1)"), "it was let go there: {:?}", user.windows());
+}
+
 /// A region that reaches over to the next monitor is recorded whole, and pulled over to it before it starts.
 #[gpui_kit::test]
 fn record_a_region_over_two_monitors(cx: &mut TestAppContext) {
@@ -2821,6 +2837,35 @@ fn join_pictures_out_of_the_library(cx: &mut TestAppContext) {
 }
 
 // ---- what came with the new windows ----
+
+/// The keys stand in the middle of the region, also after its edge was pulled.
+#[gpui_kit::test]
+fn the_pressed_keys_follow_the_region(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-keys-follow", cx, nothing_wrong);
+    user.records();
+    user.settings(|settings| settings.keys = true);
+    user.drags(PICK, (200.0, 100.0), (1200.0, 700.0));
+    let middle = |user: &mut User<'_>| {
+        let keys = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Keys]);
+        let number = isize::try_from(keys.window_id().as_u64() & 0xffff_ffff).unwrap();
+        let area = user.machine.places()[&number];
+        area.left + area.width.cast_signed() / 2
+    };
+    user.settle();
+    let before = middle(&mut user);
+    // nothing is drawn here but what asks for it, as on a real desktop
+    let frame = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Frame]);
+    let view = crate::screens::place::View::of_monitor(&MONITOR, (0, 0));
+    let (from, to) = (view.to_window((1200.0, 400.0)), view.to_window((800.0, 400.0)));
+    let (left, none) = (gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+    let mut window = gpui_kit::VisualTestContext::from_window(frame, user.cx);
+    window.simulate_mouse_down(from, left, none);
+    window.simulate_mouse_move(to, left, none);
+    window.simulate_mouse_up(to, left, none);
+    user.cx.run_until_parked();
+    let after = middle(&mut user);
+    assert!((before - after - 200).abs() <= 1, "from {before} to {after}");
+}
 
 /// The keys are pulled to another place while a region is recorded, and the video gets them there.
 #[gpui_kit::test]

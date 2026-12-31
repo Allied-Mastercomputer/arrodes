@@ -217,6 +217,8 @@ pub struct Desk {
     own_bars: bool,
     /// The monitor the frame of a recording was opened on.
     framed: Option<u64>,
+    /// The monitor the pressed keys were opened for.
+    keys_on: Option<u64>,
     /// The recording that was begun last, to try it once more.
     last: Option<Start>,
     /// The picture on its way, and the card that waits for it.
@@ -266,6 +268,7 @@ impl Desk {
             place: At::Video,
             quitting: false,
             framed: None,
+            keys_on: None,
             shade: Shade::Dark,
             own_bars: false,
             last: None,
@@ -438,7 +441,21 @@ impl Desk {
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     ) {
         let (desk, in_front) = (cx.weak_entity(), options.focus);
+        let (options, area) = self.here(options, cx);
         self.open(slot, options, cx, move |window, cx| {
+            if let Some(area) = area {
+                let own_windows = desk.read_with(cx, |desk, cx| desk.studio.read(cx).system().own_windows.clone());
+                if let Some((own_windows, number)) = own_windows.ok().zip(number(window)) {
+                    own_windows.veil(number, true);
+                    let drawn = cx.background_executor().timer(DRAWN);
+                    let settle = async move {
+                        own_windows.place(number, area);
+                        drawn.await;
+                        own_windows.veil(number, false);
+                    };
+                    cx.foreground_executor().spawn(settle).detach();
+                }
+            }
             let view = build(window, cx);
             tend(&view, window, cx);
             // it is the answer to what the person did, and is seen although they are in another program by now
@@ -649,6 +666,41 @@ impl Desk {
     fn page(cx: &App) -> WindowOptions {
         let look = Look::of(cx);
         Self::windowed(size(look.part.window_page_width, look.part.window_page_height), cx)
+    }
+
+    /// The same window in the middle of the monitor the person works on, and no larger than there is room for: its lower edge has
+    /// the button that everything else leads to. Away from the main monitor also the place of its content in desktop pixels: the
+    /// interface makes a window too large where things have another size than there.
+    fn here(&self, options: WindowOptions, cx: &App) -> (WindowOptions, Option<Area>) {
+        // the rest is for the title bar and the frame of the system
+        const PART: f32 = 0.94;
+        let monitor = self.monitor_here(cx);
+        let display = monitor.and_then(|monitor| stand(&monitor, cx)).map(|(id, _)| id);
+        let shown = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+        let (Some(shown), Some(bounds)) = (shown, options.window_bounds) else { return (options, None) };
+        let (whole, seen) = (shown.bounds(), shown.visible_bounds());
+        let room = seen.size.map(|side| side * PART);
+        let bounds = Bounds::centered(display, bounds.get_bounds().size.min(&room), cx);
+        let area = monitor.filter(|monitor| !monitor.primary).map(|monitor| {
+            // the title bar comes on top of it
+            let lower = (seen.size.height - room.height) / 4.0;
+            let from = bounds.origin - whole.origin + gpui_kit::point(Pixels::ZERO, lower);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place on a monitor")]
+            let pixels = |length: Pixels| (length.as_f32() * monitor.scale).round().max(0.0) as u32;
+            Area {
+                left: monitor.area.left.saturating_add_unsigned(pixels(from.x)),
+                top: monitor.area.top.saturating_add_unsigned(pixels(from.y)),
+                width: pixels(bounds.size.width),
+                height: pixels(bounds.size.height),
+            }
+        });
+        let options = WindowOptions {
+            display_id: display,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: options.window_min_size.map(|least| least.min(&room)),
+            ..options
+        };
+        (options, area)
     }
 
     /// The monitor with the pointer, else the main one.
@@ -1655,7 +1707,7 @@ impl Desk {
             {
                 self.close(slot, cx);
             }
-            self.framed = None;
+            (self.framed, self.keys_on) = (None, None);
             self.follow_frames(cx);
             if self.quitting {
                 cx.quit();
@@ -1689,6 +1741,10 @@ impl Desk {
                 });
             }
             return;
+        }
+        // they are as large as things are on the monitor of the region
+        if self.keys_on.replace(recorded.id).is_some_and(|monitor| monitor != recorded.id) {
+            self.close(Slot::Keys, cx);
         }
         if self.studio.read(cx).shows_keys() {
             self.open_beside(Slot::Keys, recorded, cx, |studio, monitor, window, cx| {

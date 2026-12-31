@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::place::{round, View};
-use super::support::{act, change, keep_out, to_image};
+use super::support::{act, beyond, change, keep_out, to_image};
 use crate::studio::{Picking, Purpose, Studio};
 
 /// How much the loupe enlarges.
@@ -168,6 +168,20 @@ impl PickScreen {
             f(state, cx);
             cx.emit(Told);
         });
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let place = round(self.view.to_picture(event.position));
+        self.tell(cx, |state, _| {
+            state.at = place;
+            state.pick.move_to(place);
+        });
+    }
+
+    fn released(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let place = round(self.view.to_picture(event.position));
+        tracing::debug!(?place, window = ?event.position, monitor = self.monitor.id, "mouse up");
+        self.tell(cx, |state, cx| state.release(place, cx));
     }
 
     fn cancel(&self, cx: &mut Context<'_, Self>) {
@@ -356,21 +370,9 @@ impl Render for PickScreen {
                 }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(|screen, _: &MouseDownEvent, _, cx| screen.cancel(cx)))
-            .on_mouse_move(cx.listener(|screen, event: &MouseMoveEvent, _, cx| {
-                let place = round(screen.view.to_picture(event.position));
-                screen.tell(cx, |state, _| {
-                    state.at = place;
-                    state.pick.move_to(place);
-                });
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|screen, event: &MouseUpEvent, _, cx| {
-                    let place = round(screen.view.to_picture(event.position));
-                    tracing::debug!(?place, window = ?event.position, monitor = screen.monitor.id, "mouse up");
-                    screen.tell(cx, |state, cx| state.release(place, cx));
-                }),
-            )
+            .on_mouse_move(cx.listener(Self::moved))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::released))
+            .child(beyond(cx.listener(Self::moved), cx.listener(Self::released)))
             // in its own size and not in that of the window: it would be stretched whenever the two differ for a moment
             .child(
                 img(self.picture.clone())

@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use super::place::{physical, round, View};
-use super::support::{act, change, grip_cursor, keep_out, number, Floating};
+use super::support::{act, beyond, change, grip_cursor, keep_out, number, Floating};
 use crate::studio::{Studio, StudioEvent, Warning};
 use crate::words::Words;
 
@@ -55,6 +55,28 @@ impl RecordFrame {
                 self.studio.read(cx).system().own_windows.let_clicks_through(number, through);
             }
         }
+    }
+}
+
+impl RecordFrame {
+    fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let place = round(self.view.to_picture(event.position));
+        if let Some((grip, from, before)) = self.pull {
+            let room = self.studio.read(cx).recording_room();
+            let area = grip.drag(before, from, place, room.unwrap_or(self.monitor.area));
+            self.studio.update(cx, |studio, cx| studio.reframe_recording(area, cx));
+            return;
+        }
+        let reach = self.view.reach(Look::of(cx).density.inset_wide);
+        let area = self.studio.read(cx).plan().map(|plan| plan.area);
+        let near = area.and_then(|area| Grip::at(area, place, reach));
+        if std::mem::replace(&mut self.near, near) != near {
+            cx.notify();
+        }
+    }
+
+    fn released(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<'_, Self>) {
+        self.pull = None;
     }
 }
 
@@ -109,21 +131,9 @@ impl Render for RecordFrame {
                                 area.and_then(|area| Grip::at(area, place, reach).map(|grip| (grip, place, area)));
                         }),
                     )
-                    .on_mouse_move(cx.listener(move |screen, event: &MouseMoveEvent, _, cx| {
-                        let place = round(screen.view.to_picture(event.position));
-                        if let Some((grip, from, before)) = screen.pull {
-                            let room = screen.studio.read(cx).recording_room();
-                            let area = grip.drag(before, from, place, room.unwrap_or(screen.monitor.area));
-                            screen.studio.update(cx, |studio, cx| studio.reframe_recording(area, cx));
-                            return;
-                        }
-                        let area = screen.studio.read(cx).plan().map(|plan| plan.area);
-                        let near = area.and_then(|area| Grip::at(area, place, reach));
-                        if std::mem::replace(&mut screen.near, near) != near {
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|screen, _: &MouseUpEvent, _, _| screen.pull = None))
+                    .on_mouse_move(cx.listener(Self::moved))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::released))
+                    .child(beyond(cx.listener(Self::moved), cx.listener(Self::released)))
             })
             .child(frame)
             .children(note.map(|note| {
