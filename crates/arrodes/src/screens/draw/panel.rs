@@ -275,8 +275,7 @@ impl DrawScreen {
             |id: &'static str, icon, name: &'static str| Button::new(id, name).icon_only(icon).tone(Tone::Secondary);
         let turn = |by: f64| {
             act(cx, move |screen: &mut Self, _, cx| {
-                let angle = by.to_radians();
-                screen.change_block(|block| Block { angle: block.angle + angle, ..block }, cx);
+                screen.change_sheet(|work| work.turn_chosen(by.to_radians()), cx);
             })
         };
         let flip = act(cx, |screen: &mut Self, _, cx| {

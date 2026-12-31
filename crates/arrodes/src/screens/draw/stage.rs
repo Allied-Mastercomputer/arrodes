@@ -152,7 +152,20 @@ impl DrawScreen {
         let middle =
             cx.listener(|screen: &mut Self, event: &MouseDownEvent, window, cx| screen.press(event, window, cx));
         let other = cx.listener(|screen: &mut Self, event: &MouseDownEvent, _, cx| screen.press_other(event, cx));
-        let wheel = cx.listener(|screen: &mut Self, event: &ScrollEvent, window, cx| screen.wheel(event, window, cx));
+        let wheel = cx.listener(|screen: &mut Self, event: &ScrollEvent, window, cx| {
+            if !screen.is_on_handle(event.position, cx) {
+                screen.wheel(event, window, cx);
+            }
+        });
+        // a handle keeps the wheel from what lies below it, and the pointer stands on one right after something was drawn
+        let desk = cx.weak_entity();
+        let wheel_on_handles = move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
+            let _ = desk.update(cx, |screen, cx| {
+                if screen.is_on_handle(event.position, cx) {
+                    screen.wheel(event, window, cx);
+                }
+            });
+        };
         // over the desktop the whole of what was taken is seen, also beside the part that is kept: windows of the app are not in it,
         // and would show there and nowhere else
         let around = (self.place != Place::Window).then(|| {
@@ -171,6 +184,7 @@ impl DrawScreen {
             .on_mouse_down(MouseButton::Middle, middle)
             .on_mouse_down(MouseButton::Right, other)
             .on_scroll(wheel)
+            .child(everywhere(wheel_on_handles))
             .child(ground)
             .child(inks)
             .children(self.handles(cx))

@@ -7,7 +7,7 @@ use kurbo::{Point, Rect, Size, Vec2};
 use serde::{Deserialize, Serialize};
 
 use super::hand::Hand;
-use super::join::{arrange, picture_under, Order, Way, SHEET};
+use super::join::{arrange, picture_under, sheet_of, Order, Way, SHEET};
 use super::mark::{block_between, Colour, Kind, Mark, PictureLook, Sign, Style};
 use super::scene::{paints, sign_size, Paint, Writer};
 use super::sheet::{Id, Item};
@@ -15,6 +15,9 @@ use crate::area::Area;
 use crate::bitmap::Bitmap;
 use crate::port::Shot;
 use crate::reshape::Block;
+
+/// So far, in pixels of the picture, a pressed picture may move and is still only pressed.
+const TREMBLE: f64 = 8.0;
 
 /// What lies below the pictures of a sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -358,6 +361,44 @@ impl Work {
         self.frame = self.size.to_rect();
     }
 
+    /// One step back.
+    pub fn undo(&mut self) {
+        self.hand.sheet.undo();
+        self.follow_pictures();
+    }
+
+    /// One step forward.
+    pub fn redo(&mut self) {
+        self.hand.sheet.redo();
+        self.follow_pictures();
+    }
+
+    /// Makes the sheet as large as its pictures need where they stand, without moving any.
+    pub fn follow_pictures(&mut self) {
+        let Base::Sheet { order, .. } = self.base else { return };
+        let least = match order.way {
+            Way::Free => order.room,
+            way if way.grows() => Size::ZERO,
+            _ => SHEET,
+        };
+        let size = sheet_of(self.hand.sheet.items(), least);
+        if size != self.size && self.pictures() > 0 {
+            self.size = size;
+            self.frame = size.to_rect();
+        }
+    }
+
+    /// Turns what is chosen, clockwise in radians. The pictures of a sheet make room for one that lies on its side.
+    pub fn turn_chosen(&mut self, by: f64) {
+        self.hand.sheet.begin();
+        self.hand.sheet.change_chosen(|mark| match mark.block() {
+            Some(block) => mark.clone().with_block(Block { angle: block.angle + by, ..block }),
+            None => mark.clone(),
+        });
+        self.arrange();
+        self.hand.sheet.end();
+    }
+
     /// After a picture was dragged: over another one the two change places, else the sheet is free from now on.
     pub fn dropped(&mut self, id: Id) {
         let Base::Sheet { order, .. } = &mut self.base else { return };
@@ -370,8 +411,27 @@ impl Work {
             self.arrange();
             return;
         }
+        // a press only chooses it, and a hand is never quite still: it stays where the chosen way puts it
+        let mut stand = self.hand.sheet.items().to_vec();
+        arrange(&mut stand, *order);
+        let place = stand.iter().find(|item| item.id == id).map(|item| item.mark.bounds());
+        let near = |a: f64, b: f64| (a - b).abs() < TREMBLE;
+        if place.is_some_and(|place| {
+            near(place.x0, bounds.x0)
+                && near(place.y0, bounds.y0)
+                && near(place.x1, bounds.x1)
+                && near(place.y1, bounds.y1)
+        }) {
+            self.arrange();
+            return;
+        }
         if let Some(other) = picture_under(self.hand.sheet.items(), bounds.center(), id) {
+            // from where all stood before the drag: over the other picture nobody could tell any more what was drawn on which
+            let before = self.hand.sheet.before_the_last_step().map(<[Item]>::to_vec);
             self.hand.sheet.rearrange(|items| {
+                if let Some(before) = before.filter(|before| before.len() == items.len()) {
+                    *items = before;
+                }
                 if let Some(this) = items.iter().position(|item| item.id == id) {
                     items.swap(this, other);
                 }
@@ -613,6 +673,46 @@ mod tests {
         work.hand.sheet.change(ids[1], |mark| mark.moved(Vec2::new(0.0, 900.0)));
         work.dropped(ids[1]);
         assert_eq!(work.order().way, Way::Free);
+    }
+
+    #[test]
+    fn a_picture_on_its_side_has_room_and_keeps_what_is_hidden_on_it() {
+        let mut work = Work::of_picture(picture(300, 200));
+        work.add_picture(picture(300, 200));
+        work.set_order(Order { way: Way::Row, ..Order::default() });
+        let first = work.hand.sheet.items()[0].id;
+        let hidden = work.hand.sheet.get(first).unwrap().bounds().center() + Vec2::new(100.0, 0.0);
+        let block = Block { middle: hidden, size: Size::new(40.0, 20.0), angle: 0.0 };
+        let kind = Kind::Hide { look: crate::drawing::mark::HideLook::Black, block };
+        let note = work.hand.sheet.add(Mark::new(kind, Style::default()));
+        work.hand.sheet.choose([first]);
+        work.turn_chosen(std::f64::consts::FRAC_PI_2);
+        let (whole, turned) = (work.whole(), work.hand.sheet.get(first).unwrap().bounds());
+        assert!((turned.width() - 200.0).abs() < 1e-6 && (turned.height() - 300.0).abs() < 1e-6, "{turned:?}");
+        assert!(whole.contains(turned.origin()) && whole.y1 > turned.y1 && whole.x1 > turned.x1, "{whole:?}");
+        let middle = turned.center() + Vec2::new(0.0, 100.0);
+        assert!((work.hand.sheet.get(note).unwrap().bounds().center() - middle).hypot() < 1e-6);
+        work.undo();
+        let level = work.whole();
+        assert!((level.height() - whole.height() + 100.0).abs() < 1e-6, "the sheet goes back as well: {level:?}");
+        work.redo();
+        assert_eq!(work.whole(), whole);
+        // and it stays so when the pictures are arranged once more
+        work.set_order(Order { way: Way::Grid, ..Order::default() });
+        let after = work.hand.sheet.get(first).unwrap().bounds();
+        assert!(after.height() > after.width() && after.contains(work.hand.sheet.get(note).unwrap().bounds().center()));
+    }
+
+    #[test]
+    fn a_picture_that_is_only_pressed_leaves_the_sheet_as_it_is() {
+        let mut work = Work::of_picture(picture(300, 200));
+        work.add_picture(picture(300, 200));
+        work.set_order(Order { way: Way::Row, ..Order::default() });
+        let (id, whole) = (work.hand.sheet.items()[0].id, work.whole());
+        work.dropped(id);
+        work.hand.sheet.change(id, |mark| mark.moved(Vec2::new(3.0, -2.0)));
+        work.dropped(id);
+        assert_eq!((work.order().way, work.whole()), (Way::Row, whole));
     }
 
     #[test]

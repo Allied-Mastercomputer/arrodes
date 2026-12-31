@@ -204,7 +204,13 @@ impl Drawn for DrawScreen {
     /// A step back may bring back or take away a whole picture, and the sheet with it.
     fn edit(&mut self, change: impl FnOnce(&mut Hand), cx: &mut Context<'_, Self>) {
         self.words = None;
-        self.change_sheet(|work| change(&mut work.hand), cx);
+        self.change_sheet(
+            |work| {
+                change(&mut work.hand);
+                work.follow_pictures();
+            },
+            cx,
+        );
     }
 }
 
@@ -380,6 +386,25 @@ impl DrawScreen {
     fn at(&self, place: Point<Pixels>) -> kurbo::Point {
         let (x, y) = self.view.to_picture(place - self.room.origin);
         kurbo::Point::new(f64::from(x), f64::from(y))
+    }
+
+    /// Whether one of the handles of the chosen mark is there.
+    fn is_on_handle(&self, position: Point<Pixels>, cx: &gpui_kit::App) -> bool {
+        let Some((_, mark)) = self.work.hand.sheet.only_chosen() else { return false };
+        let (at, reach) = (self.at(position), self.reach(cx));
+        let points = match &mark.kind {
+            Kind::Line { from, to } => vec![*from, *to],
+            Kind::Arrow { from, to, bend, .. } => vec![*from, *to, bend.unwrap_or_else(|| from.midpoint(*to))],
+            _ => {
+                let (b, middle) = (mark.bounds(), mark.bounds().center());
+                let across = [b.x0, middle.x, b.x1].into_iter();
+                across
+                    .flat_map(|x| [b.y0, middle.y, b.y1].map(|y| kurbo::Point::new(x, y)))
+                    .filter(|p| *p != middle)
+                    .collect()
+            }
+        };
+        points.into_iter().any(|point| point.distance(at) <= reach)
     }
 
     fn reach(&self, cx: &gpui_kit::App) -> f64 {
@@ -687,12 +712,12 @@ impl DrawScreen {
 
     fn undo(&mut self, cx: &mut Context<'_, Self>) {
         self.words = None;
-        self.change_sheet(|work| work.hand.sheet.undo(), cx);
+        self.change_sheet(Work::undo, cx);
     }
 
     fn redo(&mut self, cx: &mut Context<'_, Self>) {
         self.words = None;
-        self.change_sheet(|work| work.hand.sheet.redo(), cx);
+        self.change_sheet(Work::redo, cx);
     }
 
     fn agree_crop(&mut self, cx: &mut Context<'_, Self>) {

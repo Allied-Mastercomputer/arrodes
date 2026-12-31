@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use kurbo::{Point, Rect, Vec2};
 
 use super::align::{aligned, spread, Axis, Edge};
+use super::along::{carried, notes_on};
 use super::mark::{Kind, Mark, ShapeLook, Style};
 use super::scene::{is_at, paints, veil, Paint, Writer};
 
@@ -202,10 +203,34 @@ impl Sheet {
     /// Changes all that is chosen.
     pub fn change_chosen(&mut self, mut change: impl FnMut(&Mark) -> Mark) {
         self.step(|sheet| {
-            for item in sheet.items.iter_mut().filter(|item| sheet.chosen.contains(&item.id)) {
-                item.mark = change(&item.mark);
-            }
+            sheet.with_notes(|sheet| {
+                for item in sheet.items.iter_mut().filter(|item| sheet.chosen.contains(&item.id)) {
+                    item.mark = change(&item.mark);
+                }
+            });
         });
+    }
+
+    /// Changes what is chosen; what was drawn on a chosen picture goes with it.
+    fn with_notes(&mut self, change: impl FnOnce(&mut Self)) {
+        let notes = notes_on(&self.items, &self.chosen);
+        let before: Vec<Item> =
+            self.items.iter().filter(|item| notes.iter().any(|(_, on)| *on == item.id)).cloned().collect();
+        change(self);
+        for (note, on) in notes {
+            let was = before.iter().find(|item| item.id == on).map(|item| &item.mark);
+            let is = self.get(on).cloned();
+            let (Some(was), Some(is)) = (was, is) else { continue };
+            if let Some(item) = self.items.iter_mut().find(|item| item.id == note) {
+                item.mark = carried(&item.mark, was, &is);
+            }
+        }
+    }
+
+    /// The marks as they were before the last step.
+    #[must_use]
+    pub fn before_the_last_step(&self) -> Option<&[Item]> {
+        self.past.back().map(Vec::as_slice)
     }
 
     pub fn restyle_chosen(&mut self, change: impl Fn(&mut Style)) {
@@ -313,12 +338,15 @@ impl Sheet {
 
     fn move_each(&mut self, find: impl FnOnce(&[Rect]) -> Vec<Vec2>) {
         self.step(|sheet| {
-            let chosen = &sheet.chosen;
-            let mut moved: Vec<&mut Item> = sheet.items.iter_mut().filter(|item| chosen.contains(&item.id)).collect();
-            let bounds: Vec<Rect> = moved.iter().map(|item| item.mark.bounds()).collect();
-            for (item, way) in moved.iter_mut().zip(find(&bounds)) {
-                item.mark = item.mark.moved(way);
-            }
+            sheet.with_notes(|sheet| {
+                let chosen = &sheet.chosen;
+                let mut moved: Vec<&mut Item> =
+                    sheet.items.iter_mut().filter(|item| chosen.contains(&item.id)).collect();
+                let bounds: Vec<Rect> = moved.iter().map(|item| item.mark.bounds()).collect();
+                for (item, way) in moved.iter_mut().zip(find(&bounds)) {
+                    item.mark = item.mark.moved(way);
+                }
+            });
         });
     }
 

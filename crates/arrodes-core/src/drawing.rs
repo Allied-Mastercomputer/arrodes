@@ -2,6 +2,7 @@
 //! from the same [`scene`], so that what is seen is what is kept.
 
 pub mod align;
+pub mod along;
 pub mod hand;
 pub mod join;
 pub mod mark;

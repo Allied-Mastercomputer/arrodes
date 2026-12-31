@@ -1,10 +1,11 @@
 //! Putting several pictures together on one sheet: in one of a few ways, or freely.
 
-use kurbo::{Point, Rect, Size, Vec2};
+use kurbo::{Affine, Point, Rect, Size, Vec2};
 
 use super::align::Edge;
-use super::mark::{block_between, Kind, Mark};
-use super::sheet::Item;
+use super::along::{carried, notes_on};
+use super::mark::{Kind, Mark};
+use super::sheet::{Id, Item};
 use crate::reshape::Block;
 
 /// Around the pictures and between them, in pixels of the sheet.
@@ -107,38 +108,44 @@ fn own(mark: &Mark) -> Option<Size> {
     Some(Size::new(picture.width().into(), picture.height().into()))
 }
 
+/// The room a picture of its own size takes, the way it is turned.
+fn room(mark: &Mark) -> Option<Size> {
+    let size = own(mark)?;
+    let turned = Affine::rotate(mark.block().map_or(0.0, |block| block.angle));
+    Some(turned.transform_rect_bbox(size.to_rect()).size())
+}
+
+/// The picture in a place that has the shape of its room. It stays turned as it is.
+fn put(mark: &Mark, place: Rect) -> Mark {
+    let (Some(size), Some(room), Some(block)) = (own(mark), room(mark), mark.block()) else { return mark.clone() };
+    let size = size * (place.width() / room.width.max(1.0));
+    mark.clone().with_block(Block { middle: place.center(), size, angle: block.angle })
+}
+
 /// Puts the pictures in their places; what was drawn on one goes with it. The sheet that holds them comes back.
 pub fn arrange(items: &mut [Item], order: Order) -> Size {
     let pictures: Vec<(usize, Size)> =
-        items.iter().enumerate().filter_map(|(i, item)| Some((i, own(&item.mark)?))).collect();
+        items.iter().enumerate().filter_map(|(i, item)| Some((i, room(&item.mark)?))).collect();
     if order.way == Way::Free || pictures.is_empty() {
         return sheet_of(items, order.room);
     }
     let sizes: Vec<Size> = pictures.iter().map(|(_, size)| *size).collect();
     let (places, sheet) = if order.way.grows() { beside(&sizes, order) } else { shared(&sizes, order.way) };
-    let before: Vec<(Rect, usize)> = pictures.iter().map(|(i, _)| (items[*i].mark.bounds(), *i)).collect();
     // what was drawn on a picture is found before anything has moved
-    let drawn: Vec<(usize, usize)> = items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| own(&item.mark).is_none())
-        .filter_map(|(i, item)| {
-            let middle = item.mark.bounds().center();
-            let on = before.iter().rposition(|(rect, _)| rect.contains(middle))?;
-            Some((i, on))
-        })
-        .collect();
-    for (i, on) in drawn {
-        items[i].mark = carried(&items[i].mark, before[on].0, places[on]);
-    }
+    let ids: Vec<Id> = pictures.iter().map(|(i, _)| items[*i].id).collect();
+    let notes = notes_on(items, &ids);
+    let mut moved = Vec::new();
     for ((i, _), place) in pictures.iter().zip(&places) {
-        items[*i].mark = items[*i].mark.clone().with_block(block_of(*place));
+        let after = put(&items[*i].mark, *place);
+        moved.push((items[*i].id, std::mem::replace(&mut items[*i].mark, after.clone()), after));
+    }
+    for (note, on) in notes {
+        let picture = moved.iter().find(|(id, ..)| *id == on);
+        if let Some(((_, before, after), item)) = picture.zip(items.iter_mut().find(|item| item.id == note)) {
+            item.mark = carried(&item.mark, before, after);
+        }
     }
     sheet
-}
-
-fn block_of(rect: Rect) -> Block {
-    block_between(rect.origin(), Point::new(rect.x1, rect.y1))
 }
 
 fn beside(sizes: &[Size], order: Order) -> (Vec<Rect>, Size) {
@@ -193,30 +200,6 @@ fn shared(sizes: &[Size], way: Way) -> (Vec<Rect>, Size) {
     (places.collect(), SHEET)
 }
 
-/// A mark that goes with its picture, and grows and shrinks with it.
-fn carried(mark: &Mark, from: Rect, to: Rect) -> Mark {
-    let scale = to.width() / from.width().max(1.0);
-    let place = |at: Point| to.origin() + (at - from.origin()) * scale;
-    let mut mark = mark.clone();
-    match &mut mark.kind {
-        Kind::Line { from, to } => (*from, *to) = (place(*from), place(*to)),
-        Kind::Arrow { from, to, bend, .. } => {
-            (*from, *to) = (place(*from), place(*to));
-            *bend = bend.map(place);
-        }
-        Kind::Pen { points, .. } => points.iter_mut().for_each(|point| *point = place(*point)),
-        // words and signs have sizes of their own: they move and stay as large as they are
-        Kind::Text { block, .. } | Kind::Sign { block, .. } => block.middle = place(block.middle),
-        _ => {
-            if let Some(block) = mark.block() {
-                let block = Block { middle: place(block.middle), size: block.size * scale, ..block };
-                return mark.with_block(block);
-            }
-        }
-    }
-    mark
-}
-
 /// A sheet that holds everything, never smaller than `least`.
 #[must_use]
 pub fn sheet_of(items: &[Item], least: Size) -> Size {
@@ -230,7 +213,7 @@ pub fn sheet_of(items: &[Item], least: Size) -> Size {
 
 /// The picture below a place other than `not`: the one that changes places with it when it is dropped there.
 #[must_use]
-pub fn picture_under(items: &[Item], at: Point, not: super::sheet::Id) -> Option<usize> {
+pub fn picture_under(items: &[Item], at: Point, not: Id) -> Option<usize> {
     items.iter().rposition(|item| item.id != not && own(&item.mark).is_some() && item.mark.bounds().contains(at))
 }
 
@@ -242,6 +225,7 @@ mod tests {
     use super::super::sheet::Sheet;
     use super::*;
     use crate::bitmap::Bitmap;
+    use crate::drawing::mark::block_between;
 
     fn picture(width: u32, height: u32) -> Mark {
         let picture = Arc::new(Bitmap::filled(width, height, [9, 9, 9, 255]));

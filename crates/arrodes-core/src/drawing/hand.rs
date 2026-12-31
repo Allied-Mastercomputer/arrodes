@@ -3,6 +3,7 @@
 use kurbo::{Point, Rect, Vec2};
 
 use super::align::{snap_moved, snap_point, to_grid, Guide};
+use super::along::{carried, notes_on};
 use super::mark::{
     block_at, block_between, ArrowLook, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style,
     TextLook, WORDS_ROOM,
@@ -160,6 +161,8 @@ enum Hold {
         handle: Handle,
         before: Mark,
         from: Point,
+        /// What was drawn on it, when it is a picture.
+        notes: Vec<(Id, Mark)>,
     },
     /// A rectangle over the sheet, for all that lies in it.
     Band {
@@ -390,11 +393,19 @@ impl Hand {
         self.start_moving(at);
     }
 
+    /// What was drawn on these pictures.
+    fn notes(&self, pictures: &[Id]) -> Vec<(Id, Mark)> {
+        let notes = notes_on(self.sheet.items(), pictures).into_iter();
+        notes.filter_map(|(note, _)| Some((note, self.sheet.get(note)?.clone()))).collect()
+    }
+
     fn start_moving(&mut self, from: Point) {
         let before: Vec<(Id, Mark)> =
             self.sheet.chosen().iter().filter_map(|id| Some((*id, self.sheet.get(*id)?.clone()))).collect();
         let bounds = before.iter().map(|(_, mark)| mark.bounds()).reduce(|a, b| a.union(b));
         if let Some(bounds) = bounds {
+            let mut before = before;
+            before.extend(self.notes(self.sheet.chosen()));
             self.sheet.begin();
             self.hold = Some(Hold::Moving { from, before, bounds });
         }
@@ -445,7 +456,8 @@ impl Hand {
     pub fn grab(&mut self, handle: Handle, at: Point) {
         let Some((id, before)) = self.sheet.only_chosen().map(|(id, mark)| (id, mark.clone())) else { return };
         self.sheet.begin();
-        self.hold = Some(Hold::Pulling { id, handle, before, from: at });
+        let notes = self.notes(&[id]);
+        self.hold = Some(Hold::Pulling { id, handle, before, from: at, notes });
     }
 
     pub fn move_to(&mut self, at: Point, held: Held, reach: f64, writer: &dyn Writer) {
@@ -495,9 +507,12 @@ impl Hand {
                     self.sheet.change(*id, |_| before.moved(way));
                 }
             }
-            Hold::Pulling { id, handle, before, from } => {
+            Hold::Pulling { id, handle, before, from, notes } => {
                 let id = *id;
                 let after = self.pulled(before, *handle, *from, at, held, reach, writer);
+                for (note, was) in notes.iter() {
+                    self.sheet.change(*note, |_| carried(was, before, &after));
+                }
                 self.sheet.change(id, |_| after);
             }
             Hold::Band { to, .. } => *to = at,
