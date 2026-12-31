@@ -11,6 +11,10 @@ part gets its number and its date.
 Known faults: #9
 
 ### Fixed
+- A region that reaches over to the next monitor ends where the button is let go there ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
+- The main window is never higher than the screen has room for, so the button to start is always seen ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
+- Windows open on the monitor that is worked on ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
+- The pressed keys follow the region when its edge is pulled ([2df1ebc](https://github.com/Allied-Mastercomputer/arrodes/commit/2df1ebc))
 - Home, the arrows, Delete and Pause have their own names in a video when another program sends them ([1195f32](https://github.com/Allied-Mastercomputer/arrodes/commit/1195f32))
 
 ## [0.4.0] - 2026-12-31
