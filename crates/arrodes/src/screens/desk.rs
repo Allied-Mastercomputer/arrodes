@@ -349,6 +349,7 @@ impl Desk {
             }
             StudioEvent::LibraryRequested => self.open_at(At::Library, None, cx),
             StudioEvent::SettingsRequested => self.open_preferences(Page::General, cx),
+            StudioEvent::ShortcutsRequested => self.open_shortcuts(cx),
             StudioEvent::EditPictureRequested => self.open_at(At::EditPicture, None, cx),
             StudioEvent::EditVideoRequested => self.open_at(At::EditVideo, None, cx),
             StudioEvent::LossRequested { again } => {
@@ -764,6 +765,7 @@ impl Desk {
                     HomeEvent::Begin(purpose) => desk.begin_from_home(*purpose, cx),
                     HomeEvent::Choose(source) => desk.open_chooser(*source, None, cx),
                     HomeEvent::Camera => desk.open_camera(cx),
+                    HomeEvent::Shortcuts => desk.open_shortcuts(cx),
                     HomeEvent::Steps => {
                         desk.open_steps(cx);
                         desk.studio.update(cx, |studio, cx| {
@@ -882,12 +884,15 @@ impl Desk {
         self.files.as_ref()?.upgrade()?.read(cx).picture(number).map(|drawing| (number, drawing))
     }
 
-    /// The next picture is wanted while the last one is still open: it was neither copied nor saved, and is not lost by that.
+    /// The next picture is wanted while the last one is still open. What was drawn on it is not lost by that; one that nobody touched
+    /// was only a try.
     fn put_edit_aside(&mut self, cx: &mut Context<'_, Self>) {
         let screen = self.edit.take().and_then(|screen| screen.upgrade());
         if let Some(screen) = screen.filter(|_| self.windows.contains_key(&Slot::Edit)) {
             let work = screen.read(cx).drawn();
-            self.studio.update(cx, |studio, cx| studio.put_aside(&work, cx));
+            if work.hand.sheet.can_undo() {
+                self.studio.update(cx, |studio, cx| studio.put_aside(&work, cx));
+            }
         }
         self.close(Slot::Edit, cx);
     }
@@ -995,10 +1000,10 @@ impl Desk {
     fn follow_files(&mut self, event: &FilesEvent, cx: &mut Context<'_, Self>) {
         match event {
             FilesEvent::Begin(purpose, source) => {
-                if let Some(source) = *source {
-                    self.studio.update(cx, |studio, cx| studio.set_source(source, cx));
-                }
                 let purpose = *purpose;
+                if let Some(source) = *source {
+                    self.studio.update(cx, |studio, cx| studio.set_source(purpose, source, cx));
+                }
                 self.once_files_are_away(cx, move |desk, cx| {
                     if purpose == Purpose::Video {
                         if desk.windows.contains_key(&Slot::Home) {
@@ -1142,7 +1147,11 @@ impl Desk {
                 });
             }
             DrawEvent::Open(_) => {}
-            DrawEvent::Another => self.studio.update(cx, |studio, cx| studio.begin(Purpose::Picture, cx)),
+            DrawEvent::Again => {
+                self.edit = None;
+                self.close(slot, cx);
+                self.studio.update(cx, Studio::take_again);
+            }
             DrawEvent::Close => {
                 self.close(slot, cx);
                 self.go_home(cx);
@@ -1205,8 +1214,8 @@ impl Desk {
     fn open_done(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         self.close(Slot::Done, cx);
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
-        self.open_titled(Slot::Done, Self::page(cx), cx, move |_, cx| {
-            let screen = cx.new(|cx| DoneScreen::new(studio, path, cx));
+        self.open_titled(Slot::Done, Self::page(cx), cx, move |window, cx| {
+            let screen = cx.new(|cx| DoneScreen::new(studio, path, window, cx));
             cx.subscribe(&screen, move |_, event: &DoneEvent, cx| {
                 let _ = desk.update(cx, |desk, cx| match event {
                     DoneEvent::RecordAnother => {
@@ -1920,7 +1929,7 @@ impl Desk {
         match event {
             ChooseEvent::Record(choice) => self.start(Start::Record(choice.clone()), false, cx),
             ChooseEvent::OnTheScreen(source) => self.studio.update(cx, |studio, cx| {
-                studio.set_source(*source, cx);
+                studio.set_source(Purpose::Video, *source, cx);
                 studio.begin(Purpose::Video, cx);
             }),
             ChooseEvent::Closed => self.go_home(cx),

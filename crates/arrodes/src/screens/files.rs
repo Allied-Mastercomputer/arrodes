@@ -507,7 +507,7 @@ impl FilesScreen {
 
     fn ways(&self, words: Words, cx: &Context<'_, Self>) -> Menu {
         let video = self.usual() == Purpose::Video;
-        let now = self.studio.read(cx).settings().source;
+        let now = self.studio.read(cx).source_of(Purpose::Picture);
         let take = |id: &'static str, icon, name: &'static str, source| {
             let run = act(cx, move |files: &mut Self, _, cx| files.begin(Purpose::Picture, Some(source), cx));
             let item = MenuItem::new(id, name, run).icon(icon).checked(now == source);

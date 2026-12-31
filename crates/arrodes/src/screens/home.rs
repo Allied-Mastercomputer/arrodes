@@ -39,6 +39,8 @@ pub enum HomeEvent {
     Choose(Source),
     /// Set the camera up.
     Camera,
+    /// The sheet with all keys.
+    Shortcuts,
     /// The window goes first: it would stand in the way of what is captured.
     Begin(Purpose),
     /// The window is closed, and the app goes on in the tray. A window that closed itself could not tell it any more.
@@ -67,10 +69,12 @@ pub enum Place {
     EditPicture,
     EditVideo,
     Library,
+    /// A sheet of its own, so what is shown here stays.
+    Shortcuts,
     Settings,
 }
 
-const PLACES: [Place; 8] = [
+const PLACES: [Place; 9] = [
     Place::Video,
     Place::Picture,
     Place::Steps,
@@ -78,6 +82,7 @@ const PLACES: [Place; 8] = [
     Place::EditPicture,
     Place::EditVideo,
     Place::Library,
+    Place::Shortcuts,
     Place::Settings,
 ];
 
@@ -91,6 +96,7 @@ impl Place {
             Self::EditPicture => Icon::Pen,
             Self::EditVideo => Icon::Cut,
             Self::Library => Icon::Images,
+            Self::Shortcuts => Icon::Keys,
             Self::Settings => Icon::Gear,
         }
     }
@@ -104,6 +110,7 @@ impl Place {
             Self::EditPicture => words.edit_a_picture(),
             Self::EditVideo => words.edit_a_video(),
             Self::Library => words.library(),
+            Self::Shortcuts => words.hotkeys(),
             Self::Settings => words.settings(),
         }
     }
@@ -330,21 +337,17 @@ impl HomeScreen {
         tiles.push((Source::Region, Icon::Region, words.region(), words.drag_a_box().to_owned()));
         let tiles = tiles.into_iter().map(|(source, icon, label, detail)| {
             let choose = act(cx, move |screen: &mut Self, _, cx| {
-                screen.studio.update(cx, |studio, cx| studio.set_source(source, cx));
+                let purpose = if video { Purpose::Video } else { Purpose::Picture };
+                screen.studio.update(cx, |studio, cx| studio.set_source(purpose, source, cx));
             });
             ChoiceTile::new(label, icon, label, detail, choose).selected(source == chosen)
         });
         div().flex().gap(Look::of(cx).density.row_gap).children(tiles).into_any_element()
     }
 
-    /// What is chosen; there is no picture of a tab alone.
     fn source(&self, cx: &App) -> Source {
-        let chosen = self.studio.read(cx).settings().source;
-        if self.place == Place::Picture && chosen == Source::Tab {
-            Source::Monitor
-        } else {
-            chosen
-        }
+        let purpose = if self.place == Place::Picture { Purpose::Picture } else { Purpose::Video };
+        self.studio.read(cx).source_of(purpose)
     }
 
     fn switch(id: &'static str, on: bool, field: Field, cx: &Context<'_, Self>) -> Switch {
@@ -519,14 +522,7 @@ impl HomeScreen {
         let mut content = self.troubles(Deed::Picture, words, cx);
         content.push(self.sources(false, words, cx));
         content.push(Self::section(words.on_the_picture(), OptionList::new(rows), cx));
-        let take = act(cx, |screen: &mut Self, _, cx| {
-            // what is seen as chosen is what is taken: a tab that was chosen for a video is none for a picture
-            let source = screen.source(cx);
-            if source != screen.studio.read(cx).settings().source {
-                screen.studio.update(cx, |studio, cx| studio.set_source(source, cx));
-            }
-            cx.emit(HomeEvent::Begin(Purpose::Picture));
-        });
+        let take = act(cx, |_: &mut Self, _, cx| cx.emit(HomeEvent::Begin(Purpose::Picture)));
         let take = Button::new("begin", words.take_the_picture()).icon(Icon::Camera).tone(Tone::Accent).on_click(take);
         let foot =
             WindowBar::bottom().child(hint(words.draw_right_there(), cx)).end(self.keys(Deed::Picture, cx)).end(take);
@@ -701,7 +697,7 @@ impl Render for HomeScreen {
             Place::EditPicture => self.edit_picture(words, cx),
             Place::EditVideo => self.edit_video(words, cx),
             Place::Library => self.library.clone().into_any_element(),
-            Place::Settings => self.preferences.clone().into_any_element(),
+            Place::Shortcuts | Place::Settings => self.preferences.clone().into_any_element(),
         };
         let places = PLACES.map(|place| {
             let item = WindowPlace::new(place.name(words)).icon(place.icon());
@@ -709,12 +705,16 @@ impl Render for HomeScreen {
                 Place::Video => item.heading(words.capture()),
                 Place::EditPicture => item.heading(words.edit_it()),
                 Place::Library => item.heading(words.keep_it()),
-                Place::Settings => item.at_end(),
+                Place::Shortcuts => item.at_end(),
                 _ => item,
             }
         });
         let chosen = PLACES.iter().position(|place| *place == self.place).unwrap_or_default();
         let go = change(cx, |screen: &mut Self, chosen: &usize, window, cx| {
+            if PLACES[*chosen] == Place::Shortcuts {
+                cx.emit(HomeEvent::Shortcuts);
+                return;
+            }
             screen.go(PLACES[*chosen], cx);
             screen.take_keys(window, cx);
         });

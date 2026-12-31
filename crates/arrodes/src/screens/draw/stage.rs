@@ -41,6 +41,9 @@ pub const SIDES: [Side; 8] = [
     Side { across: 0, down: 1 },
 ];
 
+/// Which of the handles is the lower right one.
+pub const LAST_CORNER: usize = 3;
+
 /// The largest frame of a fixed shape in the same place.
 pub fn in_ratio(frame: Rect, ratio: f64, whole: Rect) -> Rect {
     let width = frame.width().min(whole.x1 - frame.x0).min((whole.y1 - frame.y0) * ratio).max(LEAST);

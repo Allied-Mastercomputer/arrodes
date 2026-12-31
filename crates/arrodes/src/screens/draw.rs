@@ -15,7 +15,7 @@ use std::sync::Arc;
 use allied_gpui::Look;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::hand::{Asked, Hand, Handle, Held, Tool};
-use arrodes_core::drawing::mark::Mark;
+use arrodes_core::drawing::mark::{Kind, Mark, LINE_ROOM, WORDS_ROOM};
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::drawing::sheet::Id;
 use arrodes_core::drawing::work::Work;
@@ -26,7 +26,7 @@ use gpui_kit::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, Subscription,
     Window,
 };
-use kurbo::Rect;
+use kurbo::{Rect, Vec2};
 
 use super::ink::Inks;
 use super::place::View;
@@ -55,8 +55,8 @@ pub enum DrawEvent {
     Pin(Work),
     /// One more picture is taken for this sheet.
     TakeOne,
-    /// Another picture is taken instead of going on with this one, which is put aside.
-    Another,
+    /// This was not the right part: nothing is kept, and the choice is there again.
+    Again,
     /// Another file is wanted beside this one; which one is asked when there is no path.
     Open(Option<PathBuf>),
     /// Nothing is kept.
@@ -128,6 +128,8 @@ pub struct DrawScreen {
     space: bool,
     /// Marks that were copied inside of the app.
     kept: Vec<Mark>,
+    /// The person was in another window since then, and may have copied something there.
+    was_away: bool,
     /// Own fields for the size of the one chosen mark.
     sizes: panel::Sizes,
     /// The picture whose place the next one takes that is taken.
@@ -229,6 +231,8 @@ impl DrawScreen {
         if let Some(last) = studio.read(cx).last_hand() {
             work.hand.draw_like(last);
         }
+        cx.observe_window_activation(window, |screen, window, _| screen.was_away |= !window.is_window_active())
+            .detach();
         let ground = work.ground_picture();
         let mut screen = Self {
             studio,
@@ -256,6 +260,7 @@ impl DrawScreen {
             layers: false,
             space: false,
             kept: Vec::new(),
+            was_away: false,
             sizes: panel::Sizes::new(window, cx),
             replacing: None,
             families: None,
@@ -412,10 +417,11 @@ impl DrawScreen {
     }
 
     fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let way = event.delta.pixel_delta(window.line_height());
         if self.place != Place::Window {
+            self.thicken(if f32::from(way.y) > 0.0 { 1.0 } else { -1.0 }, cx);
             return;
         }
-        let way = event.delta.pixel_delta(window.line_height());
         if event.modifiers.control || event.modifiers.platform {
             let step = if f32::from(way.y) > 0.0 { 1.1 } else { 1.0 / 1.1 };
             self.zoom_to(self.view.zoom * step, event.position, cx);
@@ -425,6 +431,24 @@ impl DrawScreen {
         self.moved = Some((x - f32::from(way.x) / self.view.zoom, y - f32::from(way.y) / self.view.zoom));
         self.zoom = Some(self.view.zoom);
         cx.notify();
+    }
+
+    /// Over the desktop there is nothing to scroll, so the wheel makes the line thicker or thinner, and words larger or smaller.
+    fn thicken(&mut self, by: f64, cx: &mut Context<'_, Self>) {
+        let hand = &self.work.hand;
+        let worded = match hand.sheet.only_chosen() {
+            Some((_, mark)) => matches!(mark.kind, Kind::Text { .. } | Kind::Sign { .. }),
+            None if hand.tool() == Tool::Choose => return,
+            None => matches!(hand.tool(), Tool::Text | Tool::Sign),
+        };
+        let room = if worded { WORDS_ROOM } else { LINE_ROOM };
+        self.restyle(
+            |style| {
+                let size = if worded { &mut style.words } else { &mut style.line };
+                *size = (*size + by).clamp(room.0, room.1);
+            },
+            cx,
+        );
     }
 
     // ---- the mouse ----
@@ -475,6 +499,12 @@ impl DrawScreen {
             cx.notify();
             return;
         }
+        // the wrong part was taken: a drag beside it takes another one
+        let beside = empty && !event.modifiers.shift && self.frame_is_free() && !self.work.frame().contains(at);
+        if beside {
+            self.drag = Some(Drag::NewFrame { from: at });
+            return;
+        }
         match self.work.hand.press(at, held(event.modifiers), reach, &*writer) {
             Asked::Nothing => {}
             Asked::Type => self.type_words(window, cx),
@@ -506,12 +536,16 @@ impl DrawScreen {
     /// The side of the frame at this place, as long as no mark lies there and no tool is taken. Only where the picture was just
     /// taken: in a window the frame is the edge of the picture.
     fn frame_side(&self, at: kurbo::Point, reach: f64) -> Option<usize> {
-        let hand = &self.work.hand;
-        let free = self.place != Place::Window && hand.tool() == Tool::Choose && hand.sheet.chosen().is_empty();
-        if !free || hand.sheet.at(at, reach).is_some() {
+        if !self.frame_is_free() || self.work.hand.sheet.at(at, reach).is_some() {
             return None;
         }
         stage::side_at(self.work.frame(), at, reach)
+    }
+
+    /// Whether the mouse and the arrows are for the part that was taken, and not for a mark on it.
+    fn frame_is_free(&self) -> bool {
+        let hand = &self.work.hand;
+        self.place != Place::Window && hand.tool() == Tool::Choose && hand.sheet.chosen().is_empty()
     }
 
     /// Whether the part that was taken can be moved as a whole: only where it was taken, and only if there is room to go.
@@ -553,10 +587,15 @@ impl DrawScreen {
             }
             Some(Drag::NewFrame { from }) => {
                 let to = self.at(event.position);
-                if let Some(frame) = new_frame(from, to, bars::RATIOS[self.ratio], self.work.whole()) {
-                    self.crop = Some(frame);
-                    cx.notify();
+                let (ratio, whole) = (bars::RATIOS[self.ratio], self.work.whole());
+                if self.crop.is_some() {
+                    self.crop = new_frame(from, to, ratio, whole).or(self.crop);
+                } else if let Some(frame) =
+                    new_frame(from, to, None, self.frame_room(self.work.frame()).unwrap_or(whole))
+                {
+                    self.work.reframe(frame);
                 }
+                cx.notify();
             }
             None if self.work.hand.is_busy() => {
                 let (at, reach, writer) = (self.at(event.position), self.reach(cx), self.writer.clone());
@@ -761,11 +800,19 @@ impl DrawScreen {
             (true, "s") if !self.has_file() => cx.emit(DrawEvent::Save(self.work.clone())),
             (true, "s") if keys.shift => self.ask_name(false, cx),
             (true, "s") => self.save(false, cx),
+            // over the desktop it is always the picture that is wanted, also right after something was drawn on it
+            (true, "c") if self.place != Place::Window => self.copy(cx),
             (true, "c") => {
                 self.kept = self.work.hand.sheet.taken_along();
+                self.was_away = false;
                 if self.kept.is_empty() {
                     self.copy(cx);
                 }
+            }
+            (true, "x") => {
+                self.kept = self.work.hand.sheet.taken_along();
+                self.was_away = false;
+                self.change_sheet(|work| work.hand.sheet.remove_chosen(), cx);
             }
             (true, "v") if !keys.shift => self.paste(cx),
             (true, "d") => self.change_sheet(|work| work.hand.sheet.duplicate_chosen(), cx),
@@ -783,15 +830,14 @@ impl DrawScreen {
             (false, "delete" | "backspace") => self.change_sheet(|work| work.hand.sheet.remove_chosen(), cx),
             (false, "enter") if self.crop.is_some() => self.agree_crop(cx),
             // the tools over the desktop are done with one key
-            (false, "enter") if self.place != Place::Window && self.work.hand.sheet.chosen().is_empty() => {
-                self.copy(cx);
-            }
+            (false, "enter") if self.place != Place::Window => self.copy(cx),
             (false, "enter") => {
                 let one = self.work.hand.sheet.only_chosen().map(|(id, _)| id);
                 if one.is_some_and(|id| self.work.hand.open_words(id)) {
                     self.type_words(window, cx);
                 }
             }
+            (false, "left" | "right" | "up" | "down") if self.frame_is_free() => self.nudge_frame(key, keys.shift, cx),
             (false, "left") => self.nudge((-step, 0.0), cx),
             (false, "right") => self.nudge((step, 0.0), cx),
             (false, "up") => self.nudge((0.0, -step), cx),
@@ -810,20 +856,44 @@ impl DrawScreen {
         self.change_sheet(|work| work.hand.sheet.move_chosen(way.into()), cx);
     }
 
-    /// Marks that were copied here come first, else a picture from the clipboard.
+    /// The part that was taken goes one pixel on; with Shift its lower right corner does, so it becomes larger or smaller.
+    fn nudge_frame(&mut self, key: &str, resize: bool, cx: &mut Context<'_, Self>) {
+        let way = match key {
+            "left" => Vec2::new(-1.0, 0.0),
+            "right" => Vec2::new(1.0, 0.0),
+            "up" => Vec2::new(0.0, -1.0),
+            _ => Vec2::new(0.0, 1.0),
+        };
+        let before = self.work.frame();
+        let corner = resize.then_some(stage::LAST_CORNER);
+        let room = self.frame_room(before).unwrap_or_else(|| self.work.whole());
+        self.work.reframe(pull_frame(before, corner, way, 0, room));
+        cx.notify();
+    }
+
+    /// Marks that were copied here come first, else a picture from the clipboard. After another window it is the other way round:
+    /// what was copied last is what is meant.
     fn paste(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.kept.is_empty() {
-            let kept = self.kept.clone();
-            self.change_sheet(|work| work.hand.sheet.paste(&kept), cx);
+        if !self.kept.is_empty() && !self.was_away {
+            self.paste_marks(cx);
             return;
         }
         let system = self.studio.read(cx).system().clone();
         let job = cx.background_executor().spawn(async move { system.clipboard.picture() });
         cx.spawn(async move |screen, cx| {
-            if let Ok(Some(picture)) = job.await {
-                let _ = screen.update(cx, |screen, cx| screen.add_picture(picture, cx));
-            }
+            let picture = job.await.ok().flatten();
+            let _ = screen.update(cx, |screen, cx| match picture {
+                Some(picture) => screen.add_picture(picture, cx),
+                None => screen.paste_marks(cx),
+            });
         })
         .detach();
+    }
+
+    fn paste_marks(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.kept.is_empty() {
+            let kept = self.kept.clone();
+            self.change_sheet(|work| work.hand.sheet.paste(&kept), cx);
+        }
     }
 }

@@ -100,7 +100,9 @@ impl PickState {
             self.studio.update(cx, |studio, cx| {
                 if video {
                     // an app that was pressed is recorded as an app, and not as the place where it stands
-                    studio.set_source(source, cx);
+                    studio.set_source(Purpose::Video, source, cx);
+                } else {
+                    studio.takes_as(source);
                 }
                 studio.picked(area, cx);
             });

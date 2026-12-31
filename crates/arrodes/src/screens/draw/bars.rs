@@ -129,7 +129,7 @@ impl DrawScreen {
             .children(tools::history(self, words, cx))
     }
 
-    /// The bar that agrees to another part of the picture.
+    /// The bar that agrees to again part of the picture.
     fn crop_bar(&self, frame: kurbo::Rect, words: Words, cx: &Context<'_, Self>) -> Toolbar {
         let shapes = ChipGroup::new(
             "ratio",
@@ -297,8 +297,8 @@ impl DrawScreen {
         debug_assert!(self.place != Place::Window, "a window has its own lower edge");
         let copy = button("copy", words.copy(), Icon::Copy, Tone::Accent).keys(["Enter"]).on_click(copy);
         let save = button("save", words.save(), Icon::Download, Tone::Secondary).keys(["Ctrl", "S"]).on_click(save);
-        let another = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::Another));
-        let another = button("another", words.take_another(), Icon::Camera, Tone::Secondary).on_click(another);
+        let again = act(cx, |_: &mut Self, _, cx| cx.emit(DrawEvent::Again));
+        let again = button("again", words.take_again(), Icon::RotateCcw, Tone::Secondary).on_click(again);
         let more = [
             ("window", Icon::Pen, words.open_in_the_editor(), DrawEvent::OpenWindow as fn(Work) -> DrawEvent),
             ("pin", Icon::Pin, words.keep_on_top(), DrawEvent::Pin),
@@ -308,7 +308,7 @@ impl DrawScreen {
         Toolbar::new()
             .child(copy)
             .child(save)
-            .child(another)
+            .child(again)
             .child(ToolbarSeparator)
             .child(catches)
             .children(more)

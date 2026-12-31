@@ -478,7 +478,10 @@ pub struct Settings {
     pub appearance: Appearance,
     /// The name of the colours, as the design system calls them.
     pub theme: String,
+    /// What a video is made of.
     pub source: Source,
+    /// What a picture is taken of. It is remembered apart: somebody who records the whole screen still snips a part of it.
+    pub picture_source: Source,
     /// Records the parts apart, to be edited before a video is made of them.
     pub edit_first: bool,
     pub after_picture: AfterPicture,
@@ -584,6 +587,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             theme: "github".to_owned(),
             source: Source::default(),
+            picture_source: Source::Region,
             edit_first: false,
             after_picture: AfterPicture::default(),
             app_sound: AppSound::default(),

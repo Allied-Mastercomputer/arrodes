@@ -30,7 +30,7 @@ impl<'a> User<'a> {
         let mut user = Self::starts_in(places(name), cx, prepare);
         user.studio.update(user.cx, |studio, cx| {
             studio.change_settings(|settings| settings.knows_tray = true, cx);
-            studio.set_source(Source::Region, cx);
+            studio.set_source(Purpose::Video, Source::Region, cx);
         });
         user.settle();
         user.machine.did();

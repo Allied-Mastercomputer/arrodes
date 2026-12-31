@@ -588,7 +588,7 @@ fn a_known_target_needs_no_picking(cx: &mut TestAppContext) {
     let stage = stage("target", cx);
     stage.studio.update(cx, |studio, cx| {
         studio.change_settings(|settings| settings.after_picture = AfterPicture::Save, cx);
-        studio.set_source(Source::Monitor, cx);
+        studio.set_source(Purpose::Picture, Source::Monitor, cx);
         studio.set_target(Target::Monitor(1), cx);
         studio.begin(Purpose::Picture, cx);
         studio.set_target(Target::Everything, cx);
@@ -610,7 +610,7 @@ fn a_file_can_be_named_after_the_window(cx: &mut TestAppContext) {
             |settings| (settings.naming, settings.after_picture) = (Naming::WindowAndTime, AfterPicture::Save),
             cx,
         );
-        studio.set_source(Source::Monitor, cx);
+        studio.set_source(Purpose::Picture, Source::Monitor, cx);
         studio.set_target(Target::Monitor(2), cx);
         studio.begin(Purpose::Picture, cx);
     });

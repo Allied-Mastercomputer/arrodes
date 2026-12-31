@@ -79,7 +79,7 @@ words! {
     copy: "Chép", "Copy";
     copied: "Đã chép", "Copied";
     undo: "Lấy lại", "Undo";
-    copied_text: "Đã chép chữ", "Text copied";
+    copied_text: "Đã chép chữ. Bấm Lưu để có ảnh từng bước", "Text copied. Save it to have the pictures";
     drop_changes: "Chưa lưu bản đã chỉnh. Đóng luôn?", "The changed version is not saved. Close anyway?";
     close_anyway: "Đóng", "Close";
     annotate: "Vẽ", "Draw";
@@ -432,7 +432,7 @@ words! {
     size_of_it: "Kích thước", "Size";
     this_picture: "Ảnh này", "This picture";
     arrange: "Sắp xếp", "Arrange";
-    take_another: "Chụp ảnh khác", "Take another";
+    take_again: "Chụp lại", "Take again";
     take_one_more: "Chụp thêm một ảnh", "Take one more";
     turn_left: "Xoay trái", "Turn left";
     turn_right: "Xoay phải", "Turn right";
@@ -1252,6 +1252,7 @@ impl Words {
             entry(self.library(), Call::Library),
             entry(self.show_folder(), Call::Folder),
             entry(self.settings(), Call::Settings),
+            TrayLine::Entry { text: self.hotkeys().to_owned(), keys: String::new(), call: Call::Shortcuts },
             entry(self.show_logs(), Call::Logs),
             TrayLine::Between,
             entry(self.quit(), Call::Quit),

@@ -320,18 +320,19 @@ impl Hand {
         self.guides.clear();
         let makes =
             matches!(self.tool, Tool::Shape | Tool::Arrow | Tool::Text | Tool::Sign | Tool::Hide | Tool::Stress);
-        let typed = self.typing.is_some();
-        if typed {
-            self.finish_typing(writer);
+        if let Some(id) = self.typing.as_ref().map(|typing| typing.id) {
+            let wrote = self.finish_typing(writer);
             self.sheet.choose([]);
+            if self.tool == Tool::Text {
+                // the press beside words is done with them. They stay chosen, to be moved or resized; the next one begins new ones
+                if wrote && self.sheet.get(id).is_some() {
+                    self.sheet.choose([id]);
+                }
+                return Asked::Nothing;
+            }
         } else if makes && self.sheet.at(at, reach).is_some_and(|id| self.sheet.chosen().contains(&id)) {
             // what was just drawn can be put right without another tool
             self.start_moving(at);
-            return Asked::Nothing;
-        }
-        // the press beside words is done with them; the one after it begins new ones
-        if self.tool == Tool::Text && (typed || !self.sheet.chosen().is_empty()) {
-            self.sheet.choose([]);
             return Asked::Nothing;
         }
         let place = self.place(at, held);
@@ -774,7 +775,8 @@ mod tests {
         hand.press(Point::new(20.0, 30.0), NONE, 4.0, &Even);
         hand.type_words("one".into(), &Even);
         assert_eq!(hand.press(Point::new(300.0, 300.0), NONE, 4.0, &Even), Asked::Nothing);
-        assert!(hand.typing().is_none() && hand.sheet.chosen().is_empty());
+        let id = hand.sheet.items()[0].id;
+        assert!(hand.typing().is_none() && hand.sheet.chosen().contains(&id), "they can be moved and resized at once");
         assert_eq!(hand.press(Point::new(300.0, 300.0), NONE, 4.0, &Even), Asked::Type);
         assert_eq!(hand.sheet.items().len(), 2);
     }

@@ -12,8 +12,9 @@ use arrodes_core::export::{Choice, Cut, ExportPlan, Format, RATES};
 use arrodes_core::project::{millis, time, Project, Stretch};
 use arrodes_core::timeline::{catch, Caught};
 use gpui_kit::{
-    canvas, div, img, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, IntoElement,
-    ObjectFit, ParentElement, Pixels, Render, RenderImage, Styled, StyledImage, Window,
+    canvas, div, img, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, Pixels, Render, RenderImage, Styled,
+    StyledImage, Window,
 };
 
 use super::file_side::{file_side, making, Makes};
@@ -53,6 +54,7 @@ pub struct DoneScreen {
     studio: Entity<Studio>,
     path: PathBuf,
     player: Entity<Player>,
+    focus: FocusHandle,
     choice: Option<Choice>,
     size: (u32, u32),
     /// Pictures a second, for the steps of the strip.
@@ -77,7 +79,9 @@ pub struct DoneScreen {
 impl EventEmitter<DoneEvent> for DoneScreen {}
 
 impl DoneScreen {
-    pub fn new(studio: Entity<Studio>, path: PathBuf, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(studio: Entity<Studio>, path: PathBuf, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let screen = cx.weak_entity();
         let reading = path.clone();
         let size = studio.read(cx).system().library.size(&path);
@@ -135,6 +139,7 @@ impl DoneScreen {
             studio,
             path,
             player,
+            focus,
             choice: None,
             size: (1, 1),
             fps: RATES[1],
@@ -148,6 +153,32 @@ impl DoneScreen {
             writing: false,
             unreadable: false,
         }
+    }
+
+    /// The keys of every player. The arrows are for the strip while one of its ends has them.
+    fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<'_, Self>) {
+        let (key, keys) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        if self.choice.is_none() {
+            return;
+        }
+        if key == "c" && (keys.control || keys.platform) {
+            if !self.writing {
+                self.make(cx);
+            }
+            return;
+        }
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let (fps, pictures) = (self.fps, if keys.shift { 10 } else { 1 });
+        self.player.update(cx, |player, cx| match key {
+            "space" => player.toggle(cx),
+            "left" => player.step(-pictures, fps, cx),
+            "right" => player.step(pictures, fps, cx),
+            "home" => player.seek(0, cx),
+            "end" => player.seek(u64::MAX, cx),
+            _ => {}
+        });
     }
 
     fn set_choice(&mut self, set: &dyn Fn(&mut Choice), cx: &mut Context<'_, Self>) {
@@ -390,13 +421,15 @@ impl Render for DoneScreen {
             div().flex().flex_1().min_h_0().child(film.child(self.strip(&choice, cx))).child(self.side(&choice, cx))
         });
         let waiting = if self.unreadable { words.unreadable_video() } else { words.reading_video() };
-        WindowFrame::new()
+        let frame = WindowFrame::new()
             .children(title)
             .map(|frame| match body {
                 Some(body) => frame.child(body),
                 None => frame.child(div().flex().flex_1().items_center().justify_center().child(hint(waiting, cx))),
             })
-            .child(self.foot(cx))
+            .child(self.foot(cx));
+        let keys = cx.listener(|screen: &mut Self, event: &KeyDownEvent, window, cx| screen.key(event, window, cx));
+        div().size_full().track_focus(&self.focus).on_key_down(keys).child(frame)
     }
 }
 

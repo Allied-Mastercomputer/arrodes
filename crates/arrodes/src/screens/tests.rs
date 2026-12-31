@@ -306,8 +306,8 @@ fn draw_all(album: &mut Album) {
         cx.new(|cx| card::PictureCard::new(s, work(), pictures, "a.png".into(), false, MONITOR, window, cx))
     });
     let s = studio.clone();
-    album.take("06-done", page_size, |_, cx| {
-        cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), cx))
+    album.take("06-done", page_size, |window, cx| {
+        cx.new(|cx| done::DoneScreen::new(s, "2026-12-26 13.40.22.mp4".into(), window, cx))
     });
     let s = studio.clone();
     album.take("07-join", workshop, |window, cx| {
@@ -424,7 +424,7 @@ fn draw_all(album: &mut Album) {
     // a region is chosen, and nothing records yet
     album.cx.update(|cx| {
         studio.update(cx, |studio, cx| {
-            studio.set_source(Source::Region, cx);
+            studio.set_source(Purpose::Video, Source::Region, cx);
             studio.begin(Purpose::Video, cx);
             studio.picked(REGION, cx);
         });
@@ -603,8 +603,8 @@ fn a_mark_is_drawn_moved_pulled_and_taken_back(cx: &mut TestAppContext) {
     drag(cx, (450.0, 300.0), (470.0, 320.0));
     drag(cx, (620.0, 420.0), (720.0, 520.0));
     cx.simulate_keystrokes("ctrl-c");
-    // a chosen mark is copied as a mark; without one it is the picture
-    assert!(told.borrow().is_empty());
+    // it is still chosen, and what is wanted is the picture with it
+    assert!(matches!(told.borrow().as_slice(), [DrawEvent::Copy(_)]));
     cx.simulate_keystrokes("escape");
     cx.simulate_keystrokes("a");
     drag(cx, (300.0, 500.0), (420.0, 420.0));

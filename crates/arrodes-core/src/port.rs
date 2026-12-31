@@ -333,6 +333,8 @@ pub enum Call {
     Open,
     Library,
     Settings,
+    /// The sheet with all keys.
+    Shortcuts,
     EditPicture,
     EditVideo,
     /// The folder with the videos.

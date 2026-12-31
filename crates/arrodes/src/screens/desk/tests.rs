@@ -24,7 +24,7 @@ impl<'a> Walk<'a> {
             let studio = cx.new(|cx| Studio::new(system, Box::new(PretendShell::default()), places, cx));
             studio.update(cx, |studio, cx| {
                 studio.change_settings(|settings| settings.knows_tray = true, cx);
-                studio.set_source(Source::Region, cx);
+                studio.set_source(Purpose::Video, Source::Region, cx);
             });
             (cx.new(|cx| Desk::new(studio.clone(), cx)), studio)
         });

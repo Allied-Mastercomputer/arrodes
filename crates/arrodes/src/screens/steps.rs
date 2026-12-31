@@ -30,7 +30,6 @@ pub struct StepsScreen {
     /// The picture of the chosen step. Only one is in memory: a hundred screens would fill it.
     shown: Option<(usize, Arc<RenderImage>)>,
     machine: bool,
-    copied: bool,
 }
 
 impl StepsScreen {
@@ -45,7 +44,7 @@ impl StepsScreen {
         .detach();
         // nobody could stop them without this window
         cx.on_release(|screen, cx| screen.studio.update(cx, Studio::stop_steps)).detach();
-        let mut screen = Self { studio, rows: Vec::new(), chosen: 0, shown: None, machine: true, copied: false };
+        let mut screen = Self { studio, rows: Vec::new(), chosen: 0, shown: None, machine: true };
         screen.follow(window, cx);
         screen
     }
@@ -68,7 +67,6 @@ impl StepsScreen {
                         screen.studio.update(cx, |studio, cx| {
                             studio.edit_steps(|steps| steps.rename(index, sentence), cx);
                         });
-                        screen.copied = false;
                     }
                     InputEvent::Focus => screen.chosen = index,
                     _ => {}
@@ -79,7 +77,6 @@ impl StepsScreen {
         }
         if grew {
             self.chosen = self.rows.len().saturating_sub(1);
-            self.copied = false;
         }
         self.chosen = self.chosen.min(self.rows.len().saturating_sub(1));
         cx.notify();
@@ -104,7 +101,6 @@ impl StepsScreen {
         if index <= self.chosen {
             self.chosen = self.chosen.saturating_sub(1);
         }
-        self.copied = false;
         self.studio.update(cx, |studio, cx| studio.edit_steps(|steps| steps.remove(index), cx));
         cx.notify();
     }
@@ -193,7 +189,7 @@ impl Render for StepsScreen {
                     words.with_machine(),
                     self.machine,
                     change(cx, |screen: &mut Self, on: &bool, _, cx| {
-                        (screen.machine, screen.copied) = (*on, false);
+                        screen.machine = *on;
                         cx.notify();
                     }),
                 )
@@ -207,21 +203,13 @@ impl Render for StepsScreen {
                 }),
             ))
             .end(
-                Button::new("copy", if self.copied { words.copied() } else { words.copy_markdown() })
+                Button::new("copy", words.copy_markdown())
                     .icon(Icon::Copy)
                     .tone(Tone::Accent)
                     .disabled(empty)
                     .on_click(act(cx, |screen: &mut Self, _, cx| {
                         let machine = screen.machine;
-                        let this = cx.weak_entity();
-                        screen.studio.update(cx, |studio, cx| {
-                            studio.copy_steps(machine, cx, move |copied, cx| {
-                                let _ = this.update(cx, |screen, cx| {
-                                    screen.copied = copied;
-                                    cx.notify();
-                                });
-                            });
-                        });
+                        screen.studio.update(cx, |studio, cx| studio.copy_steps(machine, cx));
                     })),
             );
         WindowFrame::new()

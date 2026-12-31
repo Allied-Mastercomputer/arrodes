@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use allied_gpui::{Icon, ToolButton, Toolbar};
 use arrodes_core::port::POLL;
 use arrodes_core::project::{millis, time, Project};
+use arrodes_core::timeline::step;
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     Render, RenderImage, StatefulInteractiveElement, Styled, StyledImage, Task, Window,
@@ -87,7 +88,19 @@ impl Player {
         cx.notify();
     }
 
-    fn toggle(&mut self, cx: &mut Context<'_, Self>) {
+    /// So many pictures on or back.
+    pub fn step(&mut self, pictures: i64, fps: u32, cx: &mut Context<'_, Self>) {
+        self.seek(step(self.at, pictures, fps, self.kept.1.saturating_sub(1)), cx);
+    }
+
+    /// Shows this moment of the part that is kept.
+    pub fn seek(&mut self, at: u64, cx: &mut Context<'_, Self>) {
+        (self.playing, self.sound) = (None, None);
+        self.at = at.clamp(self.kept.0, self.kept.1.saturating_sub(1).max(self.kept.0));
+        self.show(cx);
+    }
+
+    pub fn toggle(&mut self, cx: &mut Context<'_, Self>) {
         if self.foreign {
             let path = self.path.clone();
             self.studio.update(cx, |studio, cx| studio.show(&path, cx));

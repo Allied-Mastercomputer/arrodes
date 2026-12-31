@@ -187,6 +187,8 @@ pub enum StudioEvent {
     OpenRequested,
     LibraryRequested,
     SettingsRequested,
+    /// The sheet with all keys.
+    ShortcutsRequested,
     EditPictureRequested,
     EditVideoRequested,
     /// The running recording is to go, and with `again` a new one takes its place.
@@ -306,6 +308,10 @@ pub struct Studio {
     /// A hotkey is on Print Screen, and the system opens its own snipping tool with it.
     print_screen_is_held: bool,
     picking: Option<Picking>,
+    /// What the last picture was taken of, for one that is taken again.
+    taken_as: Source,
+    /// The picking that begins is one more try: it is shown even when nothing is left to choose.
+    again: bool,
     recording: Recording,
     replay: Option<Box<dyn Replay>>,
     steps: Steps,
@@ -383,6 +389,8 @@ impl Studio {
             refused: Vec::new(),
             print_screen_is_held: false,
             picking: None,
+            taken_as: Source::Region,
+            again: false,
             recording: Recording::default(),
             replay: None,
             steps: Steps::default(),
@@ -550,8 +558,10 @@ impl Studio {
         };
         tracing::info!("captured {} x {}", desktop.width, desktop.height);
         let moments = purpose == Purpose::Moments;
-        let source = match self.settings.source {
+        let again = std::mem::take(&mut self.again);
+        let source = match self.source_of(purpose) {
             _ if moments => Source::Region,
+            _ if again => self.taken_as,
             // a tab cannot be pointed at on the screen
             Source::Tab => Source::Monitor,
             source => source,
@@ -559,7 +569,10 @@ impl Studio {
         let windows = self.system.screen.windows();
         tracing::info!("{} windows", windows.len());
         let picking = Picking { purpose, source, shot: Arc::new(shot), monitors, windows };
-        let known = if moments { None } else { self.known_target(&picking) };
+        let known = if moments || again { None } else { self.known_target(&picking) };
+        if purpose == Purpose::Picture {
+            self.taken_as = source;
+        }
         self.picking = Some(picking.clone());
         match known {
             Some(area) => self.take(area, false, cx),
@@ -625,7 +638,7 @@ impl Studio {
             Target::LastRegion => self.settings.last_region.map(Area::from),
             Target::Pick | Target::Everything => {
                 let only = picking.monitors.first().filter(|_| picking.monitors.len() == 1);
-                only.filter(|_| self.settings.source == Source::Monitor).map(|m| m.area)
+                only.filter(|_| picking.source == Source::Monitor).map(|m| m.area)
             }
         }
     }
@@ -827,9 +840,36 @@ impl Studio {
     }
 
     /// Changes the source; what was chosen of the old one means nothing for the new one.
-    pub fn set_source(&mut self, source: Source, cx: &mut Context<'_, Self>) {
+    pub fn set_source(&mut self, purpose: Purpose, source: Source, cx: &mut Context<'_, Self>) {
         self.target = Target::Pick;
-        self.change_settings(|settings| settings.source = source, cx);
+        self.change_settings(
+            |settings| match purpose {
+                Purpose::Picture => settings.picture_source = source,
+                Purpose::Video | Purpose::Moments => settings.source = source,
+            },
+            cx,
+        );
+    }
+
+    /// The picture that was just taken is not the right one: the choice is there again, of the same kind.
+    pub fn take_again(&mut self, cx: &mut Context<'_, Self>) {
+        self.again = true;
+        self.begin(Purpose::Picture, cx);
+        self.again = false;
+    }
+
+    /// Another kind was chosen while the picture was picked.
+    pub const fn takes_as(&mut self, source: Source) {
+        self.taken_as = source;
+    }
+
+    /// What is captured when nothing else is said.
+    #[must_use]
+    pub fn source_of(&self, purpose: Purpose) -> Source {
+        match purpose {
+            Purpose::Picture => self.settings.picture_source,
+            Purpose::Video | Purpose::Moments => self.settings.source,
+        }
     }
 
     pub fn cancel_picking(&mut self, cx: &mut Context<'_, Self>) {
@@ -1076,7 +1116,7 @@ impl Studio {
     pub fn pick_another(&mut self, source: Source, cx: &mut Context<'_, Self>) {
         if self.recording.session.is_idle() {
             self.recording = Recording::default();
-            self.set_source(source, cx);
+            self.set_source(Purpose::Video, source, cx);
             if source == Source::Tab {
                 // there is nothing to point at on the screen: the browser is chosen, and the tab in it
                 cx.emit(StudioEvent::PreviewsWanted(source, None));
@@ -1585,13 +1625,8 @@ impl Studio {
         self.steps.markdown(self.settings.language, false, with_machine.then_some(self.places.machine.as_str()))
     }
 
-    /// Copies the text of the steps. `then` hears whether it worked.
-    pub fn copy_steps(
-        &mut self,
-        with_machine: bool,
-        cx: &mut Context<'_, Self>,
-        then: impl FnOnce(bool, &mut Context<'_, Self>) + 'static,
-    ) {
+    /// Copies the text of the steps.
+    pub fn copy_steps(&mut self, with_machine: bool, cx: &mut Context<'_, Self>) {
         let (clipboard, text, turn) =
             (self.system.clipboard.clone(), self.steps_text(with_machine), self.copies.take());
         let said = self.words().copied_text();
@@ -1599,11 +1634,9 @@ impl Studio {
             cx,
             move || turn.act(|| clipboard.put_text(&text)),
             move |_, copied, cx| {
-                let copied = Self::report(copied, cx).is_some();
-                if copied {
+                if Self::report(copied, cx).is_some() {
                     Self::answer(said, Next::Nothing, cx);
                 }
-                then(copied, cx);
             },
         );
     }
@@ -2039,6 +2072,7 @@ impl Studio {
                 Call::Open => cx.emit(StudioEvent::OpenRequested),
                 Call::Library => cx.emit(StudioEvent::LibraryRequested),
                 Call::Settings => cx.emit(StudioEvent::SettingsRequested),
+                Call::Shortcuts => cx.emit(StudioEvent::ShortcutsRequested),
                 Call::EditPicture => cx.emit(StudioEvent::EditPictureRequested),
                 Call::EditVideo => cx.emit(StudioEvent::EditVideoRequested),
                 Call::Folder => {

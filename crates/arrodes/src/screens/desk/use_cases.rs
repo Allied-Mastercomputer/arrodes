@@ -1736,7 +1736,7 @@ fn every_copy_is_answered(cx: &mut TestAppContext) {
     assert!(!user.can_press(Slot::Steps, "Copied"));
     broken(&user, false);
     user.presses(Slot::Steps, "Copy as Markdown");
-    assert!(user.can_press(Slot::Steps, "Copied") && user.is_answered(Slot::Steps));
+    assert!(user.is_answered(Slot::Steps));
     user.presses(Slot::Steps, "Save");
     user.presses(Slot::Steps, "Open the folder");
     user.got(&["show pictures"]);
@@ -2847,6 +2847,26 @@ fn join_pictures_out_of_the_library(cx: &mut TestAppContext) {
 
 // ---- what came with the new windows ----
 
+/// Somebody who records the whole screen still snips a part of it with the same key as before.
+#[gpui_kit::test]
+fn a_picture_and_a_video_remember_their_own_source(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-two-sources", cx, nothing_wrong);
+    user.studio.update(user.cx, |studio, cx| studio.set_source(Purpose::Video, Source::Monitor, cx));
+    user.studio.update(user.cx, |studio, cx| studio.begin(Purpose::Picture, cx));
+    user.settle();
+    let picking = user.studio.read_with(user.cx, |studio, _| (studio.is_picking(), studio.source_of(Purpose::Picture)));
+    assert_eq!(picking, (true, Source::Region));
+}
+
+/// The sheet with the keys is found without knowing its key.
+#[gpui_kit::test]
+fn the_sheet_of_keys_is_found_at_home(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-find-keys", cx, nothing_wrong);
+    user.presses(Slot::Home, "Shortcuts");
+    user.settle();
+    user.sees(&["Home", "Shortcuts"]);
+}
+
 /// The moments that were marked while a quick video was recorded are in the editor as well, also after the app was closed.
 #[gpui_kit::test]
 fn the_marks_of_a_quick_video_come_along(cx: &mut TestAppContext) {
@@ -3040,18 +3060,102 @@ fn a_picture_and_a_video_are_open_at_the_same_time(cx: &mut TestAppContext) {
     user.sees(&["Home"]);
 }
 
-/// The next picture is one press away, with the button or the hotkey, and the last one waits in the library with its marks until it
-/// is saved.
+/// The wrong part was chosen: one press gives it up and shows the choice again, of the same kind, and nothing is kept.
 #[gpui_kit::test]
-fn take_another_picture_without_losing_the_last_one(cx: &mut TestAppContext) {
-    let mut user = User::starts("uc-another", cx, nothing_wrong);
+fn take_the_picture_again_when_it_was_the_wrong_part(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-again", cx, nothing_wrong);
+    let count = |user: &mut User<'_>| user.studio.read_with(user.cx, |studio, _| studio.entries().len());
+    user.takes_a_picture();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Edit, "Take again");
+    user.sees(&["Home", "Pick(1)"]);
+    assert_eq!(count(&mut user), 0, "nobody saved it");
+    // the only monitor is taken without a choice the first time, but not when that was wrong
+    user.types(PICK, "escape");
+    user.studio.update(user.cx, |studio, cx| studio.set_source(Purpose::Picture, Source::Monitor, cx));
+    user.calls(Call::Deed(Deed::Picture));
+    user.presses(Slot::Edit, "Take again");
+    user.sees(&["Home", "Pick(1)"]);
+    let source = user.studio.read_with(user.cx, |studio, _| studio.source_of(Purpose::Picture));
+    assert_eq!((source, count(&mut user)), (Source::Monitor, 0));
+}
+
+/// The part that was taken is put right as in every other tool: a drag beside it takes another one, and the arrows move it.
+#[gpui_kit::test]
+fn the_part_that_was_taken_is_put_right(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-right-part", cx, nothing_wrong);
+    user.takes_a_picture();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    let frame = |user: &mut User<'_>| {
+        let screen = user.desk.read_with(user.cx, |desk, _| desk.edit.as_ref().and_then(WeakEntity::upgrade).unwrap());
+        screen.read_with(user.cx, |screen, _| screen.drawn().frame())
+    };
+    let first = frame(&mut user);
+    user.types(Slot::Edit, "right");
+    assert_eq!(frame(&mut user), first + kurbo::Vec2::new(1.0, 0.0));
+    user.types(Slot::Edit, "shift-down");
+    assert!((frame(&mut user).height() - first.height() - 1.0).abs() < 1e-9);
+    user.drags(Slot::Edit, (50.0, 40.0), (250.0, 140.0));
+    let other = frame(&mut user);
+    assert!(other.x1 < first.x0 && other.width() > 100.0, "{other:?}");
+}
+
+/// What was just drawn is still chosen, and the whole picture is copied all the same.
+#[gpui_kit::test]
+fn the_picture_is_copied_right_after_a_mark(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-copy-marked", cx, nothing_wrong);
+    for key in ["ctrl-c", "enter"] {
+        user.takes_a_picture();
+        user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+        user.types(Slot::Edit, "r");
+        user.drags(Slot::Edit, (350.0, 250.0), (450.0, 350.0));
+        user.machine.did();
+        user.types(Slot::Edit, key);
+        user.waits(1);
+        let done = user.machine.did();
+        assert!(done.iter().any(|done| done.starts_with("copy")), "{key}: {done:?}");
+        assert!(!user.windows().contains("Edit"));
+    }
+}
+
+/// A finished video has the keys of every player.
+#[gpui_kit::test]
+fn a_finished_video_is_played_with_keys(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-done-keys", cx, |machine, _| machine.seconds.store(60, Ordering::Relaxed));
+    user.records();
+    user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.settle();
+    user.types(Slot::Done, "right");
+    assert!(user.can_press(Slot::Done, "Play"));
+    user.types(Slot::Done, "space");
+    assert!(user.can_press(Slot::Done, "Pause"));
+    user.types(Slot::Done, "space");
+    user.machine.did();
+    user.types(Slot::Done, "ctrl-c");
+    user.waits(1);
+    let done = user.machine.did();
+    assert!(done.iter().any(|done| done.starts_with("copy")), "{done:?}");
+}
+
+/// The hotkey takes the next picture. One that was drawn on waits in the library with its marks until it is saved.
+#[gpui_kit::test]
+fn the_next_picture_does_not_lose_what_was_drawn(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-next", cx, nothing_wrong);
     let entries = |user: &mut User<'_>| {
         user.studio.read_with(user.cx, |studio, _| studio.entries().iter().map(|e| e.path.clone()).collect::<Vec<_>>())
     };
     user.presses(Slot::Home, "Take picture");
     user.presses(Slot::Home, "Take the picture");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
-    user.presses(Slot::Edit, "Take another");
+    user.calls(Call::Deed(Deed::Picture));
+    user.sees(&["Home", "Pick(1)"]);
+    assert!(entries(&mut user).is_empty(), "nothing was drawn on it");
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.types(Slot::Edit, "r");
+    user.drags(Slot::Edit, (350.0, 250.0), (450.0, 350.0));
+    user.calls(Call::Deed(Deed::Picture));
     user.sees(&["Home", "Pick(1)", "Say"]);
     let kept = entries(&mut user);
     assert!(kept.len() == 1 && arrodes_core::library::is_unsaved(&kept[0]), "{kept:?}");
@@ -3062,10 +3166,6 @@ fn take_another_picture_without_losing_the_last_one(cx: &mut TestAppContext) {
     user.settle();
     let done = user.machine.did();
     assert!(done.iter().any(|done| done.starts_with("drag png")), "it goes out as a picture: {done:?}");
-    user.drags(PICK, (300.0, 200.0), (600.0, 400.0));
-    user.calls(Call::Deed(Deed::Picture));
-    assert!(user.windows().contains("Pick(1)") && !user.windows().contains("Edit"), "the hotkey does the same");
-    assert_eq!(entries(&mut user).len(), 2);
     user.types(PICK, "escape");
     user.waits(6);
     // it is opened again, and saving it makes a picture of it
