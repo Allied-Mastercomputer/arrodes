@@ -132,6 +132,8 @@ pub struct DrawScreen {
     kept: Vec<Mark>,
     /// The person was in another window since then, and may have copied something there.
     was_away: bool,
+    /// How often something had been copied on this machine by then.
+    turn: Option<u32>,
     /// Own fields for the size of the one chosen mark.
     sizes: panel::Sizes,
     /// The picture whose place the next one takes that is taken.
@@ -270,6 +272,7 @@ impl DrawScreen {
             space: false,
             kept: Vec::new(),
             was_away: false,
+            turn: None,
             sizes: panel::Sizes::new(window, cx),
             replacing: None,
             families: None,
@@ -877,6 +880,11 @@ impl DrawScreen {
             window.focus(&self.focus, cx);
             return;
         }
+        // what is being typed is part of what is saved
+        if main && key == "s" {
+            self.finish_words(window, cx);
+            window.focus(&self.focus, cx);
+        }
         // everything else belongs to the words while they are typed
         if self.words.is_some() || is_typing(window) {
             return;
@@ -892,15 +900,13 @@ impl DrawScreen {
             // over the desktop it is always the picture that is wanted, also right after something was drawn on it
             (true, "c") if self.place != Place::Window => self.copy(cx),
             (true, "c") => {
-                self.kept = self.work.hand.sheet.taken_along();
-                self.was_away = false;
+                self.keep_marks(cx);
                 if self.kept.is_empty() {
                     self.copy(cx);
                 }
             }
             (true, "x") => {
-                self.kept = self.work.hand.sheet.taken_along();
-                self.was_away = false;
+                self.keep_marks(cx);
                 self.change_sheet(|work| work.hand.sheet.remove_chosen(), cx);
             }
             (true, "v") if !keys.shift => self.paste(cx),
@@ -963,7 +969,10 @@ impl DrawScreen {
     /// Marks that were copied here come first, else a picture from the clipboard. After another window it is the other way round:
     /// what was copied last is what is meant.
     fn paste(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.kept.is_empty() && !self.was_away {
+        // a window can be left and come back to so quickly that nobody tells it
+        let turn = self.studio.read(cx).system().clipboard.turn();
+        let newer = if turn.is_some() { turn != self.turn } else { self.was_away };
+        if !self.kept.is_empty() && !newer {
             self.paste_marks(cx);
             return;
         }
@@ -977,6 +986,11 @@ impl DrawScreen {
             });
         })
         .detach();
+    }
+
+    fn keep_marks(&mut self, cx: &gpui_kit::App) {
+        self.kept = self.work.hand.sheet.taken_along();
+        (self.was_away, self.turn) = (false, self.studio.read(cx).system().clipboard.turn());
     }
 
     fn paste_marks(&mut self, cx: &mut Context<'_, Self>) {

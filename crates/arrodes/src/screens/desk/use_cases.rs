@@ -3349,6 +3349,31 @@ fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
     }
 }
 
+/// What was copied last is what is pasted, whether it was a mark here or a picture in another program.
+#[gpui_kit::test]
+fn what_was_copied_last_is_pasted(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-paste", cx, nothing_wrong);
+    user.has_a_picture();
+    let path = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    user.presses(Slot::Card, "Close the card");
+    user.studio.update(user.cx, |studio, cx| studio.open_picture(path, cx));
+    user.settle();
+    let drawing = Slot::Drawing(1);
+    let pictures = |user: &mut User<'_>| {
+        let files = user.desk.read_with(user.cx, |desk, _| desk.files.as_ref().and_then(WeakEntity::upgrade)).unwrap();
+        let screen = files.read_with(user.cx, |files, _| files.picture(1)).unwrap();
+        screen.read_with(user.cx, |screen, _| screen.drawn().pictures())
+    };
+    let before = pictures(&mut user);
+    user.types(drawing, "r");
+    user.drags(drawing, (520.0, 360.0), (600.0, 420.0));
+    user.types(drawing, "ctrl-c ctrl-v");
+    assert_eq!(pictures(&mut user), before, "the mark was copied last");
+    *user.machine.copied_elsewhere.lock().unwrap() = (1, Some(arrodes_core::bitmap::Bitmap::filled(40, 30, [255; 4])));
+    user.types(drawing, "ctrl-v");
+    assert!(pictures(&mut user) > before, "and now a picture elsewhere");
+}
+
 /// The sign in a new bubble is only an example: what is written takes its place, whatever tool is in hand.
 #[gpui_kit::test]
 fn a_bubble_is_written_in(cx: &mut TestAppContext) {

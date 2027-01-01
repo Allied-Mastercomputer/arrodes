@@ -54,6 +54,8 @@ pub struct Faults {
 pub struct Machine {
     did: Mutex<Vec<String>>,
     tell: Mutex<Option<Tell>>,
+    /// What another program has put on the clipboard, and how often.
+    pub copied_elsewhere: Mutex<(u32, Option<Bitmap>)>,
     pub faults: Faults,
     /// How a running recording is doing.
     pub health: Mutex<Health>,
@@ -235,7 +237,11 @@ impl Clipboard for Parts {
     }
 
     fn picture(&self) -> PortResult<Option<Bitmap>> {
-        Ok(None)
+        Ok(self.0.copied_elsewhere.lock().unwrap().1.clone())
+    }
+
+    fn turn(&self) -> Option<u32> {
+        Some(self.0.copied_elsewhere.lock().unwrap().0)
     }
 
     fn put_files(&self, paths: &[PathBuf]) -> PortResult<()> {

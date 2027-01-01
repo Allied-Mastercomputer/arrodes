@@ -129,6 +129,10 @@ pub trait Clipboard: Send + Sync {
     fn put_text(&self, text: &str) -> PortResult<()>;
     /// The picture that is there; `None` when there is something else.
     fn picture(&self) -> PortResult<Option<Bitmap>>;
+    /// A number that is another one as soon as anybody has copied something; `None` where the system keeps none.
+    fn turn(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// What can be switched while a recording runs.

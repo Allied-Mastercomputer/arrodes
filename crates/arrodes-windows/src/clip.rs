@@ -8,6 +8,7 @@ use arboard::{Clipboard as Board, ImageData};
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::library::{is_layered, kind_of_file, Kind};
 use arrodes_core::port::{Clipboard, PortError, PortResult};
+use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
 /// The clipboard of Windows.
 pub struct SystemClipboard;
@@ -39,6 +40,11 @@ impl Clipboard for SystemClipboard {
 
     fn put_text(&self, text: &str) -> PortResult<()> {
         with(|board| board.set_text(text))
+    }
+
+    fn turn(&self) -> Option<u32> {
+        // SAFETY: the call only reads.
+        Some(unsafe { GetClipboardSequenceNumber() })
     }
 
     fn picture(&self) -> PortResult<Option<Bitmap>> {
