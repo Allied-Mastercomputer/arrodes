@@ -10,6 +10,7 @@ use allied_gpui::{
     ToolbarStatus, WindowBar, WindowPanel,
 };
 use arrodes_core::export::{Choice, Format};
+use arrodes_core::port::POLL;
 use gpui_kit::{div, AnyElement, Context, Entity, IntoElement, ParentElement, Styled, Task};
 
 use super::{time, EditorEvent, EditorScreen, Film};
@@ -19,7 +20,7 @@ use crate::studio::{Export, Studio};
 use crate::words::Words;
 
 /// A choice that stands for so long is tried. Somebody who goes through all of them waits for none.
-const CHOSEN: Duration = Duration::from_millis(400);
+const CHOSEN: Duration = POLL.saturating_mul(10);
 
 /// Pieces of the video are being written. It ends when this is dropped.
 pub(super) struct Trial {
