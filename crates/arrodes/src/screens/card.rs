@@ -421,6 +421,10 @@ pub struct ReplayCard {
     saved: Option<Saved>,
     /// Where the picture was pressed, for as long as nothing has come of it.
     held: Option<Point<Pixels>>,
+    /// Closes the card when its time is over; gone while something keeps it.
+    leave: Option<Task<()>>,
+    /// The pointer is on the card.
+    near: bool,
 }
 
 impl EventEmitter<CardEvent> for ReplayCard {}
@@ -438,19 +442,36 @@ impl ReplayCard {
         let system = studio.read(cx).system().clone();
         let floating = Floating::in_corner(&system, monitor, cx);
         follow_stack(cx);
-        cx.subscribe(&studio, |_, _, event: &StudioEvent, cx| {
+        cx.subscribe(&studio, |card: &mut Self, _, event: &StudioEvent, cx| {
             if matches!(event, StudioEvent::ExportChanged) {
+                card.stay(card.near, cx);
                 cx.notify();
             }
         })
         .detach();
-        Self { studio, monitor, floating, made: Made::Recorded, saved: None, held: None }
+        Self { studio, monitor, floating, made: Made::Recorded, saved: None, held: None, leave: None, near: false }
+    }
+
+    /// It goes as the card of a picture does, but not while its GIF is being made, and never with a recording that was rescued: that
+    /// is still to be decided.
+    fn stay(&mut self, stay: bool, cx: &mut Context<'_, Self>) {
+        let studio = self.studio.read(cx);
+        let seconds = studio.settings().card_seconds;
+        let works = self.saved.as_ref().and_then(|saved| studio.exporting(&saved.path));
+        let stays = stay || seconds == 0 || self.made == Made::Rescued || matches!(works, Some(Export::Running { .. }));
+        self.leave = (!stays).then(|| {
+            cx.spawn(async move |card, cx| {
+                cx.background_executor().timer(Duration::from_secs(seconds)).await;
+                let _ = card.update(cx, |_: &mut Self, cx| cx.emit(CardEvent::Closed));
+            })
+        });
     }
 
     pub fn show(&mut self, path: PathBuf, made: Made, cx: &mut Context<'_, Self>) {
         self.made = made;
         self.saved =
             Some(Saved { path: path.clone(), picture: None, small: None, length: String::new(), seconds: None });
+        self.stay(self.near, cx);
         if is_gif(&path) {
             self.show_gif(path, cx);
             return;
@@ -586,7 +607,13 @@ impl Render for ReplayCard {
             })
         });
         let pull = everywhere(change(cx, Self::pull_video));
-        let content = div().p(look.border.default).child(pull).children(saved);
+        let near = over(cx, |card: &mut Self, over, cx| {
+            if card.near != over {
+                card.near = over;
+                card.stay(over, cx);
+            }
+        });
+        let content = div().p(look.border.default).child(pull).child(near).children(saved);
         self.floating.hold_in_corner(content, gap)
     }
 }

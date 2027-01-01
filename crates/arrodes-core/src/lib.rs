@@ -28,6 +28,7 @@ pub mod ring;
 pub mod session;
 pub mod settings;
 pub mod sound;
+pub mod sprite;
 pub mod steps;
 pub mod stretch;
 pub mod timeline;

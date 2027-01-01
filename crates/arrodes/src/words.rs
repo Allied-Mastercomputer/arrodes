@@ -1,6 +1,7 @@
 //! Every text of the interface, in Vietnamese and English side by side, so none is forgotten in one of them.
 
 use arrodes_core::camera::Control;
+use arrodes_core::library::Kind;
 use arrodes_core::port::{Call, TrayLine, TrayMenus};
 use arrodes_core::ring::EdgeSide;
 use arrodes_core::settings::{hotkey_text, Deed, Language, Settings, SystemUse};
@@ -116,7 +117,14 @@ words! {
     videos: "Video", "Videos";
     steps: "Từng bước", "Steps";
     find: "Tìm theo tên", "Find by name";
-    nothing_found: "Không có ảnh hay video nào khớp", "Nothing matches";
+    try_another_name: "Thử tên khác", "Try another name";
+    no_steps_yet: "Chưa có bước nào", "No steps yet";
+    no_steps_kept_hint: "Mỗi cú bấm thành một bước, có ảnh và một dòng chữ", "Every click becomes a step, with a picture and a line for each";
+    no_pictures_yet: "Chưa có ảnh nào", "No pictures yet";
+    no_pictures_hint: "Ảnh bạn chụp sẽ nằm ở đây", "What you take stands here";
+    no_videos_yet: "Chưa có video nào", "No videos yet";
+    no_videos_hint: "Video bạn quay sẽ nằm ở đây", "What you record stands here";
+    look_in_all: "Tìm trong Tất cả", "Look in All";
     discard: "Bỏ vào thùng rác", "Move to the bin";
     settings: "Cài đặt", "Settings";
     hotkeys: "Phím tắt", "Shortcuts";
@@ -338,7 +346,6 @@ words! {
     today: "Hôm nay", "Today";
     yesterday: "Hôm qua", "Yesterday";
     library_hint: "Bấm để chọn, giữ Ctrl để chọn thêm, bấm đúp để mở, kéo để thả vào chat", "Click to pick, Ctrl for more, double-click to open, drag into a chat";
-    nothing_found_hint: "Thử tên khác, hoặc chọn Tất cả", "Try another name, or choose All";
     default_microphone: "Micro mặc định", "Default microphone";
     default_speaker: "Loa mặc định", "Default speaker";
     window_hint: "Bấm vào một app. Hình đứng yên trong lúc bạn chọn", "Click an app. The picture stands still while you pick";
@@ -848,6 +855,27 @@ impl Words {
             "{step} trên {count}. Lúc tập không có gì bị chụp",
             "{step} of {count}. Nothing is taken while you practise"
         )
+    }
+
+    pub fn nothing_named(self, text: &str) -> String {
+        say!(self, "Không có gì mang tên “{text}”", "Nothing with “{text}” in the name")
+    }
+
+    pub fn none_of_kind_named(self, kind: Kind, text: &str) -> String {
+        let (vi, en) = match kind {
+            Kind::Steps => ("bước nào", "steps"),
+            Kind::Picture => ("ảnh nào", "pictures"),
+            Kind::Video | Kind::Project => ("video nào", "videos"),
+        };
+        say!(self, "Không có {vi} mang tên “{text}”", "No {en} with “{text}” in the name")
+    }
+
+    pub fn others_with_it(self, count: usize) -> String {
+        if count == 1 {
+            say!(self, "Có 1 thứ khác mang tên đó", "There is 1 other with it")
+        } else {
+            say!(self, "Có {count} thứ khác mang tên đó", "There are {count} others with it")
+        }
     }
 
     pub fn of_most(self, count: usize, most: usize) -> String {

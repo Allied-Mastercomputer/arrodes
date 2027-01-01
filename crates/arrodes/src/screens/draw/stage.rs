@@ -235,6 +235,18 @@ impl DrawScreen {
                 .collect();
             all.extend(rooms.iter().map(|room| SelectionFrame::new(ink::bounds(view, *room)).into_any_element()));
         }
+        if let Some(frame) = hand.common().filter(|_| self.words.is_none()) {
+            let desk = cx.weak_entity();
+            let names: Vec<Handle> = SIDES[..4].iter().map(|side| Handle::Side(*side)).chain([Handle::Turn]).collect();
+            let room = ink::bounds(view, Rect::from_center_size(frame.middle, frame.size));
+            let handles = MarkHandles::corners("marks", room, move |grab, _, cx| {
+                if let Some(handle) = names.get(grab.handle) {
+                    let _ = desk.update(cx, |screen, cx| screen.grab(*handle, &grab.press, cx));
+                }
+            });
+            let handles = handles.turning().turned(narrow(frame.angle.to_degrees())).moving(hand.is_busy());
+            all.push(handles.guides(guides.clone()).into_any_element());
+        }
         if let Some((_, mark)) = hand.sheet.only_chosen().filter(|(_, mark)| self.words.is_none() && !mark.fast) {
             let desk = cx.weak_entity();
             let grabbed = move |names: Vec<Handle>| {

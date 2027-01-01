@@ -166,7 +166,14 @@ impl HomeScreen {
         .detach();
         let library = cx.new(|cx| LibraryScreen::new(studio.clone(), thumbs.clone(), window, cx));
         cx.subscribe(&library, |screen: &mut Self, _, event: &LibraryEvent, cx| match event {
-            LibraryEvent::Record => screen.go(Place::Video, cx),
+            LibraryEvent::Make(kind) => screen.go(
+                match kind {
+                    Kind::Picture => Place::Picture,
+                    Kind::Steps => Place::Steps,
+                    Kind::Video | Kind::Project => Place::Video,
+                },
+                cx,
+            ),
             LibraryEvent::Together(paths) => cx.emit(HomeEvent::Together(paths.clone())),
             LibraryEvent::Open(kind, path) => cx.emit(HomeEvent::Open(*kind, path.clone())),
             LibraryEvent::Edit(kind, path) => cx.emit(match kind {

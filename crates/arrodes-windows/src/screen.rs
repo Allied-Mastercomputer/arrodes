@@ -1,8 +1,11 @@
 //! Looks at the desktop: monitors, windows and screenshots.
 
+use std::sync::Arc;
+
 use arrodes_core::area::Area;
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::port::{Monitor, PortError, PortResult, Program, Screen, Seen, Shot};
+use arrodes_core::sprite::Sprite;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
@@ -395,6 +398,49 @@ impl Canvas {
             }
             // the largest pointer Windows offers
             Some(Area { left, top, width: 256, height: 256 })
+        }
+    }
+}
+
+/// The pointer as it looks now, and where its upper left corner is on the desktop. Its picture is made anew only when it changes.
+#[derive(Default)]
+pub struct Arrow {
+    known: Option<(isize, Arc<Sprite>, (i32, i32))>,
+}
+
+impl Arrow {
+    /// The number of its look, its picture, and its place; `None` while it is hidden.
+    pub fn now(&mut self) -> Option<(isize, Arc<Sprite>, (i32, i32))> {
+        // as large as Windows makes it, at every size a person can choose
+        const SIDE: u32 = 256;
+        let mut cursor = CURSORINFO { cbSize: size_of_u32::<CURSORINFO>(), ..Default::default() };
+        // SAFETY: `cursor` has its size filled in; the two bitmaps GetIconInfo makes are deleted here.
+        unsafe {
+            GetCursorInfo(&raw mut cursor).ok()?;
+            if cursor.flags != CURSOR_SHOWING {
+                return None;
+            }
+            let (icon, look) = (HICON(cursor.hCursor.0), cursor.hCursor.0 as isize);
+            if self.known.as_ref().is_none_or(|(known, ..)| *known != look) {
+                let mut shape = ICONINFO::default();
+                GetIconInfo(icon, &raw mut shape).ok()?;
+                let _ = DeleteObject(shape.hbmMask.into());
+                if !shape.hbmColor.is_invalid() {
+                    let _ = DeleteObject(shape.hbmColor.into());
+                }
+                let room = Area { left: 0, top: 0, width: SIDE, height: SIDE };
+                let on = |ground: u8| -> Option<Bitmap> {
+                    let canvas = Canvas::new(room).ok()?;
+                    std::slice::from_raw_parts_mut(canvas.bits, SIDE as usize * SIDE as usize * 4).fill(ground);
+                    let _ = DrawIconEx(canvas.memory, 0, 0, icon, 0, 0, 0, None, DI_NORMAL);
+                    Some(canvas.read(room))
+                };
+                let sprite = Sprite::new(SIDE, on(0)?.bgra(), on(255)?.bgra())?;
+                self.known =
+                    Some((look, Arc::new(sprite), (shape.xHotspot.cast_signed(), shape.yHotspot.cast_signed())));
+            }
+            let (look, sprite, (x, y)) = self.known.as_ref()?;
+            Some((*look, sprite.clone(), (cursor.ptScreenPos.x - x, cursor.ptScreenPos.y - y)))
         }
     }
 }

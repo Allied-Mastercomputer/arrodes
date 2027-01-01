@@ -11,13 +11,14 @@ use arrodes_core::queue::Queue;
 use windows::core::{Error, Result};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaType, IMFSample, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateMemoryBuffer, MFCreateSample,
-    MFMediaType_Audio, MFMediaType_Video, MFNominalRange_16_235, MFVideoFormat_H264, MFVideoFormat_RGB32,
-    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
-    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
-    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    eAVEncCommonRateControlMode_UnconstrainedVBR, CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
+    IMFAttributes, IMFMediaType, IMFSample, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Audio, MFMediaType_Video, MFNominalRange_16_235, MFVideoFormat_H264,
+    MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    MFVideoTransferMatrix_BT709, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_PIXEL_ASPECT_RATIO,
+    MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
 };
 
 use crate::guard::Guard;
@@ -113,6 +114,30 @@ pub struct Encoder {
 impl Encoder {
     /// `hardware` allows the encoder of the graphics card.
     pub fn new(format: Format, path: &Path, layout: Layout, hardware: bool) -> Result<Self> {
+        Self::make(format, path, (layout, hardware), None)
+    }
+
+    /// For a file whose size was told before: the encoder keeps to the bits it is given. By itself that of a graphics card spends what
+    /// it likes.
+    pub fn sparing(format: Format, path: &Path, hardware: bool) -> Result<Self> {
+        let wishes = crate::media::attributes()?;
+        // SAFETY: the constants live for the program.
+        unsafe {
+            wishes.SetUINT32(
+                &CODECAPI_AVEncCommonRateControlMode,
+                eAVEncCommonRateControlMode_UnconstrainedVBR.0.cast_unsigned(),
+            )?;
+            wishes.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, format.video_bps)?;
+        }
+        Self::make(format, path, (Layout::Whole, hardware), Some(&wishes))
+    }
+
+    fn make(
+        format: Format,
+        path: &Path,
+        (layout, hardware): (Layout, bool),
+        wishes: Option<&IMFAttributes>,
+    ) -> Result<Self> {
         let hardware = hardware && hardware_may(format.width, format.height);
         let guard = hardware.then(Guard::new);
         let writer = Writer(writer(path, layout, hardware, Pace::Encoding)?);
@@ -120,7 +145,7 @@ impl Encoder {
         let (picture, sound) = unsafe {
             let picture = writer.0.AddStream(&picture_type(format, true)?)?;
             let sound = if format.sound { Some(writer.0.AddStream(&sound_type(true)?)?) } else { None };
-            writer.0.SetInputMediaType(picture, &picture_type(format, false)?, None)?;
+            writer.0.SetInputMediaType(picture, &picture_type(format, false)?, wishes)?;
             if let Some(sound) = sound {
                 writer.0.SetInputMediaType(sound, &sound_type(false)?, None)?;
             }

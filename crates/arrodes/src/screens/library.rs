@@ -31,8 +31,8 @@ const COLUMNS: u16 = 3;
 const PAGE: usize = 60;
 
 pub enum LibraryEvent {
-    /// There is nothing yet: a first video.
-    Record,
+    /// There is none of this kind yet: the place where one is made.
+    Make(Kind),
     /// Several pictures on one sheet.
     Together(Vec<PathBuf>),
     /// To be changed, not only looked at.
@@ -576,6 +576,47 @@ pub fn about(entry: &Entry, thumb: Option<&Thumb>, rescued: bool, words: Words) 
     }
 }
 
+impl LibraryScreen {
+    /// Why nothing is seen, and what helps.
+    fn nothing(&self, first: bool, words: Words, cx: &Context<'_, Self>) -> EmptyState {
+        let make = |kind: Kind| act(cx, move |_: &mut Self, _, cx| cx.emit(LibraryEvent::Make(kind)));
+        if first {
+            let button = Button::new("record", words.record_something()).icon(Icon::Record).tone(Tone::Danger);
+            return EmptyState::new(words.nothing_here_yet(), words.nothing_here_hint())
+                .action(button.on_click(make(Kind::Video)));
+        }
+        let text = self.filter.text.trim();
+        let Some(kind) = self.filter.kind else {
+            return EmptyState::new(words.nothing_named(text), words.try_another_name());
+        };
+        if text.is_empty() {
+            let (title, hint, name, icon) = match kind {
+                Kind::Steps => (words.no_steps_yet(), words.no_steps_kept_hint(), words.record_steps(), Icon::Steps),
+                Kind::Picture => {
+                    (words.no_pictures_yet(), words.no_pictures_hint(), words.take_a_picture(), Icon::Camera)
+                }
+                Kind::Video | Kind::Project => {
+                    (words.no_videos_yet(), words.no_videos_hint(), words.record_video(), Icon::Record)
+                }
+            };
+            let button = Button::new("make", name).icon(icon).tone(Tone::Accent);
+            return EmptyState::new(title, hint).action(button.on_click(make(kind)));
+        }
+        let anywhere = Filter { kind: None, text: text.to_owned() };
+        let others = self.studio.read(cx).entries().iter().filter(|entry| anywhere.takes(entry)).count();
+        if others == 0 {
+            return EmptyState::new(words.nothing_named(text), words.try_another_name());
+        }
+        let all = act(cx, |screen: &mut Self, _, cx| {
+            (screen.filter.kind, screen.pages) = (None, 1);
+            screen.read_thumbs(cx);
+            cx.notify();
+        });
+        EmptyState::new(words.none_of_kind_named(kind, text), words.others_with_it(others))
+            .action(Button::new("look-in-all", words.look_in_all()).tone(Tone::Secondary).on_click(all))
+    }
+}
+
 impl Render for LibraryScreen {
     #[allow(clippy::too_many_lines, reason = "one place says what stands where")]
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -752,19 +793,7 @@ impl Render for LibraryScreen {
                                     Button::new("more", words.show_more()).tone(Tone::Secondary).on_click(show);
                                 tiles.child(div().flex().justify_center().pt(d.section_gap).child(button))
                             })
-                            .when(none, |tiles| {
-                                let (title, hint) = if first {
-                                    (words.nothing_here_yet(), words.nothing_here_hint())
-                                } else {
-                                    (words.nothing_found(), words.nothing_found_hint())
-                                };
-                                let record = first.then(|| {
-                                    let record = act(cx, |_: &mut Self, _, cx| cx.emit(LibraryEvent::Record));
-                                    let button = Button::new("record", words.record_something()).icon(Icon::Record);
-                                    button.tone(Tone::Danger).on_click(record)
-                                });
-                                tiles.child(record.into_iter().fold(EmptyState::new(title, hint), EmptyState::action))
-                            }),
+                            .when(none, |tiles| tiles.child(self.nothing(first, words, cx))),
                     )
                     .children(self.frame().map(SelectionFrame::new))
                     .children(menu)

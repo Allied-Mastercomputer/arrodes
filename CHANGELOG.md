@@ -11,13 +11,15 @@ part gets its number and its date.
 Known faults: #9
 
 ### Added
+- Several marks are turned and resized together by the frame around them
+- "Save as" offers PNG and JPEG
 - A ring of actions around the pointer, called from every program with Alt and the key below Escape: flick towards one and let go, or press its number. While something is recorded it steers the recording ([47f18b0](https://github.com/Allied-Mastercomputer/arrodes/commit/47f18b0))
 - Settings have a page for the ring: what is in it, in which order, and how it is called. The side button of the mouse can call it too ([5cf2600](https://github.com/Allied-Mastercomputer/arrodes/commit/5cf2600))
 - A thin line on an edge of the screen opens half of the ring. It can be dragged along the edges, sent away for an hour, or turned off ([5cf2600](https://github.com/Allied-Mastercomputer/arrodes/commit/5cf2600))
 - The first time the main window is closed, three steps show how the ring is used ([5cf2600](https://github.com/Allied-Mastercomputer/arrodes/commit/5cf2600))
 - Tabs are dragged to another place or moved with Alt and an arrow key, and Ctrl+Shift+T opens the one that was closed last ([5cf2600](https://github.com/Allied-Mastercomputer/arrodes/commit/5cf2600))
 - In the video editor the wheel with Ctrl comes closer on the timeline, and a press on the picture plays and stops ([811a2ab](https://github.com/Allied-Mastercomputer/arrodes/commit/811a2ab))
-- The bar of a recording can stand upright and be made small, and is the next time as it was left. The ring shows in its middle what is about to be taken
+- The bar of a recording can stand upright and be made small, and is the next time as it was left. The ring shows in its middle what is about to be taken ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))
 - Ctrl+Z in the library brings back what went to the bin ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - With GIF as the usual kind of video, a quick recording becomes a GIF by itself; the video is kept as well ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - A drawing that was saved to be edited later opens in Arrodes with a double click in its folder ([c4247b0](https://github.com/Allied-Mastercomputer/arrodes/commit/c4247b0))
@@ -29,9 +31,11 @@ Known faults: #9
 - "Shortcuts" in the main window and in the tray opens the sheet with all keys, as F1 does ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Changed
+- An empty library says what is missing, and leads to the place where it is made
+- The card of a finished video goes by itself after the time that is set for cards, as that of a picture does
 - A new logo, drawn for every size from 16 to 256 pixels ([811a2ab](https://github.com/Allied-Mastercomputer/arrodes/commit/811a2ab))
-- The frames a second are chosen in the main window and no longer in the bar before a recording
-- The cards in the corners of the screen no longer lie over the taskbar
+- The frames a second are chosen in the main window and no longer in the bar before a recording ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))
+- The cards in the corners of the screen no longer lie over the taskbar ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))
 - Escape no longer closes the tab of a picture; Ctrl+W and its cross do ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - A GIF opens in the program Windows has for it ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - A file that is made of a video is called like that video ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
@@ -40,13 +44,15 @@ Known faults: #9
 - Pictures and videos remember apart what is captured. A picture begins with dragging a part ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Fixed
-- Arrodes could end by itself a few seconds after its start, while it read the pictures of videos
+- "Good" and "Smaller file" make the file about as large as it was told: what was told as 4.5 MB had been 10.2 MB
+- While an app is recorded, the pointer over another window is no longer drawn into the video of the app
+- Arrodes could end by itself a few seconds after its start, while it read the pictures of videos ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))
 - A picture that was copied in another program is pasted before a mark that was copied earlier ([9f93cfe](https://github.com/Allied-Mastercomputer/arrodes/commit/9f93cfe))
 - Ctrl+S saves while a text is being typed ([9f93cfe](https://github.com/Allied-Mastercomputer/arrodes/commit/9f93cfe))
 - A video is named after the window that was clicked, and not after the one that was in front before ([5cf2600](https://github.com/Allied-Mastercomputer/arrodes/commit/5cf2600))
 - In the narrowest window the panel of the picture editor lies over the picture and takes no room from the bar ([5cf2600](https://github.com/Allied-Mastercomputer/arrodes/commit/5cf2600))
 - The size told before the export of a video follows the part that is kept ([811a2ab](https://github.com/Allied-Mastercomputer/arrodes/commit/811a2ab))
-- Menus and key hints of other programs are no longer counted as apps to record
+- Menus and key hints of other programs are no longer counted as apps to record ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))
 - What is hidden can no longer be read: blocks and blur grow with the size of the writing, in pictures and in videos ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - A changed picture that was only copied is not lost: closing it asks first ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))
 - Looking around in a picture no longer marks it as changed ([dab7bba](https://github.com/Allied-Mastercomputer/arrodes/commit/dab7bba))

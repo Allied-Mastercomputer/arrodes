@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arrodes_common::fragments::trim;
-use arrodes_core::bitmap::{fit_into, Bitmap};
+use arrodes_core::bitmap::Bitmap;
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::export::{seen_rate, Cut, ExportPlan, Format, Quality, GIF_FPS};
 use arrodes_core::gifs::GifFile;
@@ -16,12 +16,10 @@ use arrodes_core::project::Project;
 use windows::core::{Result, HSTRING};
 use windows::Foundation::TimeSpan;
 use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference};
-use windows::Media::MediaProperties::{MediaEncodingProfile, VideoEncodingQuality};
-use windows::Media::Transcoding::{MediaTranscoder, TranscodeFailureReason};
+use windows::Media::Transcoding::TranscodeFailureReason;
 use windows::Storage::{CreationCollisionOption, StorageFile, StorageFolder};
 
 use crate::edited::{self, Stills};
-use crate::media::hardware_may;
 
 /// A GIF with a larger picture gets too large to send.
 const GIF_HEIGHT: u32 = 480;
@@ -71,10 +69,9 @@ impl Films for MediaFoundation {
 
     fn export(&self, from: &Path, plan: &ExportPlan, to: &Path) -> PortResult<()> {
         match plan.format {
-            Format::Mp4 => write_mp4(from, plan.cut, plan.quality, to).map_err(failed)?,
-            Format::Gif => return write_gif(from, plan.cut, plan.quality, to),
+            Format::Mp4 => edited::convert(from, plan.cut, plan.quality, to),
+            Format::Gif => write_gif(from, plan.cut, plan.quality, to),
         }
-        .map_or(Ok(()), |reason| Err(PortError::failed("video", format!("cannot be converted ({})", reason.0))))
     }
 
     fn edited_picture(&self, folder: &Path, project: &Project, at: Duration, height: u32) -> PortResult<Bitmap> {
@@ -118,38 +115,6 @@ pub fn target(path: &Path) -> Result<StorageFile> {
         .join()?
         .CreateFileAsync(&HSTRING::from(name), CreationCollisionOption::ReplaceExisting)?
         .join()
-}
-
-/// A reason when Windows says beforehand that it cannot do it.
-fn write_mp4(from: &Path, cut: Cut, quality: Quality, to: &Path) -> Result<Option<TranscodeFailureReason>> {
-    let about = edited::about(from)?;
-    let (width, height) = fit_into((about.width, about.height), (u32::MAX, quality.max_height));
-    let profile = MediaEncodingProfile::CreateMp4(VideoEncodingQuality::HD1080p)?;
-    let video = profile.Video()?;
-    video.SetWidth(width & !1)?;
-    video.SetHeight(height & !1)?;
-    video.SetBitrate(u32::try_from(quality.video_bps).unwrap_or(u32::MAX))?;
-    let rate = video.FrameRate()?;
-    rate.SetNumerator(quality.fps)?;
-    rate.SetDenominator(1)?;
-    if quality.audio_bps == 0 {
-        profile.SetAudio(None)?;
-    } else {
-        profile.Audio()?.SetBitrate(u32::try_from(quality.audio_bps).unwrap_or(u32::MAX))?;
-    }
-    let work = MediaTranscoder::new()?;
-    work.SetHardwareAccelerationEnabled(hardware_may(width & !1, height & !1))?;
-    work.SetAlwaysReencode(true)?;
-    work.SetTrimStartTime(span(cut.from))?;
-    // zero means the end of the video
-    work.SetTrimStopTime(if cut.to < about.length { span(cut.to) } else { TimeSpan::default() })?;
-    let source = StorageFile::GetFileFromPathAsync(&HSTRING::from(from))?.join()?;
-    let ready = work.PrepareFileTranscodeAsync(&source, &target(to)?, &profile)?.join()?;
-    if !ready.CanTranscode()? {
-        return Ok(Some(ready.FailureReason()?));
-    }
-    ready.TranscodeAsync()?.join()?;
-    Ok(None)
 }
 
 fn write_gif(from: &Path, cut: Cut, quality: Quality, to: &Path) -> PortResult<()> {

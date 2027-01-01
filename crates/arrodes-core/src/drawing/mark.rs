@@ -280,6 +280,43 @@ pub struct Mark {
     pub fast: bool,
 }
 
+/// What is done to several marks as if they were one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Whole {
+    /// Around a point, clockwise in radians.
+    Turned { middle: Point, angle: f64 },
+    /// Larger or smaller, while one point stays.
+    Scaled { fixed: Point, factor: f64 },
+}
+
+impl Whole {
+    fn place(&self, at: Point) -> Point {
+        match *self {
+            Self::Turned { middle, angle } => {
+                let ((sin, cos), way) = (angle.sin_cos(), at - middle);
+                middle + Vec2::new(way.x * cos - way.y * sin, way.x * sin + way.y * cos)
+            }
+            Self::Scaled { fixed, factor } => fixed + (at - fixed) * factor,
+        }
+    }
+
+    const fn angle(&self) -> f64 {
+        match *self {
+            Self::Turned { angle, .. } => angle,
+            Self::Scaled { .. } => 0.0,
+        }
+    }
+
+    /// How much larger everything gets.
+    #[must_use]
+    pub const fn factor(&self) -> f64 {
+        match *self {
+            Self::Turned { .. } => 1.0,
+            Self::Scaled { factor, .. } => factor,
+        }
+    }
+}
+
 /// The block between two places, whichever way it was drawn.
 #[must_use]
 pub fn block_between(a: Point, b: Point) -> Block {
@@ -326,6 +363,34 @@ impl Mark {
     #[must_use]
     pub fn can_turn(&self) -> bool {
         matches!(self.kind, Kind::Shape { .. } | Kind::Text { .. } | Kind::Sign { .. } | Kind::Picture { .. })
+    }
+
+    /// The mark when everything around it is turned or made larger with it, apart from how large its words are. What always stands
+    /// straight, and a number, only goes along.
+    #[must_use]
+    pub fn along(&self, whole: &Whole) -> Self {
+        let mut mark = self.clone();
+        let place = |at: Point| whole.place(at);
+        match &mut mark.kind {
+            Kind::Line { from, to } => (*from, *to) = (place(*from), place(*to)),
+            Kind::Arrow { from, to, bend, .. } => {
+                (*from, *to) = (place(*from), place(*to));
+                *bend = bend.map(place);
+            }
+            Kind::Pen { points, .. } => points.iter_mut().for_each(|point| *point = place(*point)),
+            _ => {
+                let counts = matches!(&self.kind, Kind::Sign { sign: Sign::Number(_) | Sign::Letter(_), .. });
+                if let Some(block) = self.block() {
+                    let angle = if self.can_turn() && !counts { block.angle + whole.angle() } else { block.angle };
+                    return mark.with_block(Block {
+                        middle: place(block.middle),
+                        size: block.size * whole.factor(),
+                        angle,
+                    });
+                }
+            }
+        }
+        mark
     }
 
     /// The mark at another place.

@@ -7,7 +7,7 @@ use super::align::{snap_moved, snap_point, to_grid, Guide};
 use super::along::{carried, notes_on};
 use super::mark::{
     block_at, block_between, ArrowLook, Colour, HideLook, Kind, Mark, PictureLook, ShapeLook, Sign, StressLook, Style,
-    TextLook, WORDS_ROOM,
+    TextLook, Whole, WORDS_ROOM,
 };
 use super::scene::{sign_size, text_size, Writer};
 use super::sheet::{Id, Sheet};
@@ -170,6 +170,15 @@ enum Hold {
         from: Point,
         /// What was drawn on it, when it is a picture.
         notes: Vec<(Id, Mark)>,
+    },
+    /// Several marks are pulled by the frame around them.
+    Together {
+        handle: Handle,
+        from: Point,
+        before: Vec<(Id, Mark)>,
+        /// The frame as it was, and as it is now.
+        frame: Block,
+        now: Block,
     },
     /// A rectangle over the sheet, for all that lies in it.
     Band {
@@ -469,8 +478,48 @@ impl Hand {
         }
     }
 
-    /// Takes hold of a handle of the one chosen mark.
+    /// The frame around several chosen marks, with which all of them are turned and resized. It turns along while it is pulled, and
+    /// stands straight around them again afterwards. `None` when one of them is held fast.
+    pub fn common(&self) -> Option<Block> {
+        if let Some(Hold::Together { now, .. }) = &self.hold {
+            return Some(*now);
+        }
+        let chosen: Vec<&Mark> = self.sheet.chosen().iter().filter_map(|id| self.sheet.get(*id)).collect();
+        if chosen.len() < 2 || chosen.iter().any(|mark| mark.fast) {
+            return None;
+        }
+        let bounds = chosen.into_iter().map(Mark::bounds).reduce(|a, b| a.union(b))?;
+        Some(Block { middle: bounds.center(), size: bounds.size(), angle: 0.0 })
+    }
+
+    /// The same for the frame: where it is now, and what that makes of the marks.
+    fn pulled_together(frame: &Block, handle: Handle, from: Point, at: Point, held: Held) -> (Block, Whole) {
+        let Handle::Side(side) = handle else {
+            let now = frame.turned_by(from, at, held.shift);
+            return (now, Whole::Turned { middle: frame.middle, angle: now.angle });
+        };
+        let pulled = frame.pulled(side, at, Manner { same_ratio: true, from_middle: held.alt });
+        let (new, was) = (pulled.block.size, frame.size);
+        let factor = if was.width > was.height { new.width / was.width } else { new.height / was.height };
+        // pulled over its own corner it would stand on its head, and that is never meant
+        if pulled.mirrored != (false, false) || factor * was.width.max(was.height) < SLIP {
+            return (*frame, Whole::Scaled { fixed: frame.middle, factor: 1.0 });
+        }
+        let fixed = if held.alt { frame.middle } else { frame.handle(Side { across: -side.across, down: -side.down }) };
+        (pulled.block, Whole::Scaled { fixed, factor })
+    }
+
+    /// Takes hold of a handle of the chosen mark, or of the frame around several.
     pub fn grab(&mut self, handle: Handle, at: Point) {
+        if let Some(frame) = self.common() {
+            let ids = self.sheet.chosen().to_vec();
+            let mut before: Vec<(Id, Mark)> =
+                ids.iter().filter_map(|id| Some((*id, self.sheet.get(*id)?.clone()))).collect();
+            before.extend(self.notes(&ids));
+            self.sheet.begin();
+            self.hold = Some(Hold::Together { handle, from: at, before, frame, now: frame });
+            return;
+        }
         let Some((id, before)) = self.sheet.only_chosen().map(|(id, mark)| (id, mark.clone())) else { return };
         self.sheet.begin();
         let notes = self.notes(&[id]);
@@ -531,6 +580,25 @@ impl Hand {
                     self.sheet.change(*note, |_| carried(was, before, &after));
                 }
                 self.sheet.change(id, |_| after);
+            }
+            Hold::Together { handle, from, before, frame, now } => {
+                let (after, whole) = Self::pulled_together(frame, *handle, *from, at, held);
+                *now = after;
+                for (id, was) in before.iter() {
+                    let mut mark = was.along(&whole);
+                    if matches!(was.kind, Kind::Text { .. } | Kind::Sign { .. })
+                        && matches!(whole, Whole::Scaled { .. })
+                    {
+                        // letters are as large as whole numbers say, so the room around them is measured anew
+                        let middle = mark.block().map(|block| block.middle);
+                        mark.style.words = (was.style.words * whole.factor()).round().clamp(WORDS_ROOM.0, WORDS_ROOM.1);
+                        mark = measured(mark, writer);
+                        if let Some((block, middle)) = mark.block().zip(middle) {
+                            mark = mark.with_block(Block { middle, ..block });
+                        }
+                    }
+                    self.sheet.change(*id, |_| mark);
+                }
             }
             Hold::Band { to, .. } => *to = at,
         }
@@ -924,6 +992,40 @@ mod tests {
         assert_eq!(lefts, [7.0, 107.0]);
         hand.sheet.undo();
         assert!((hand.sheet.items()[0].mark.bounds().y0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn several_are_turned_and_resized_by_the_frame_around_them() {
+        let mut hand = hand(Tool::Shape);
+        drag(&mut hand, (0.0, 0.0), (100.0, 100.0), NONE);
+        drag(&mut hand, (300.0, 0.0), (400.0, 100.0), NONE);
+        hand.take(Tool::Choose, &Even);
+        assert_eq!(hand.common(), None, "one alone has handles of its own");
+        let all: Vec<Id> = hand.sheet.items().iter().map(|item| item.id).collect();
+        hand.sheet.choose(all.clone());
+        let frame = hand.common().unwrap();
+        assert_eq!((frame.middle, frame.size), (Point::new(200.0, 50.0), Size::new(400.0, 100.0)));
+        // the lower right corner outwards: all of it twice as large, and the upper left corner stays
+        let corner = Side { across: 1, down: 1 };
+        hand.grab(Handle::Side(corner), Point::new(400.0, 100.0));
+        hand.move_to(Point::new(800.0, 200.0), NONE, 5.0, &Even);
+        hand.release(&Even);
+        let blocks = |hand: &Hand| -> Vec<Block> {
+            all.iter().map(|id| hand.sheet.get(*id).unwrap().block().unwrap()).collect()
+        };
+        assert_eq!(blocks(&hand)[1].middle, Point::new(700.0, 100.0));
+        assert_eq!(blocks(&hand)[1].size, Size::new(200.0, 200.0));
+        // a quarter round its middle: what lay at the right lies below
+        hand.grab(Handle::Turn, Point::new(800.0, 100.0));
+        hand.move_to(Point::new(400.0, 500.0), NONE, 5.0, &Even);
+        assert!(hand.common().unwrap().angle > 1.0, "the frame turns along");
+        hand.release(&Even);
+        assert!(blocks(&hand)[1].middle.distance(Point::new(400.0, 400.0)) < 1e-6);
+        assert!((blocks(&hand)[1].angle - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        assert_eq!(hand.common().unwrap().angle, 0.0, "and stands straight again");
+        // one step back for each
+        hand.sheet.undo();
+        assert_eq!(blocks(&hand)[1].middle, Point::new(700.0, 100.0));
     }
 
     #[test]

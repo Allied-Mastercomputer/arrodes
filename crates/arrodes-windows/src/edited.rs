@@ -9,7 +9,7 @@ use std::time::Duration;
 use arrodes_common::cutter::{compose, finished_size, Events, MadeFace, Seen};
 use arrodes_core::bitmap::{fit_into, row_length, Bitmap};
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::export::{ExportPlan, Format as Kind, GIF_FPS};
+use arrodes_core::export::{Cut, ExportPlan, Format as Kind, Quality, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{Film, PortError, PortResult};
@@ -521,6 +521,51 @@ fn times(project: &Project, plan: &ExportPlan, fps: u32) -> Vec<i64> {
     (0..count.max(1)).map(|i| i64::try_from(ticks(i)).unwrap_or(i64::MAX)).collect()
 }
 
+/// Writes a part of a finished video anew, smaller or with fewer bits.
+pub fn convert(from: &Path, cut: Cut, quality: Quality, to: &Path) -> PortResult<()> {
+    let film = about(from).map_err(failed)?;
+    let (width, height) = fit_into((film.width, film.height), (u32::MAX, quality.max_height));
+    // the encoder takes even sizes only
+    let size = ((width & !1).max(2), (height & !1).max(2));
+    let mut pictures = Pictures::open(from).map_err(failed)?;
+    let mut sounds = if quality.audio_bps == 0 { None } else { Sounds::open(from).ok() };
+    let fps = quality.fps.clamp(1, 60);
+    let video_bps = u32::try_from(quality.video_bps).unwrap_or(u32::MAX);
+    let format = Format { width: size.0, height: size.1, fps, video_bps, sound: sounds.is_some() };
+    let open = |hardware| Encoder::sparing(format, to, hardware);
+    // one that cannot be told how much to spend is better than none
+    let any = || Encoder::new(format, to, Layout::Whole, false);
+    let encoder = open(true).or_else(|_| open(false)).or_else(|_| any()).map_err(failed)?;
+    let mut encoder = Box::new(encoder);
+    let whole = Cut { from: cut.from, to: cut.to.min(film.length) }.length();
+    let start = i64::try_from(cut.from.as_nanos() / 100).unwrap_or(i64::MAX);
+    if let Some(sounds) = &mut sounds {
+        sounds.go_to(arrodes_core::project::millis(cut.from)).map_err(failed)?;
+    }
+    let count = arrodes_core::project::millis(whole) * u64::from(fps) / 1000;
+    let mut heard = 0;
+    for i in 0..count.max(1) {
+        let ticks = i64::try_from(i * TICKS_PER_SECOND / u64::from(fps)).unwrap_or(i64::MAX);
+        let Some((_, picture)) = pictures.at(start + ticks + AFTER).map_err(failed)? else { continue };
+        let mut pixels = picture.stretched(size.0, size.1).into_bgra();
+        flip_rows(&mut pixels, size.0);
+        while !encoder.has_room() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        encoder.frame(std::sync::Arc::new(pixels), ticks).map_err(failed)?;
+        // the sound stays a little ahead of the picture
+        while let Some(sounds) = sounds.as_mut().filter(|_| heard * u64::from(fps) <= i * 10) {
+            let bytes: Vec<u8> = sounds.take(PIECE).map_err(failed)?.into_iter().flat_map(i16::to_le_bytes).collect();
+            while !encoder.has_sound_room() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            encoder.sound(&bytes).map_err(failed)?;
+            heard += 1;
+        }
+    }
+    encoder.finish().map_err(failed)
+}
+
 /// `told` hears how far it is and stops it with `false`.
 pub fn export(
     folder: &Path,
@@ -538,8 +583,10 @@ pub fn export(
     let size = finished_size(parts.screen.size, &project.edit, plan.quality.max_height);
     let video_bps = u32::try_from(plan.quality.video_bps).unwrap_or(u32::MAX);
     let format = Format { width: size.0, height: size.1, fps, video_bps, sound: true };
-    let open = |hardware| Encoder::new(format, to, Layout::Whole, hardware);
-    let mut encoder = Box::new(open(true).or_else(|_| open(false)).map_err(failed)?);
+    let open = |hardware| Encoder::sparing(format, to, hardware);
+    let any = || Encoder::new(format, to, Layout::Whole, false);
+    let encoder = open(true).or_else(|_| open(false)).or_else(|_| any()).map_err(failed)?;
+    let mut encoder = Box::new(encoder);
     let mut mix = Mix::open(folder, project);
     let times = times(project, plan, fps);
     let second = RATE as usize / 10;

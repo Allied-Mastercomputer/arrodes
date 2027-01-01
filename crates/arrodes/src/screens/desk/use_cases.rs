@@ -4002,3 +4002,37 @@ fn the_bar_stands_as_it_was_left(cx: &mut TestAppContext) {
     let now = user.studio.read_with(user.cx, |studio, _| (studio.settings().small_bar, studio.settings().upright_bar));
     assert_eq!(now, (false, false));
 }
+
+/// The card of a video goes as that of a picture does, and waits while it is pointed at.
+#[gpui_kit::test]
+fn the_card_of_a_video_goes_by_itself(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-video-card", cx, nothing_wrong);
+    user.settings(|settings| (settings.card_seconds, settings.card_after_video) = (6, true));
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.sees(&["Home", "Replay"]);
+    user.rests_on(Slot::Replay, "Copy");
+    user.waits(20);
+    user.sees(&["Home", "Replay"]);
+    user.leaves(Slot::Replay);
+    user.waits(8);
+    user.sees(&["Home"]);
+}
+
+/// An empty library says why it is empty, and leads to what would fill it.
+#[gpui_kit::test]
+fn an_empty_library_says_why(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-library-empty", cx, nothing_wrong);
+    user.has_a_picture();
+    user.presses(Slot::Card, "Close the card");
+    user.presses(Slot::Home, "Library");
+    user.presses(Slot::Home, "Videos");
+    assert!(!user.can_press(Slot::Home, "Look in All"), "no name was typed");
+    user.presses(Slot::Home, "Find by name");
+    user.writes(Slot::Home, "20");
+    user.presses(Slot::Home, "Look in All");
+    let name = newest(&mut user);
+    assert!(user.can_press(Slot::Home, &name), "it is a picture");
+}

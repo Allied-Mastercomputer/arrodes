@@ -23,6 +23,7 @@ use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
 use arrodes_core::settings::KeysStyle;
 use arrodes_core::sound::{mix, outside_pause};
+use arrodes_core::sprite::Sprite;
 use windows::core::Error;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
@@ -50,7 +51,7 @@ use crate::media::{self, Layout};
 use crate::raw::Tracks;
 use crate::replay::Rolling;
 use crate::rights::front_is_out_of_reach;
-use crate::screen::{frame_of, process_of, Desktop};
+use crate::screen::{frame_of, process_of, Arrow, Desktop};
 use crate::sound::{Sound, ASLEEP};
 use crate::transcoder::Transcoder;
 
@@ -282,6 +283,10 @@ struct Pipeline {
     /// The monitors whose part of the picture has not come yet, when there are several.
     missing: Vec<usize>,
     drawn: Stamp,
+    /// The pointer over a recorded app, which is drawn here: Windows would draw it into the app also while it is over another window.
+    arrow: Arrow,
+    /// How the pointer looked in the last frame, and where.
+    pointed: Option<(isize, (i32, i32))>,
     /// Whether `screen` is newer than what was written.
     fresh: bool,
     pace: Pace,
@@ -365,8 +370,11 @@ impl Pipeline {
         }
         // nothing is laid over the parts that are edited afterwards
         let seen = if self.tracks.is_some() { Stamp::default() } else { self.mixer.stamp(self.extras) };
+        let arrow = self.arrow_over_app();
+        let pointed = arrow.as_ref().map(|(look, _, place)| (*look, *place));
         let now = self.born.elapsed();
-        if self.paused.is_some() || !(self.fresh || seen != self.drawn) || !self.pace.is_due(now) {
+        let new = self.fresh || seen != self.drawn || pointed != self.pointed;
+        if self.paused.is_some() || !new || !self.pace.is_due(now) {
             return Ok(());
         }
         if !self.sink.has_room() {
@@ -386,11 +394,27 @@ impl Pipeline {
             self.mixer.mix(&mut frame, self.extras, |place| ground.to_picture(place));
         }
         let mut pixels = frame.into_bgra();
+        if let Some((_, sprite, place)) = arrow {
+            sprite.lay(&mut pixels, area.width, place);
+        }
         flip_rows(&mut pixels, area.width);
-        (self.fresh, self.drawn) = (false, seen);
+        (self.fresh, self.drawn, self.pointed) = (false, seen, pointed);
         self.counts.drawn += begun.elapsed();
         self.pace.written(now);
         self.write(Arc::new(pixels))
+    }
+
+    /// The pointer and its place in the picture of a recorded app, while it is over that app.
+    fn arrow_over_app(&mut self) -> Option<(isize, Arc<Sprite>, (i32, i32))> {
+        let app = self.plan.app?;
+        let mut place = POINT::default();
+        // SAFETY: the calls only read, and the pointer lives for its call. A menu is a window of its own, so the process is asked for.
+        let over = unsafe { GetCursorPos(&raw mut place).is_ok() && process_of(WindowFromPoint(place)) == app.process };
+        let (look, sprite, corner) = self.arrow.now().filter(|_| over)?;
+        let ground = *lock(&self.ground);
+        let at = ground.to_picture((place.x, place.y))?;
+        // only the pointer itself has to be inside: its picture may reach over the edge
+        Some((look, sprite, (at.0 + corner.0 - place.x, at.1 + corner.1 - place.y)))
     }
 
     /// The time of the video now; `None` before it has begun and in a pause.
@@ -924,6 +948,8 @@ impl Capture {
             screen: None,
             missing: (0..parts.len()).filter(|_| parts.len() > 1).collect(),
             drawn: Stamp::default(),
+            arrow: Arrow::default(),
+            pointed: None,
             fresh: false,
             pace: Pace::new(fps),
             counts: Counts::default(),
@@ -1081,23 +1107,23 @@ fn connect(app: Option<Host>, flags: Flags, fps: u32) -> PortResult<Control> {
     if let Some(app) = app {
         let window = windows_capture::window::Window::from_raw_hwnd(handle(app).0);
         let refresh = window.monitor().map_or(0, |monitor| monitor.refresh_rate().unwrap_or(0));
-        return begin(window, (fps, refresh), menus(), flags);
+        return begin(window, (fps, refresh), (menus(), CursorCaptureSettings::WithoutCursor), flags);
     }
     let Some((_, piece)) = flags.piece else { return Err(PortError::EmptyArea) };
     let monitor = windows_capture::monitor::Monitor::from_raw_hmonitor(piece.monitor.id as *mut _);
     let refresh = monitor.refresh_rate().unwrap_or(0);
-    begin(monitor, (fps, refresh), SecondaryWindowSettings::Default, flags)
+    begin(monitor, (fps, refresh), (SecondaryWindowSettings::Default, CursorCaptureSettings::WithCursor), flags)
 }
 
 fn begin<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     item: T,
     (fps, refresh): (u32, u32),
-    others: SecondaryWindowSettings,
+    (others, pointer): (SecondaryWindowSettings, CursorCaptureSettings),
     flags: Flags,
 ) -> PortResult<Control> {
     let settings = Settings::new(
         item,
-        CursorCaptureSettings::WithCursor,
+        pointer,
         border(),
         others,
         pace(fps, refresh),
