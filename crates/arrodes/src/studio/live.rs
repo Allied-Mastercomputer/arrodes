@@ -108,6 +108,24 @@ impl Studio {
         self.count_down(count, cx);
     }
 
+    /// Records a part of the desktop that is known already, after the count when one is set.
+    pub fn record_region(&mut self, area: Area, cx: &mut Context<'_, Self>) {
+        if self.recording.plan.is_some() {
+            return;
+        }
+        self.front = self.system.screen.front_title();
+        let monitors = self.system.screen.monitors();
+        // its monitor may have been unplugged since
+        let Some((monitor, area)) = super::largest(area, &monitors) else {
+            Self::report::<()>(Err(PortError::EmptyArea), cx);
+            return;
+        };
+        self.recording.plan = Some(self.plan_for(monitor, area, 0));
+        self.check_microphone(cx);
+        cx.emit(StudioEvent::RecordingChanged);
+        self.count_down(self.settings.delay, cx);
+    }
+
     /// Whether the tab of a browser is recorded, which has no frame on the screen.
     #[must_use]
     pub fn records_tab(&self) -> bool {

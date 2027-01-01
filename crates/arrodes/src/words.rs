@@ -484,6 +484,20 @@ words! {
     go_to_the_browser: "Sang trình duyệt", "Go to the browser";
     menus_may_be_missing: "Menu của app này có thể thiếu trên bản Windows này. Muốn có menu thì quay theo vùng", "Menus of this app may be missing on this Windows. To have them, record a region instead";
     save_to: "Lưu vào", "Save to";
+    open_arrodes: "Mở Arrodes", "Open Arrodes";
+    choose_an_app: "Chọn một ứng dụng", "Choose an app";
+    moments_are_off: "Đang tắt. Mở trang của nó", "Off. Opens its page";
+    picture_at_every_click: "Mỗi lần bấm một ảnh", "A picture at every click";
+    record_as_before: "Quay như lần trước", "Record as before";
+    nothing_recorded: "Chưa quay lần nào", "Nothing was recorded yet";
+    whole_screen_short: "Cả màn hình", "Whole screen";
+    the_last_one: "Cái mới nhất", "The last one";
+    go_on_when_you_like: "Quay tiếp lúc nào cũng được", "Go on when you like";
+    ink_goes_by_itself: "Nét vẽ tự mờ đi", "It fades by itself";
+    ink_stays: "Nét vẽ ở lại đến khi xoá", "It stays until it is wiped";
+    recording_goes_on: "Vẫn đang quay", "The recording goes on";
+    mute_microphone: "Tắt micro", "Mute the microphone";
+    hear_microphone: "Bật micro", "Hear the microphone";
     take_a_picture: "Chụp ảnh", "Take a picture";
     same_region: "Vùng như lần trước", "Same region as last time";
     record_this_app: "Quay app này", "Record this app";
@@ -757,6 +771,38 @@ impl Words {
     }
 
     #[must_use]
+    pub fn ring_hint(self, count: usize) -> String {
+        say!(self, "Hất chuột, hoặc bấm 1 đến {count}", "Flick, or press 1 to {count}")
+    }
+
+    pub fn with_sound(self, what: &str, sound: bool) -> String {
+        if sound {
+            say!(self, "{what}, có tiếng", "{what}, with sound")
+        } else {
+            what.to_owned()
+        }
+    }
+
+    pub fn saves_seconds(self, seconds: u64) -> String {
+        say!(self, "Lưu {seconds} giây", "Saves {seconds} seconds")
+    }
+
+    pub fn made_today(self, count: usize) -> String {
+        say!(self, "{count} file hôm nay", "{count} from today")
+    }
+
+    pub fn region_of(self, width: u32, height: u32) -> String {
+        say!(self, "Vùng {width} × {height}", "Region, {width} × {height}")
+    }
+
+    pub fn and_it_is_saved(self, time: &str) -> String {
+        say!(self, "{time}, và được lưu", "{time}, and it is saved")
+    }
+
+    pub fn so_far(self, count: u32) -> String {
+        say!(self, "Đã có {count}", "{count} so far")
+    }
+
     pub fn screen_number(self, n: usize) -> String {
         say!(self, "Màn hình {n}", "Screen {n}")
     }
@@ -1212,6 +1258,7 @@ impl Words {
     #[must_use]
     pub const fn deed_long(self, deed: Deed) -> &'static str {
         let (vi, en) = match deed {
+            Deed::Ring => ("Gọi vòng tròn", "Call the ring"),
             Deed::Picture => return self.take_a_picture(),
             Deed::Video => return self.record_or_stop(),
             Deed::LastRegion => ("Chụp lại vùng lần trước", "Capture the last region again"),
@@ -1238,7 +1285,7 @@ impl Words {
             Deed::Draw => self.draw_on_the_screen(),
             Deed::Mark => self.mark_this_moment(),
             Deed::Steps => self.record_steps(),
-            Deed::Open => self.deed_long(deed),
+            Deed::Ring | Deed::Open => self.deed_long(deed),
         }
     }
 

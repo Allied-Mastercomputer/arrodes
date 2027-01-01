@@ -11,6 +11,7 @@ use crate::area::Area;
 use crate::camera::{CameraMode, Control, FaceLook, Flicker};
 use crate::export::usual_rate;
 use crate::port::Extras;
+use crate::ring::RingSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,6 +136,8 @@ pub enum Source {
 /// What the hotkeys do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Deed {
+    /// Calls the ring of actions around the pointer.
+    Ring,
     Picture,
     Video,
     Replay,
@@ -153,7 +156,8 @@ pub enum Deed {
 }
 
 impl Deed {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
+        Self::Ring,
         Self::Picture,
         Self::Video,
         Self::Replay,
@@ -171,6 +175,7 @@ impl Deed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hotkeys {
+    pub ring: String,
     pub picture: String,
     pub video: String,
     pub replay: String,
@@ -188,6 +193,8 @@ impl Default for Hotkeys {
     fn default() -> Self {
         let digit = |n: u8| format!("ctrl+shift+Digit{n}");
         Self {
+            // the key below Escape, whatever is written on it
+            ring: "alt+Backquote".to_owned(),
             picture: digit(1),
             video: digit(2),
             replay: digit(3),
@@ -206,6 +213,7 @@ impl Hotkeys {
     #[must_use]
     pub fn get(&self, deed: Deed) -> &str {
         match deed {
+            Deed::Ring => &self.ring,
             Deed::Picture => &self.picture,
             Deed::Video => &self.video,
             Deed::Replay => &self.replay,
@@ -233,6 +241,7 @@ impl Hotkeys {
             return Err(taken);
         }
         *match deed {
+            Deed::Ring => &mut self.ring,
             Deed::Picture => &mut self.picture,
             Deed::Video => &mut self.video,
             Deed::Replay => &mut self.replay,
@@ -564,10 +573,14 @@ pub struct Settings {
     /// Whether taking a picture and recording can be heard.
     pub sounds: bool,
     pub hotkeys: Hotkeys,
+    pub ring: RingSettings,
     /// Print Screen was taken from the system with the word of the person, and is given back when no hotkey needs it.
     pub took_print_screen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_region: Option<Region>,
+    /// What was recorded last, to be recorded once more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_recorded: Option<Region>,
 }
 
 /// What of the settings can be read. A value that means nothing to this version costs only itself, and not everything the person has
@@ -641,8 +654,10 @@ impl Default for Settings {
             open_at_login: false,
             sounds: true,
             hotkeys: Hotkeys::default(),
+            ring: RingSettings::default(),
             took_print_screen: false,
             last_region: None,
+            last_recorded: None,
         }
     }
 }

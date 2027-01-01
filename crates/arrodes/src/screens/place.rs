@@ -95,6 +95,11 @@ pub fn physical(monitor: &Monitor, length: Pixels) -> i32 {
     whole(f32::from(length) * monitor.scale)
 }
 
+/// The way from one place of the desktop to another, as the interface of `monitor` measures it.
+pub fn way(monitor: &Monitor, from: (i32, i32), to: (i32, i32)) -> Point<Pixels> {
+    point(px(float(to.0 - from.0) / monitor.scale), px(float(to.1 - from.1) / monitor.scale))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

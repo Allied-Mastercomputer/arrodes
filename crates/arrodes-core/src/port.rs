@@ -17,6 +17,7 @@ use crate::health::Health;
 use crate::part::Part;
 use crate::project::Project;
 use crate::repository::{LibraryRepository, SettingsRepository};
+use crate::ring::RingEars;
 use crate::settings::{Appearance, Deed, Held, Hotkeys, KeysLook, KeysPlace, KeysStyle, Language};
 use crate::steps::Action;
 
@@ -497,5 +498,6 @@ pub struct System {
     pub watcher: Arc<dyn Watcher>,
     pub files: Arc<dyn Files>,
     pub own_windows: Arc<dyn OwnWindows>,
+    pub ring: Arc<dyn RingEars>,
     pub speaker: Arc<dyn Speaker>,
 }

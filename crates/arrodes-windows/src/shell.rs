@@ -148,7 +148,8 @@ impl Shell for WindowsShell {
         }
         let mut refused = Vec::new();
         for deed in Deed::ALL {
-            if keys.get(deed).is_empty() {
+            // the ring is heard apart: its keys are held, and let go
+            if deed == Deed::Ring || keys.get(deed).is_empty() {
                 continue;
             }
             match keys.get(deed).parse::<HotKey>() {

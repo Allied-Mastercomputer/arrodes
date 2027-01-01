@@ -386,6 +386,7 @@ pub fn system(asked: &Arc<Asked>) -> System {
         watcher: pretend.clone(),
         files: pretend.clone(),
         own_windows: pretend.clone(),
+        ring: Arc::new(arrodes_core::ring::NoEars),
         speaker: pretend,
     }
 }

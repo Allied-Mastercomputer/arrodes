@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrodes_core::port::Call;
+use arrodes_core::ring::Beck;
 use arrodes_core::settings::{AfterPicture, Settings, Source};
 use gpui_kit::component::WindowExt;
 use gpui_kit::{Bounds, Decorations, Modifiers, MouseButton, TestAppContext, Tiling, VisualTestContext};
@@ -88,6 +89,18 @@ impl<'a> User<'a> {
         }
     }
 
+    /// The hand does something with the ring.
+    pub fn beckons(&mut self, beck: Beck) {
+        self.machine.beckons(beck);
+        self.settle();
+    }
+
+    /// The ring as it is called from a place, some time ago.
+    pub fn calls_the_ring(&mut self, at: (i32, i32), since: Instant) {
+        self.waits(2);
+        self.beckons(Beck::Called { at, since });
+    }
+
     /// A hotkey or the tray menu.
     pub fn calls(&mut self, call: Call) {
         self.tray.call(call);
@@ -97,7 +110,10 @@ impl<'a> User<'a> {
     /// The windows, and in place of the one for all files each file that is open in it.
     pub fn windows(&mut self) -> BTreeSet<String> {
         self.desk.read_with(self.cx, |desk, cx| {
-            let slots = desk.windows.keys().filter(|slot| **slot != Slot::Files).copied();
+            // the ring has its windows all the time; it is there when it is seen
+            let called = desk.ring.read(cx).shown.map(|shown| Slot::Ring(shown.monitor.id));
+            let seen = |slot: &&Slot| !matches!(slot, Slot::Ring(_)) || called == Some(**slot);
+            let slots = desk.windows.keys().filter(|slot| **slot != Slot::Files).filter(seen).copied();
             slots.chain(desk.tabs(cx)).map(|slot| format!("{slot:?}")).collect()
         })
     }

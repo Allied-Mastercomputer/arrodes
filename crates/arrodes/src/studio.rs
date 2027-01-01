@@ -24,6 +24,7 @@ use arrodes_core::port::{
     Shot, Speaker, System, Take, TrayMenus, TrayState, POLL,
 };
 use arrodes_core::project::{Event, Happening, Project, CAMERA, EVENTS, MICROPHONE, SCREEN, SYSTEM};
+use arrodes_core::ring::{Beck, RingEar};
 use arrodes_core::session::{Effect, Session};
 use arrodes_core::settings::{hotkey_text, AfterPicture, AppSound, Deed, Held, Hotkeys, Naming, Settings, Source};
 use arrodes_core::steps::{Action, Steps};
@@ -192,6 +193,8 @@ pub enum StudioEvent {
     OpenRequested,
     LibraryRequested,
     SettingsRequested,
+    /// The ring was called, or something was done with it.
+    Beck(Beck),
     /// The sheet with all keys.
     ShortcutsRequested,
     /// The system opens these with the app.
@@ -341,6 +344,8 @@ pub struct Studio {
     target: Target,
     /// While a new hotkey is being typed, the old ones do nothing.
     typing_hotkey: bool,
+    /// Hears the keys of the ring.
+    ring_ear: Option<(Box<dyn RingEar>, Task<()>)>,
     /// What the tray offers now.
     menus: TrayMenus,
     /// The files that were given a name in this run, so that no two get the same one.
@@ -414,6 +419,7 @@ impl Studio {
             front: None,
             target: Target::default(),
             typing_hotkey: false,
+            ring_ear: None,
             menus: TrayMenus::default(),
             promised: RefCell::default(),
             copies: Turns::default(),
@@ -432,7 +438,7 @@ impl Studio {
             marked: HashMap::new(),
             _poll: poll,
         };
-        studio.set_hotkeys();
+        studio.set_hotkeys(cx);
         if studio.settings.open_at_login {
             // the system knows a program by its place, and a new version may lie in another one
             let set = studio.shell.set_open_at_login(true);
@@ -694,6 +700,12 @@ impl Studio {
         if let Some(desktop) = around(&self.system.screen.monitors()) {
             self.shoot(desktop, cx);
         }
+    }
+
+    /// All of one monitor.
+    pub fn capture_monitor(&mut self, area: Area, cx: &mut Context<'_, Self>) {
+        self.front = self.system.screen.front_title();
+        self.shoot(area, cx);
     }
 
     pub fn capture_last_region(&mut self, cx: &mut Context<'_, Self>) {
@@ -1214,6 +1226,9 @@ impl Studio {
 
     fn open_take(&mut self, cx: &mut Context<'_, Self>) {
         let Some(mut plan) = self.recording.plan.clone() else { return };
+        let region = plan.app.is_none() && self.recording.browser.is_none();
+        self.settings.last_recorded = region.then(|| plan.area.into());
+        self.save_settings(cx);
         // both can be changed in the bar until the start
         (plan.extras, plan.fps) = (self.settings.extras(), self.settings.fps);
         plan.video_bps = health::bits_per_second(plan.area.width, plan.area.height, plan.fps);
@@ -2019,8 +2034,9 @@ impl Studio {
     }
 
     /// Hands the hotkeys to the system. Print Screen goes back to it when no hotkey needs the key any more.
-    fn set_hotkeys(&mut self) {
+    fn set_hotkeys(&mut self, cx: &mut Context<'_, Self>) {
         self.refused = self.shell.set_hotkeys(&self.settings.hotkeys);
+        self.hear_ring(cx);
         let needed = self.settings.hotkeys.need_print_screen();
         if self.settings.took_print_screen && !needed && self.shell.take_print_screen(false).is_ok() {
             self.settings.took_print_screen = false;
@@ -2034,7 +2050,7 @@ impl Studio {
             Ok(()) => self.settings.took_print_screen = take,
             Err(error) => cx.emit(StudioEvent::Notice(Notice::Failed(error.to_string()))),
         }
-        self.set_hotkeys();
+        self.set_hotkeys(cx);
         self.save_settings(cx);
         cx.emit(StudioEvent::SettingsChanged);
     }
@@ -2048,7 +2064,7 @@ impl Studio {
     /// Gives a deed new keys. The deed that already has them is returned, and then nothing changes.
     pub fn set_hotkey(&mut self, deed: Deed, keys: String, cx: &mut Context<'_, Self>) -> Result<(), Deed> {
         self.settings.hotkeys.set(deed, keys)?;
-        self.set_hotkeys();
+        self.set_hotkeys(cx);
         self.show_menus(cx);
         self.save_settings(cx);
         cx.emit(StudioEvent::SettingsChanged);
@@ -2062,7 +2078,7 @@ impl Studio {
     /// Every hotkey as it was when the app was new.
     pub fn reset_hotkeys(&mut self, cx: &mut Context<'_, Self>) {
         self.settings.hotkeys = Hotkeys::default();
-        self.set_hotkeys();
+        self.set_hotkeys(cx);
         self.show_menus(cx);
         self.save_settings(cx);
         cx.emit(StudioEvent::SettingsChanged);
@@ -2073,10 +2089,57 @@ impl Studio {
         self.typing_hotkey
     }
 
-    pub fn set_typing_hotkey(&mut self, typing: bool) {
+    pub fn set_typing_hotkey(&mut self, typing: bool, cx: &mut Context<'_, Self>) {
         if self.typing_hotkey != typing {
             self.typing_hotkey = typing;
             self.shell.rest_hotkeys(typing);
+            self.hear_ring(cx);
+        }
+    }
+
+    /// Listens for the keys of the ring, as the settings have them now. Not while new keys are typed: they may be the same.
+    fn hear_ring(&mut self, cx: &mut Context<'_, Self>) {
+        self.ring_ear = None;
+        self.refused.retain(|deed| *deed != Deed::Ring);
+        let keys = self.settings.hotkeys.ring.clone();
+        if self.typing_hotkey || !self.settings.ring.on || keys.is_empty() || !self.system.ring.hears() {
+            return;
+        }
+        let (told, mut becks) = futures_channel::mpsc::unbounded();
+        let ear = self.system.ring.listen(
+            &keys,
+            Box::new(move |beck| {
+                let _ = told.unbounded_send(beck);
+            }),
+        );
+        match ear {
+            Ok(ear) => {
+                let following = cx.spawn(async move |this, cx| {
+                    while let Some(beck) = futures_util::StreamExt::next(&mut becks).await {
+                        if this.update(cx, |_, cx| cx.emit(StudioEvent::Beck(beck))).is_err() {
+                            break;
+                        }
+                    }
+                });
+                self.ring_ear = Some((ear, following));
+            }
+            Err(error) => {
+                tracing::warn!("the ring cannot be called: {error}");
+                self.refused.push(Deed::Ring);
+            }
+        }
+    }
+
+    /// Whether the ring can be called with its keys.
+    #[must_use]
+    pub fn hears_ring(&self) -> bool {
+        self.ring_ear.is_some()
+    }
+
+    /// The ring is gone, and its keys belong to the others again.
+    pub fn rest_ring(&self) {
+        if let Some((ear, _)) = &self.ring_ear {
+            ear.rest();
         }
     }
 
@@ -2196,6 +2259,8 @@ impl Studio {
             return;
         }
         match deed {
+            // it is heard apart
+            Deed::Ring => {}
             Deed::Picture => self.begin(Purpose::Picture, cx),
             Deed::Video if !self.recording.session.is_idle() => self.stop_recording(cx),
             Deed::Video if self.recording.plan.is_some() => self.start_recording(cx),

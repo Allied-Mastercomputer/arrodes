@@ -30,6 +30,7 @@ fn named(deed: Deed) -> (&'static str, &'static str) {
         Deed::Draw => ("draw", "Draw on the screen"),
         Deed::Mark => ("mark", "Mark this moment"),
         Deed::Steps => ("steps", "Record what is done step by step, or end that"),
+        Deed::Ring => ("ring", "Call the ring"),
         Deed::Open => ("open", "Open the main window"),
     }
 }
@@ -194,7 +195,7 @@ impl Shell for LinuxShell {
         let shortcuts = Deed::ALL
             .into_iter()
             // a deed without a hotkey is left out
-            .filter(|deed| !keys.get(*deed).is_empty())
+            .filter(|deed| *deed != Deed::Ring && !keys.get(*deed).is_empty())
             .map(|deed| {
                 let (id, what) = named(deed);
                 let wanted = trigger(keys.get(deed));

@@ -29,6 +29,7 @@ mod pin;
 mod place;
 mod play;
 mod preferences;
+mod ring;
 mod say;
 mod shortcuts;
 mod stack;

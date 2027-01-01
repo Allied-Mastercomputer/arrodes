@@ -88,7 +88,7 @@ impl PreferencesScreen {
         })
         .detach();
         let focus = cx.focus_handle();
-        cx.on_release(|screen, cx| screen.studio.update(cx, |studio, _| studio.set_typing_hotkey(false))).detach();
+        cx.on_release(|screen, cx| screen.studio.update(cx, |studio, cx| studio.set_typing_hotkey(false, cx))).detach();
         let system = studio.read(cx).system().clone();
         // asking what is plugged in may take a moment
         let job = cx.background_executor().spawn(async move {
@@ -138,7 +138,7 @@ impl PreferencesScreen {
 
     fn await_keys(&mut self, deed: Option<Deed>, cx: &mut Context<'_, Self>) {
         (self.typing, self.unfit, self.held) = (deed, false, Held::default());
-        self.studio.update(cx, |studio, _| studio.set_typing_hotkey(deed.is_some()));
+        self.studio.update(cx, |studio, cx| studio.set_typing_hotkey(deed.is_some(), cx));
         cx.notify();
     }
 

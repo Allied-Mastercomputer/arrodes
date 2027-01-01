@@ -94,7 +94,8 @@ impl Render for ShortcutsScreen {
         let d = &look.density;
         let words = self.studio.read(cx).words();
         let column = || div().flex().flex_1().flex_col().min_w_0().gap(d.region_gap);
-        let everywhere = [Deed::Picture, Deed::Video, Deed::Replay, Deed::LastRegion, Deed::Steps, Deed::Open];
+        let everywhere =
+            [Deed::Ring, Deed::Picture, Deed::Video, Deed::Replay, Deed::LastRegion, Deed::Steps, Deed::Open];
         let recording = [Deed::Pause, Deed::Draw, Deed::Mark, Deed::HideKeys];
         let left = column()
             .child(self.deeds(words.everywhere(), &everywhere, words, cx))

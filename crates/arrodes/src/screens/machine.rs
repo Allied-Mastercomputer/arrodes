@@ -29,6 +29,7 @@ use arrodes_core::port::{
 };
 use arrodes_core::project::{Project, SCREEN};
 use arrodes_core::repository::LibraryRepository;
+use arrodes_core::ring::{Beck, RingEar, RingEars};
 use arrodes_core::settings::{Deed, Held, Hotkeys};
 use arrodes_core::steps::Action;
 
@@ -39,6 +40,8 @@ type Tell = Box<dyn Fn(Action) + Send>;
 /// What can go wrong with it.
 #[derive(Default)]
 pub struct Faults {
+    /// Another program has the keys of the ring.
+    pub ring_taken: AtomicBool,
     pub no_microphone: AtomicBool,
     pub disk_full: AtomicBool,
     pub no_recording: AtomicBool,
@@ -50,12 +53,18 @@ pub struct Faults {
     pub no_hooks: AtomicBool,
 }
 
+type Beckon = Box<dyn Fn(Beck) + Send>;
+
 #[derive(Default)]
 pub struct Machine {
     did: Mutex<Vec<String>>,
     tell: Mutex<Option<Tell>>,
     /// What another program has put on the clipboard, and how often.
     pub copied_elsewhere: Mutex<(u32, Option<Bitmap>)>,
+    /// Who wants to hear the keys of the ring.
+    beckon: Mutex<Option<Beckon>>,
+    /// Whether the ring can be called here. Its windows are there all the time, which most tests know nothing of.
+    pub rings: AtomicBool,
     pub faults: Faults,
     /// How a running recording is doing.
     pub health: Mutex<Health>,
@@ -119,6 +128,11 @@ impl Machine {
     }
 
     /// The person does something in another program.
+    /// The hand does something with the ring.
+    pub fn beckons(&self, beck: Beck) {
+        self.beckon.lock().unwrap().as_ref().expect("nobody hears the ring")(beck);
+    }
+
     pub fn elsewhere(&self, action: Action) {
         if let Some(tell) = &*self.tell.lock().unwrap() {
             tell(action);
@@ -165,6 +179,7 @@ impl Machine {
             watcher: all.clone(),
             files: all.clone(),
             own_windows: all.clone(),
+            ring: all.clone(),
             speaker: all,
         }
     }
@@ -547,6 +562,29 @@ impl Films for Parts {
         let (quality, seconds) = (plan.quality, plan.cut.length().as_secs());
         self.0.note(format!("export {}p {} fps {seconds} s", quality.max_height, quality.fps));
         self.0.write(to)
+    }
+}
+
+impl RingEars for Parts {
+    fn listen(&self, keys: &str, tell: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>> {
+        if is(&self.0.faults.ring_taken) {
+            return Err(PortError::failed("the ring", "another program has its keys"));
+        }
+        assert_ne!(keys, "");
+        *self.0.beckon.lock().unwrap() = Some(tell);
+        Ok(Box::new(Listening(self.0.clone())))
+    }
+
+    fn hears(&self) -> bool {
+        is(&self.0.rings)
+    }
+}
+
+struct Listening(Arc<Machine>);
+
+impl RingEar for Listening {
+    fn rest(&self) {
+        self.0.note("the ring rests");
     }
 }
 

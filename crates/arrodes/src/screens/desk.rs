@@ -39,6 +39,7 @@ use super::live::{LiveBar, LiveScreen};
 use super::pick::{self, PickScreen};
 use super::pin::{PinEvent, PinScreen};
 use super::preferences::{gigabytes, Page};
+use super::ring::Ring;
 use super::say::{Said, SayScreen};
 use super::shortcuts::{ShortcutsEvent, ShortcutsScreen};
 use super::steps::StepsScreen;
@@ -167,6 +168,8 @@ enum Slot {
     Live,
     LiveBar,
     Pick(u64),
+    /// The ring of actions, unseen until it is called, on each monitor.
+    Ring(u64),
 }
 
 /// The monitor on which most of an area lies.
@@ -200,6 +203,7 @@ pub struct Desk {
     another: bool,
     /// The video in the window of a finished one.
     done: Option<PathBuf>,
+    ring: Entity<Ring>,
     /// The next picture belongs to this drawing.
     adding: Option<u64>,
     /// Counts the windows that can stand beside each other.
@@ -264,6 +268,7 @@ impl Desk {
             taking: false,
             another: false,
             done: None,
+            ring: cx.new(|_| Ring::default()),
             adding: None,
             count: 0,
             say: None,
@@ -296,6 +301,7 @@ impl Desk {
         })
         .detach();
         desk.follow_appearance(cx);
+        Self::ready_rings_later(cx);
         let moves = desk.studio.read(cx).system().own_windows.wants_motion();
         cx.set_reduce_motion(!moves);
         let (title, early) =
@@ -344,7 +350,11 @@ impl Desk {
             StudioEvent::ReadyToEdit(folder) => self.open_editor(folder.clone(), cx),
             StudioEvent::ReplaySaved(path) => self.open_replay(path.clone(), Made::Moments, cx),
             StudioEvent::Rescued(path) => self.open_replay(path.clone(), Made::Rescued, cx),
-            StudioEvent::SettingsChanged => self.follow_appearance(cx),
+            StudioEvent::Beck(beck) => self.beckon(*beck, cx),
+            StudioEvent::SettingsChanged => {
+                self.follow_appearance(cx);
+                self.ready_rings(cx);
+            }
             StudioEvent::OpenRequested => {
                 // while a recording runs its bar is what the person looks for, not the window that begins one
                 let runs = self.studio.read(cx).session().recorded(Instant::now()).is_some();
@@ -582,7 +592,10 @@ impl Desk {
                             tell_opened(slot, window, asked, cx);
                             desk.windows.insert(slot, window);
                             desk.shade_bar(window, cx);
-                            if veils {
+                            if matches!(slot, Slot::Ring(_)) {
+                                // nobody has called it yet
+                                desk.veiled.remove(&slot);
+                            } else if veils {
                                 desk.unveil_once_drawn(slot, window, covered.map(|monitor| monitor.area), cx);
                             } else {
                                 desk.replace_leaving(slot, cx);
@@ -1999,6 +2012,7 @@ impl Desk {
     }
 }
 
+mod ring;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -21,6 +21,7 @@ mod raw;
 mod record;
 mod replay;
 mod rights;
+mod ring;
 mod screen;
 mod shell;
 mod sound;
@@ -142,6 +143,7 @@ pub fn system() -> System {
         watcher: Arc::new(watch::HookWatcher),
         files: Arc::new(files::Explorer { writer }),
         own_windows: Arc::new(window::AppWindows),
+        ring: Arc::new(ring::HookEars),
         speaker: Arc::new(speaker::SystemSpeaker),
     }
 }

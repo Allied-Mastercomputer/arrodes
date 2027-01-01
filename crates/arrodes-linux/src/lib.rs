@@ -37,6 +37,7 @@ use arrodes_common::easel::Pen;
 use arrodes_common::{Folders, SettingsFile, TabRecorder};
 use arrodes_core::capability::{Capabilities, Support};
 use arrodes_core::port::{OwnWindows, System};
+use arrodes_core::ring::NoEars;
 use wayland_client::Connection;
 
 /// The name of the compositor, once the windows go through `XWayland`.
@@ -177,6 +178,7 @@ pub fn system() -> System {
         watcher: Arc::new(watch::DeviceWatcher),
         files: Arc::new(files::Desktop { writer }),
         own_windows: own_windows(),
+        ring: Arc::new(NoEars),
         speaker: Arc::new(speaker::SystemSpeaker),
     }
 }

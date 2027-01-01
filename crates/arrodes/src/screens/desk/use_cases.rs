@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use arrodes_core::camera::FaceShape;
 use arrodes_core::health::Health;
 use arrodes_core::port::Call;
+use arrodes_core::ring::{Beck, RingDeed, RingKey};
 use arrodes_core::settings::{AfterPicture, Held, Source};
 use arrodes_core::steps::Action;
 use gpui_kit::TestAppContext;
@@ -1539,7 +1540,7 @@ fn every_hotkey_gets_new_keys(cx: &mut TestAppContext) {
     user.presses(Slot::Home, "Settings");
     user.presses(Slot::Home, "Shortcuts");
     let old: Vec<String> = user.studio.read_with(user.cx, |studio, _| {
-        Deed::ALL[..5].iter().map(|deed| hotkey_text(studio.settings().hotkeys.get(*deed))).collect()
+        Deed::ALL[1..6].iter().map(|deed| hotkey_text(studio.settings().hotkeys.get(*deed))).collect()
     });
     for (keys, new) in old.iter().zip(["ctrl-alt-a", "ctrl-alt-b", "ctrl-alt-c", "ctrl-alt-d", "f9"]) {
         user.presses(Slot::Home, keys);
@@ -3753,4 +3754,87 @@ fn every_control_is_pressed_by_some_use_case() {
         }
     }
     assert!(missing.is_empty(), "no use case presses {missing:#?}");
+}
+
+fn with_a_ring(machine: &crate::screens::machine::Machine, _: &crate::screens::machine::Tray) {
+    machine.rings.store(true, Ordering::Relaxed);
+}
+
+/// Flicked, pressed, steered with the keys, and put away: the ring does what was meant, and the keys rest afterwards.
+#[gpui_kit::test]
+fn the_ring_is_called_and_used(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-ring", cx, with_a_ring);
+    let now = Instant::now();
+    let later = |millis: u64| now + arrodes_core::project::time(millis);
+    // a flick upwards takes a picture, however far it goes, and no ring is left
+    user.calls_the_ring((600, 400), now);
+    user.sees(&["Home", "Ring(1)"]);
+    user.machine.did();
+    user.beckons(Beck::LetGo { at: (604, 20), since: later(60) });
+    user.sees(&["Home", "Pick(1)"]);
+    user.got(&["the ring rests"]);
+    user.types(PICK, "escape");
+    // pressed and let go at once it stays, and a number does the rest
+    user.calls_the_ring((600, 400), now);
+    user.beckons(Beck::LetGo { at: (601, 401), since: later(90) });
+    user.sees(&["Home", "Ring(1)"]);
+    user.beckons(Beck::Key(RingKey::Number(1)));
+    user.sees(&["Home", "Pick(1)"]);
+    user.types(PICK, "escape");
+    // held and let go in the middle nothing comes of it
+    user.calls_the_ring((600, 400), now);
+    user.beckons(Beck::LetGo { at: (601, 401), since: later(900) });
+    user.sees(&["Home"]);
+    // round it with the arrows, and out with Escape
+    user.calls_the_ring((600, 400), now);
+    user.beckons(Beck::Key(RingKey::Forward));
+    user.beckons(Beck::Key(RingKey::Forward));
+    let pointed = user.desk.read_with(user.cx, |desk, cx| desk.ring.read(cx).shown.and_then(|shown| shown.pointed));
+    assert_eq!(pointed, Some(1));
+    user.beckons(Beck::Key(RingKey::Escape));
+    user.sees(&["Home"]);
+    // a press beside it puts it away as well
+    user.calls_the_ring((600, 400), now);
+    user.beckons(Beck::LetGo { at: (600, 400), since: later(50) });
+    user.beckons(Beck::Pressed((100, 100)));
+    user.sees(&["Home"]);
+    let calls = user.studio.read_with(user.cx, |studio, _| studio.settings().ring.calls);
+    assert_eq!(calls, 5, "it has told how it is used often enough");
+}
+
+/// Its first five calls tell how it is used, and while something is recorded it steers the recording.
+#[gpui_kit::test]
+fn the_ring_steers_a_recording(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-ring-live", cx, with_a_ring);
+    let now = Instant::now();
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.calls_the_ring((600, 400), now);
+    user.presses(Slot::Ring(1), "Mark this moment");
+    user.sees(&["Bar", "Frame"]);
+    assert_eq!(user.studio.read_with(user.cx, |studio, _| studio.marks()), 1);
+    user.calls_the_ring((600, 400), now);
+    user.beckons(Beck::Key(RingKey::Number(1)));
+    user.sees(&["Done", "Home"]);
+    // and what was recorded is recorded again, without choosing it anew
+    let deeds = vec![RingDeed::Again, RingDeed::Library];
+    user.studio.update(user.cx, |studio, cx| studio.change_settings(|settings| settings.ring.deeds = deeds, cx));
+    user.calls_the_ring((600, 400), now);
+    user.beckons(Beck::Key(RingKey::Number(1)));
+    let area =
+        user.studio.read_with(user.cx, |studio, _| studio.plan().map(|plan| (plan.area.width, plan.area.height)));
+    assert_eq!(area, Some((400, 300)));
+}
+
+/// Another program has the keys: the settings say so, and nothing else goes wrong.
+#[gpui_kit::test]
+fn the_keys_of_the_ring_may_be_taken(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-ring-taken", cx, |machine, tray| {
+        with_a_ring(machine, tray);
+        machine.faults.ring_taken.store(true, Ordering::Relaxed);
+    });
+    user.waits(2);
+    user.sees(&["Home"]);
+    assert!(user.studio.read_with(user.cx, |studio, _| studio.refused_hotkeys().contains(&Deed::Ring)));
 }

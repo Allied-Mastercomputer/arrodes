@@ -24,6 +24,7 @@ pub mod project;
 pub mod queue;
 pub mod repository;
 pub mod reshape;
+pub mod ring;
 pub mod session;
 pub mod settings;
 pub mod sound;
