@@ -1,8 +1,8 @@
 //! The panel at the right of the drawing: the sheet with its pictures, and the marks as layers.
 
 use allied_gpui::{
-    Button, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow, PanelSide, Segmented,
-    Styling, Switch, Tabs, Tone, WindowPanel,
+    Button, Field, FloatingCard, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow, PanelSide,
+    Segmented, Styling, Switch, Tabs, Tone, WindowPanel,
 };
 use arrodes_core::drawing::align::Edge;
 use arrodes_core::drawing::join::{Order, Way};
@@ -12,8 +12,8 @@ use arrodes_core::drawing::work::Ground;
 use arrodes_core::reshape::Block;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    div, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    div, AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use kurbo::Size;
 
@@ -158,7 +158,31 @@ impl DrawScreen {
         );
     }
 
+    /// The panel beside the drawing.
     pub(super) fn side_panel(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> WindowPanel {
+        let [tabs, content] = self.panel_parts(words, window, cx);
+        WindowPanel::new(PanelSide::End).child(tabs).child(content)
+    }
+
+    /// The same over the drawing, where a panel would leave it no room.
+    pub(super) fn panel_card(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> FloatingCard {
+        let look = Look::of(cx).clone();
+        let [tabs, content] = self.panel_parts(words, window, cx);
+        let close = act(cx, |screen: &mut Self, _, cx| {
+            screen.panel = false;
+            cx.notify();
+        });
+        let parts = div()
+            .flex()
+            .flex_col()
+            .max_h(self.room.size.height * 0.75)
+            .gap(look.density.section_gap)
+            .child(tabs)
+            .child(content);
+        FloatingCard::new(words.arrange(), "").on_close(words.close(), close).child(parts)
+    }
+
+    fn panel_parts(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> [AnyElement; 2] {
         let tabs = Tabs::new(
             "panel-tab",
             [words.sheet(), words.layers()],
@@ -173,7 +197,7 @@ impl DrawScreen {
         } else {
             self.sheet_page(words, window, cx).into_any_element()
         };
-        WindowPanel::new(PanelSide::End).child(tabs).child(content)
+        [tabs.into_any_element(), content]
     }
 
     fn layer_list(&self, words: Words, cx: &Context<'_, Self>) -> impl IntoElement {

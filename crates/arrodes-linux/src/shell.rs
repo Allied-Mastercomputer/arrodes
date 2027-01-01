@@ -13,7 +13,7 @@ use ashpd::desktop::CreateSessionOptions;
 use futures_channel::oneshot;
 use futures_util::StreamExt;
 use ksni::blocking::{Handle, TrayMethods};
-use ksni::menu::StandardItem;
+use ksni::menu::{CheckmarkItem, StandardItem};
 use ksni::{Icon, MenuItem};
 
 use crate::portal::APP_ID;
@@ -148,6 +148,17 @@ impl ksni::Tray for Tray {
                 let call = *call;
                 MenuItem::from(StandardItem {
                     label: text.clone(),
+                    activate: Box::new(move |tray: &mut Self| {
+                        let _ = tray.calls.send(call);
+                    }),
+                    ..Default::default()
+                })
+            }
+            TrayLine::Flag { text, on, call } => {
+                let call = *call;
+                MenuItem::from(CheckmarkItem {
+                    label: text.clone(),
+                    checked: *on,
                     activate: Box::new(move |tray: &mut Self| {
                         let _ = tray.calls.send(call);
                     }),

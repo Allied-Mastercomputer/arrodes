@@ -267,7 +267,9 @@ impl DrawScreen {
             crop_of: None,
             ratio: 0,
             rulers: false,
-            panel: join || work.is_sheet(),
+            // where it is narrow it would lie over the sheet
+            panel: join
+                || work.is_sheet() && window.viewport_size().width >= Look::of(cx).part.window_page_width * WIDE,
             layers: false,
             space: false,
             kept: Vec::new(),
@@ -374,6 +376,12 @@ impl DrawScreen {
     /// Finds the view for the room there is. Over the desktop a picture lies exactly where it was taken.
     /// Whether everything about a mark stands beside the drawing. The room for the drawing cannot tell: the panel takes a part of
     /// it, and would go as soon as it has come.
+    /// Opens the panel, for its picture.
+    #[cfg(test)]
+    pub(super) const fn show_panel(&mut self) {
+        self.panel = true;
+    }
+
     fn has_panel_room(&self) -> bool {
         self.whole >= self.wide
     }

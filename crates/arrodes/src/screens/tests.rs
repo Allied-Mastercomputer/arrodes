@@ -274,6 +274,14 @@ fn draw_all(album: &mut Album) {
         cx.new(|cx| draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx))
     });
     let s = studio.clone();
+    album.take("03-draw-narrowest-panel", size(page_size.width * 0.8, page_size.height), |window, cx| {
+        cx.new(|cx| {
+            let mut screen = draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx);
+            screen.show_panel();
+            screen
+        })
+    });
+    let s = studio.clone();
     album.take("03-draw-narrow", page_size, |window, cx| {
         cx.new(|cx| {
             let mut screen = draw::DrawScreen::new(s, work(), draw::Place::Window, false, window, cx);
@@ -378,8 +386,12 @@ fn draw_all(album: &mut Album) {
     album.take("08-steps", page_size, |window, cx| cx.new(|cx| steps::StepsScreen::new(s, window, cx)));
     let s = studio.clone();
     album.take("04-notice", page_size, |window, cx| {
-        let told =
-            card::Told { title: "That did not work".into(), lines: vec!["The disk is full".into()], folder: true };
+        let told = card::Told {
+            title: "That did not work".into(),
+            lines: vec!["The disk is full".into()],
+            folder: true,
+            keys: false,
+        };
         let told = cx.new(|_| told);
         cx.new(|cx| card::NoticeCard::new(s, told, MONITOR, window, cx))
     });
@@ -388,6 +400,7 @@ fn draw_all(album: &mut Album) {
         (preferences::Page::General, "11-settings-general"),
         (preferences::Page::Look, "11-settings-look"),
         (preferences::Page::Camera, "11-settings-camera"),
+        (preferences::Page::Ring, "11-settings-ring"),
         (preferences::Page::Hotkeys, "11-settings-keys"),
         (preferences::Page::Files, "11-settings-files"),
     ];

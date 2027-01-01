@@ -39,6 +39,8 @@ pub enum HomeEvent {
     Choose(Source),
     /// Set the camera up.
     Camera,
+    /// Show how the ring is used.
+    Lesson,
     /// The sheet with all keys.
     Shortcuts,
     /// The window goes first: it would stand in the way of what is captured.
@@ -174,7 +176,13 @@ impl HomeScreen {
         })
         .detach();
         let preferences = cx.new(|cx| PreferencesScreen::new(studio.clone(), Page::General, cx));
-        cx.subscribe(&preferences, |_, _, PreferencesEvent::Camera, cx| cx.emit(HomeEvent::Camera)).detach();
+        cx.subscribe(&preferences, |_, _, event: &PreferencesEvent, cx| {
+            cx.emit(match event {
+                PreferencesEvent::Camera => HomeEvent::Camera,
+                PreferencesEvent::Lesson => HomeEvent::Lesson,
+            });
+        })
+        .detach();
         let moments = cx.new(|cx| MomentsScreen::new(studio.clone(), cx));
         let focus = cx.focus_handle();
         let mut screen = Self {

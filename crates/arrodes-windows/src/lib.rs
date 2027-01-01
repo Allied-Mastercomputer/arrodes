@@ -114,6 +114,9 @@ pub fn system() -> System {
         Arc::new(films::MediaFoundation { writer: writer.clone() }),
         Arc::new(Folders),
     );
+    if let Some(name) = ring::name_below_escape() {
+        arrodes_core::settings::name_key_below_escape(name);
+    }
     System {
         capabilities: Capabilities {
             window_capture: Support::Ready,

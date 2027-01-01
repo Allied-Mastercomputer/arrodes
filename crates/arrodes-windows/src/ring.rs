@@ -1,5 +1,6 @@
 //! The keys of the ring. The system tells of the call, as of every hotkey, but on a thread of its own, so that nothing stands in the
-//! way. Only from then on, and until the ring is gone, the keyboard and the mouse are listened to.
+//! way. Only from then on, and until the ring is gone, the keyboard and the mouse are listened to; the mouse always, if its side button
+//! calls as well.
 
 use std::cell::RefCell;
 use std::sync::mpsc;
@@ -14,28 +15,44 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MapVirtualKeyW, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT, INPUT_0,
-    INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
-    VK_UP,
+    GetAsyncKeyState, GetKeyboardLayout, MapVirtualKeyW, RegisterHotKey, SendInput, UnregisterHotKey,
+    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LBUTTON, VK_LCONTROL, VK_LEFT,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetCursorPos, GetMessageW, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER,
-    WM_XBUTTONDOWN,
+    CallNextHookEx, GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, PostThreadMessageW, SetTimer,
+    SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
+    WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 /// The only hotkey of its thread.
 const CALL: i32 = 1;
 /// Told to the thread: the ring is gone.
 const REST: u32 = WM_APP + 1;
+/// Told to the thread by its own hook, which has to be quick: the side button went down, is held, or was only clicked.
+const WAIT: u32 = WM_APP + 2;
+const HELD: u32 = WM_APP + 3;
+const CLICKED: u32 = WM_APP + 4;
+/// Told to the thread: call the ring, though no key was pressed.
+const CALLED: u32 = WM_APP + 5;
+/// How long the side button is held before it calls, in milliseconds. A shorter press stays what it was for the program below.
+const HOLD: u32 = 150;
+/// Moving as far as this while it is down calls sooner; less than that is a hand that trembles.
+const TREMBLE: i32 = 8;
+/// Stands in the clicks that are given back, so that they are not taken again.
+const GIVEN_BACK: usize = 0x4152_524f;
 /// A key that no keyboard has and no program knows.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xff);
 /// How often it is looked whether the keys are still held. The hooks tell it sooner, but not while a program with more rights is in
 /// front, and Windows takes them away from a machine that is too busy.
 const LOOK: u32 = 15;
+/// The same for a ring that stays: whether another program came to the front, or the mouse was pressed where no hook was
+/// told of it.
+const WATCH: u32 = 30;
 /// The keys of the ring as hotkeys, for a program whose keys no hook is told of. Windows then only passes those on that are pressed
 /// together with Alt, so they work as long as the call is held. They follow after [`CALL`].
 const ASIDE: i32 = 100;
@@ -63,7 +80,7 @@ thread_local! {
 
 struct Ear {
     tell: Box<dyn Fn(Beck) + Send>,
-    /// The key that calls, and those held with it.
+    /// The key that calls, and those held with it; 0 when only the mouse calls.
     key: u32,
     with: Modifiers,
     held: bool,
@@ -75,23 +92,51 @@ struct Ear {
     aside: bool,
     /// Looks whether the keys are held.
     clock: usize,
+    /// The window that was in front when the ring was called.
+    front: isize,
+    side: Side,
+}
+
+/// The side button of the mouse.
+#[derive(Default)]
+struct Side {
+    /// Listens for as long as it may call.
+    hook: Option<HHOOK>,
+    /// Went down and may become a call: which of the two, and where.
+    waits: Option<(u32, (i32, i32))>,
+    /// It called, and is still down.
+    called: bool,
+    clock: usize,
 }
 
 pub struct HookEars;
 
 impl RingEars for HookEars {
-    fn listen(&self, keys: &str, tell: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>> {
+    fn listen(&self, keys: &str, side: bool, tell: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>> {
         let failed = |why: String| PortError::Failed { what: "the keys of the ring", why };
-        let hotkey: HotKey =
-            keys.parse().map_err(|e: global_hotkey::hotkey::HotKeyParseError| failed(e.to_string()))?;
-        let key = key_of(hotkey.key).ok_or_else(|| failed(format!("{keys} is not known")))?;
+        let key = if keys.is_empty() {
+            None
+        } else {
+            let hotkey: HotKey =
+                keys.parse().map_err(|e: global_hotkey::hotkey::HotKeyParseError| failed(e.to_string()))?;
+            let key = key_of(hotkey.key).ok_or_else(|| failed(format!("{keys} is not known")))?;
+            Some((key, hotkey.mods))
+        };
         let (ready, started) = mpsc::channel();
-        let thread = std::thread::spawn(move || listen(key, hotkey.mods, tell, &ready));
+        let thread = std::thread::spawn(move || listen(key, side, tell, &ready));
         let thread_id = started
             .recv()
             .map_err(|_| failed("the listener ended early".into()))?
             .map_err(|e: windows::core::Error| failed(e.to_string()))?;
         Ok(Box::new(Listening { thread_id, thread: Some(thread) }))
+    }
+
+    fn suits(&self, keys: &str) -> bool {
+        const JAPANESE: usize = 0x11;
+        // SAFETY: the call only reads the layout of this thread.
+        let layout = unsafe { GetKeyboardLayout(0) };
+        // there these keys turn the input method on and off
+        keys != "alt+Backquote" || layout.0 as usize & 0x3ff != JAPANESE
     }
 }
 
@@ -101,6 +146,11 @@ struct Listening {
 }
 
 impl RingEar for Listening {
+    fn call(&self) {
+        // SAFETY: the message only reaches our own thread.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, CALLED, WPARAM(0), LPARAM(0)) };
+    }
+
     fn rest(&self) {
         // SAFETY: the message only reaches our own thread.
         let _ = unsafe { PostThreadMessageW(self.thread_id, REST, WPARAM(0), LPARAM(0)) };
@@ -118,11 +168,12 @@ impl Drop for Listening {
 }
 
 fn listen(
-    key: VIRTUAL_KEY,
-    with: Modifiers,
+    keys: Option<(VIRTUAL_KEY, Modifiers)>,
+    side: bool,
     tell: Box<dyn Fn(Beck) + Send>,
     ready: &mpsc::Sender<windows::core::Result<u32>>,
 ) {
+    let (key, with) = keys.unwrap_or_default();
     let mut held = HOT_KEY_MODIFIERS(MOD_NOREPEAT.0);
     for (modifier, name) in [
         (Modifiers::ALT, MOD_ALT),
@@ -144,25 +195,55 @@ fn listen(
         hooks: Vec::new(),
         aside: false,
         clock: 0,
+        front: 0,
+        side: Side::default(),
     }));
     // SAFETY: the hotkey and the hooks belong to this thread, which runs the message loop they need, and go before it ends.
     unsafe {
         // the hand waits for it, also while the encoder uses all of the machine
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-        let registered = RegisterHotKey(None, CALL, held, key.0.into());
+        let registered = if keys.is_some() { RegisterHotKey(None, CALL, held, key.0.into()) } else { Ok(()) };
+        if side && registered.is_ok() {
+            match SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0) {
+                Ok(hook) => {
+                    with_ear(|ear| ear.side.hook = Some(hook));
+                }
+                Err(error) => tracing::warn!("the side button does not call: {error}"),
+            }
+        }
         let works = registered.is_ok();
         let _ = ready.send(registered.map(|()| GetCurrentThreadId()));
         let mut message = MSG::default();
         while works && GetMessageW(&raw mut message, None, 0, 0).0 > 0 {
             match message.message {
-                WM_HOTKEY if message.wParam.0 == CALL as usize => called(key),
+                WM_HOTKEY if message.wParam.0 == CALL as usize => called(Some(key), pointer()),
                 WM_HOTKEY => pressed_aside(message.wParam.0),
+                WAIT => {
+                    let clock = SetTimer(None, 0, HOLD, None);
+                    kill(with_ear(|ear| std::mem::replace(&mut ear.side.clock, clock)).unwrap_or_default());
+                }
+                HELD => called_by_side(),
+                CALLED => {
+                    called(None, pointer());
+                    // nothing is held, so it is as if its keys were only pressed
+                    let_go();
+                }
+                CLICKED => {
+                    kill(with_ear(|ear| std::mem::take(&mut ear.side.clock)).unwrap_or_default());
+                    click_side(u32::try_from(message.wParam.0).unwrap_or_default());
+                }
+                WM_TIMER if with_ear(|ear| ear.side.clock) == Some(message.wParam.0) => called_by_side(),
                 WM_TIMER => {
-                    if !is_down(key) {
-                        let_go();
+                    if with_ear(|ear| ear.held) == Some(true) {
+                        if !is_down(key) {
+                            let_go();
+                        }
+                    } else {
+                        watch();
                     }
                 }
                 REST => {
+                    stop_clock();
                     with_ear(|ear| ear.open = false);
                     set_aside(false);
                     unhook_when_done();
@@ -177,6 +258,10 @@ fn listen(
         set_aside(false);
         stop_clock();
         unhook_when_done();
+        if let Some(hook) = with_ear(|ear| ear.side.hook.take()).flatten() {
+            let _ = UnhookWindowsHookEx(hook);
+        }
+        kill(with_ear(|ear| std::mem::take(&mut ear.side.clock)).unwrap_or_default());
         let _ = UnregisterHotKey(None, CALL);
     }
 }
@@ -185,25 +270,41 @@ fn with_ear<T>(change: impl FnOnce(&mut Ear) -> T) -> Option<T> {
     EAR.with_borrow_mut(|ear| ear.as_mut().map(change))
 }
 
-/// The pointer first: the flick counts from where it is now.
-fn called(key: VIRTUAL_KEY) {
-    let (at, since) = (pointer(), Instant::now());
+/// The side button is held for long enough, or was pulled along.
+fn called_by_side() {
+    kill(with_ear(|ear| std::mem::take(&mut ear.side.clock)).unwrap_or_default());
+    let from = with_ear(|ear| {
+        let (_, from) = ear.side.waits.take()?;
+        ear.side.called = true;
+        Some(from)
+    });
+    if let Some(from) = from.flatten() {
+        called(None, from);
+    }
+}
+
+/// The flick counts from `at`. Without a key it is the mouse that called, and its hook tells when it is let go.
+fn called(key: Option<VIRTUAL_KEY>, at: (i32, i32)) {
+    let since = Instant::now();
     let beyond = crate::rights::front_is_out_of_reach();
     with_ear(|ear| {
-        (ear.held, ear.open) = (true, true);
+        (ear.held, ear.open, ear.front) = (true, true, front());
         (ear.tell)(Beck::Called { at, since, beyond });
     });
-    press_nothing();
+    if key.is_some() {
+        press_nothing();
+    }
     with_ear(|ear| {
         if ear.hooks.is_empty() {
+            let mouse = ear.side.hook.is_none();
             // SAFETY: both are removed by this thread, and the callbacks are plain functions.
             let hooks = unsafe {
                 [
-                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0),
-                    SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0),
+                    Some(SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0)),
+                    mouse.then(|| SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0)),
                 ]
             };
-            for hook in hooks {
+            for hook in hooks.into_iter().flatten() {
                 match hook {
                     Ok(hook) => ear.hooks.push(hook),
                     Err(error) => tracing::warn!("the ring hears less than it should: {error}"),
@@ -215,15 +316,49 @@ fn called(key: VIRTUAL_KEY) {
     if beyond {
         set_aside(true);
     }
+    let Some(key) = key else { return };
     // a very quick hand has let go before anybody listened
     if !is_down(key) {
         let_go();
         return;
     }
+    start_clock(LOOK);
+}
+
+fn start_clock(every: u32) {
     // SAFETY: a timer without a window belongs to this thread, and its messages come to the loop above.
-    let clock = unsafe { SetTimer(None, 0, LOOK, None) };
+    let clock = unsafe { SetTimer(None, 0, every, None) };
     let old = with_ear(|ear| std::mem::replace(&mut ear.clock, clock));
     kill(old.unwrap_or_default());
+}
+
+fn front() -> isize {
+    // SAFETY: the call only reads.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
+/// Whether a button of the mouse is down, or was since this was asked last: a click may be over sooner than it is looked.
+fn was_clicked() -> bool {
+    // every button is asked, or the next question would hear of an old click
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().fold(false, |any, button| {
+        // SAFETY: the call only reads the state of a key.
+        let state = unsafe { GetAsyncKeyState(i32::from(button.0)) };
+        any || state != 0
+    })
+}
+
+/// The ring stays, and its keys are not held any more.
+fn watch() {
+    let pressed = was_clicked();
+    let (now, at) = (front(), pointer());
+    with_ear(|ear| {
+        if !ear.open {
+        } else if now != ear.front {
+            (ear.tell)(Beck::Left);
+        } else if pressed {
+            (ear.tell)(Beck::Pressed(at));
+        }
+    });
 }
 
 fn kill(clock: usize) {
@@ -273,6 +408,11 @@ fn let_go() {
             (ear.tell)(Beck::LetGo { at, since });
         }
     });
+    if with_ear(|ear| ear.open) == Some(true) {
+        // what was clicked before is not meant
+        was_clicked();
+        start_clock(WATCH);
+    }
 }
 
 /// The hooks stay until no key is down any more that was taken for the ring.
@@ -295,6 +435,65 @@ fn press_nothing() {
     let both = [input(KEYBD_EVENT_FLAGS(0)), input(KEYEVENTF_KEYUP)];
     // SAFETY: the inputs live for the call, and the size is that of one.
     unsafe { SendInput(&both, i32::try_from(size_of::<INPUT>()).unwrap_or_default()) };
+}
+
+/// The side button was not meant for the ring: the program below gets its click after all.
+fn click_side(button: u32) {
+    let input = |flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT { mouseData: button, dwFlags: flags, dwExtraInfo: GIVEN_BACK, ..MOUSEINPUT::default() },
+        },
+    };
+    let both = [input(MOUSEEVENTF_XDOWN), input(MOUSEEVENTF_XUP)];
+    // SAFETY: the inputs live for the call, and the size is that of one.
+    unsafe { SendInput(&both, i32::try_from(size_of::<INPUT>()).unwrap_or_default()) };
+}
+
+/// What becomes of the side button. True when no program is to hear of it.
+fn takes_side(what: u32, event: &MSLLHOOKSTRUCT) -> bool {
+    let (button, place) = (event.mouseData >> 16, (event.pt.x, event.pt.y));
+    // SAFETY: the message only reaches our own thread, which is this one.
+    let tell = |message, button: u32| unsafe {
+        let _ = PostThreadMessageW(GetCurrentThreadId(), message, WPARAM(button as usize), LPARAM(0));
+    };
+    match what {
+        WM_MOUSEMOVE => {
+            let pulled = with_ear(|ear| {
+                ear.side.waits.is_some_and(|(_, from)| (place.0 - from.0).abs().max((place.1 - from.1).abs()) > TREMBLE)
+            });
+            if pulled == Some(true) {
+                tell(HELD, 0);
+            }
+            false
+        }
+        WM_XBUTTONDOWN => {
+            let waits = with_ear(|ear| {
+                let may = ear.side.hook.is_some() && !ear.open && event.dwExtraInfo != GIVEN_BACK;
+                if may {
+                    ear.side.waits = Some((button, place));
+                }
+                may
+            });
+            if waits == Some(true) {
+                tell(WAIT, 0);
+            }
+            waits == Some(true)
+        }
+        WM_XBUTTONUP if event.dwExtraInfo != GIVEN_BACK => {
+            let clicked = with_ear(|ear| ear.side.waits.take_if(|(which, _)| *which == button)).flatten();
+            if clicked.is_some() {
+                tell(CLICKED, button);
+                return true;
+            }
+            let called = with_ear(|ear| std::mem::take(&mut ear.side.called)) == Some(true);
+            if called {
+                let_go();
+            }
+            called
+        }
+        _ => false,
+    }
 }
 
 fn pointer() -> (i32, i32) {
@@ -352,10 +551,18 @@ fn key_of(code: Code) -> Option<VIRTUAL_KEY> {
     u16::try_from(key).ok().filter(|key| *key != 0).map(VIRTUAL_KEY)
 }
 
+/// What the keyboard writes on the key below Escape, which is another sign in each country.
+pub fn name_below_escape() -> Option<String> {
+    let key = key_of(Code::Backquote)?;
+    // SAFETY: the call only reads the layout of the keyboard. The highest bit says that the sign waits for a letter.
+    let sign = unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_CHAR) } & 0xffff;
+    char::from_u32(sign).filter(|sign| !sign.is_control() && !sign.is_whitespace()).map(String::from)
+}
+
 /// Whether this key has to stay down for as long as the ring is held.
 fn holds(ear: &Ear, key: u32) -> bool {
     let one_of = |keys: [VIRTUAL_KEY; 3]| keys.iter().any(|other| u32::from(other.0) == key);
-    key == ear.key
+    ear.key != 0 && key == ear.key
         || ear.with.contains(Modifiers::ALT) && one_of([VK_MENU, VK_LMENU, VK_RMENU])
         || ear.with.contains(Modifiers::CONTROL) && one_of([VK_CONTROL, VK_LCONTROL, VK_RCONTROL])
         || ear.with.contains(Modifiers::SHIFT) && one_of([VK_SHIFT, VK_LSHIFT, VK_RSHIFT])
@@ -424,8 +631,11 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, data: LPARAM) -> LRESU
 unsafe extern "system" fn on_mouse(code: i32, what: WPARAM, data: LPARAM) -> LRESULT {
     if code >= 0 {
         // SAFETY: for this hook and a code of 0 or more, Windows passes an MSLLHOOKSTRUCT.
-        let place = unsafe { *(data.0 as *const MSLLHOOKSTRUCT) }.pt;
-        let place = (place.x, place.y);
+        let event = unsafe { *(data.0 as *const MSLLHOOKSTRUCT) };
+        if takes_side(u32::try_from(what.0).unwrap_or_default(), &event) {
+            return LRESULT(1);
+        }
+        let place = (event.pt.x, event.pt.y);
         let beck = match u32::try_from(what.0) {
             Ok(WM_MOUSEMOVE) => Some(Beck::Moved(place)),
             Ok(WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) => Some(Beck::Pressed(place)),

@@ -446,7 +446,7 @@ impl Studio {
                 tracing::warn!("the start with the system still opens the program of before: {error}");
             }
         }
-        studio.menus = studio.words().tray(&studio.settings, false);
+        studio.menus = studio.words().tray(&studio.settings, false, studio.calls_in_tray());
         let words = studio.shell.set_menus(studio.menus.clone());
         // nobody listens yet
         studio.early = problem.into_iter().chain(words.err().map(|error| error.to_string())).collect();
@@ -822,6 +822,12 @@ impl Studio {
     /// `by_hand`: the area was drawn, so it is offered again as the last region.
     fn take(&mut self, area: Area, by_hand: bool, cx: &mut Context<'_, Self>) {
         let Some(picking) = self.picking.take() else { return };
+        if by_hand && picking.windows.contains(&area) {
+            // the file is named after the window that was chosen, and not after the one that was in front before
+            let programs = self.system.screen.programs();
+            self.front =
+                programs.into_iter().find(|program| program.area == area).map(|p| p.title).or(self.front.take());
+        }
         let delayed = self.settings.delay > 0;
         let moments = picking.purpose == Purpose::Moments;
         // nothing comes in place of the picking screen when only the choice was wanted
@@ -1524,7 +1530,7 @@ impl Studio {
 
     /// Gives the tray its menus again when what they say has changed: the language, a hotkey, or whether it is paused.
     fn show_menus(&mut self, cx: &mut Context<'_, Self>) {
-        let menus = self.words().tray(&self.settings, self.recording.session.is_paused());
+        let menus = self.words().tray(&self.settings, self.recording.session.is_paused(), self.calls_in_tray());
         if menus != self.menus {
             self.menus = menus.clone();
             let shown = self.shell.set_menus(menus);
@@ -2102,12 +2108,20 @@ impl Studio {
         self.ring_ear = None;
         self.refused.retain(|deed| *deed != Deed::Ring);
         let keys = self.settings.hotkeys.ring.clone();
-        if self.typing_hotkey || !self.settings.ring.on || keys.is_empty() || !self.system.ring.hears() {
+        if self.settings.ring.calls == 0 && keys == Hotkeys::default().ring && !self.system.ring.suits(&keys) {
+            // better none than keys that do something else on every keyboard of that country
+            self.settings.hotkeys.ring.clear();
+        }
+        let keys = self.settings.hotkeys.ring.clone();
+        let keys = if self.settings.ring.on { keys } else { String::new() };
+        let side = self.settings.ring.side_button;
+        if self.typing_hotkey || keys.is_empty() && !side || !self.system.ring.hears() {
             return;
         }
         let (told, mut becks) = futures_channel::mpsc::unbounded();
         let ear = self.system.ring.listen(
             &keys,
+            side,
             Box::new(move |beck| {
                 let _ = told.unbounded_send(beck);
             }),
@@ -2128,6 +2142,25 @@ impl Studio {
                 self.refused.push(Deed::Ring);
             }
         }
+    }
+
+    /// Whether the menu of the tray has the ring, and the line on the edge.
+    fn calls_in_tray(&self) -> (bool, bool) {
+        let ring = &self.settings.ring;
+        let called = ring.on && !self.settings.hotkeys.ring.is_empty() || ring.side_button;
+        (called && self.system.ring.hears(), self.system.own_windows.waits_unseen())
+    }
+
+    /// Calls the ring for somebody who pressed none of its keys.
+    fn call_ring(&self) {
+        if let Some((ear, _)) = &self.ring_ear {
+            ear.call();
+        }
+    }
+
+    /// Whether its keys call the ring.
+    pub fn call_ring_by_keys(&mut self, on: bool, cx: &mut Context<'_, Self>) {
+        self.change_settings(|settings| settings.ring.on = on, cx);
     }
 
     /// Whether the ring can be called with its keys.
@@ -2190,6 +2223,7 @@ impl Studio {
                 }
                 // what was recorded so far is lost by both, so it is asked first
                 Call::StartAgain => cx.emit(StudioEvent::LossRequested { again: true }),
+                Call::EdgeLine => self.change_settings(|settings| settings.ring.edge.on = !settings.ring.edge.on, cx),
                 Call::ThrowAway => cx.emit(StudioEvent::LossRequested { again: false }),
                 Call::Quit => cx.emit(StudioEvent::QuitRequested),
                 Call::Escape => self.escape(cx),
@@ -2259,8 +2293,8 @@ impl Studio {
             return;
         }
         match deed {
-            // it is heard apart
-            Deed::Ring => {}
+            // its keys are heard apart; this is the menu of the tray
+            Deed::Ring => self.call_ring(),
             Deed::Picture => self.begin(Purpose::Picture, cx),
             Deed::Video if !self.recording.session.is_idle() => self.stop_recording(cx),
             Deed::Video if self.recording.plan.is_some() => self.start_recording(cx),

@@ -33,10 +33,12 @@ const HEIGHT: u32 = 450;
 /// How often a card looks whether its picture has come, before it shows itself without it: about a second.
 const PATIENCE: u32 = 25;
 /// How long a card tells what did not work.
-const NOTICE: Duration = Duration::from_secs(15);
+pub const NOTICE: Duration = Duration::from_secs(15);
 
 #[allow(clippy::large_enum_variant, reason = "one is told at a time, and never kept")]
 pub enum CardEvent {
+    /// Choose other keys for the ring.
+    OtherKeys,
     /// The card has its place, and its picture belongs here; in pixels of the desktop.
     Stands(Area),
     Annotate(Work, PathBuf),
@@ -298,6 +300,8 @@ pub struct Told {
     pub lines: Vec<String>,
     /// Another folder would help.
     pub folder: bool,
+    /// Other keys for the ring would help.
+    pub keys: bool,
 }
 
 /// Tells what did not work, also when no window is open. It stays long enough to be read, longer than
@@ -358,13 +362,16 @@ impl Render for NoticeCard {
         let monitor = self.monitor;
         let gap = physical(&monitor, look.density.region_gap);
         let told = self.told.read(cx);
-        let (title, text, folder) = (told.title.clone(), told.lines.join(". "), told.folder);
+        let (title, text, folder, keys) = (told.title.clone(), told.lines.join(". "), told.folder, told.keys);
         let card = FloatingCard::new(title, text)
             .framed()
             .on_close(words.close_card(), act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::Closed)));
         let card = if folder {
             let choose = act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::ChooseFolder));
             card.action(small(words.other_folder(), "other-folder", Icon::Folder).on_click(choose))
+        } else if keys {
+            let choose = act(cx, |_: &mut Self, _, cx| cx.emit(CardEvent::OtherKeys));
+            card.action(small(words.other_keys(), "other-keys", Icon::Gear).on_click(choose))
         } else {
             card
         };

@@ -392,8 +392,10 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
     let one = hand.sheet.only_chosen().map(|(_, mark)| mark);
     let style = one.map_or_else(|| hand.next_style(), |mark| mark.style);
     let gap = Look::of(cx).density.inline_gap;
-    let mut bar = div().flex().flex_none().items_center().gap(gap);
     let looks = about.looks(words);
+    let bar = div().flex().items_center().gap(gap);
+    // words give way, controls do not
+    let mut bar = if looks.is_empty() { bar.min_w_0() } else { bar.flex_none() };
     bar = if looks.is_empty() {
         bar.child(ToolbarNote::new(group(hand.tool(), words).1))
     } else {

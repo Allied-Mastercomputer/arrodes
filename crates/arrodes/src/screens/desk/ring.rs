@@ -11,7 +11,7 @@ use gpui_kit::{AppContext, Bounds, Context};
 
 use super::super::done::clock;
 use super::super::home::Place as At;
-use super::super::ring::{room, Chosen, Offer, RingAct, RingScreen};
+use super::super::ring::{deed_face, room, Chosen, Offer, Pressed, RingAct, RingScreen};
 use super::super::support::{floating, number, stand};
 use super::{Choice, Desk, Slot, Start};
 
@@ -31,7 +31,7 @@ impl Desk {
     /// One window on each monitor, drawn and unseen: one that is made with the call would come too late.
     pub(super) fn ready_rings(&mut self, cx: &mut Context<'_, Self>) {
         let studio = self.studio.read(cx);
-        let wanted = studio.hears_ring();
+        let wanted = studio.hears_ring() || self.wants_edge(cx);
         let monitors = studio.system().screen.monitors();
         let gone: Vec<Slot> = self.windows.keys().copied().collect();
         for slot in gone {
@@ -39,6 +39,8 @@ impl Desk {
                 self.close(slot, cx);
             }
         }
+        self.watch_edge(cx);
+        self.tell_of_taken_keys(cx);
         if !wanted {
             return;
         }
@@ -48,10 +50,19 @@ impl Desk {
             let Some((display, Bounds { origin, .. })) = stand(&monitor, cx) else { continue };
             let options = floating(Bounds { origin, size: room(&Look::of(cx)) }, display);
             let (studio, ring, desk) = (self.studio.clone(), self.ring.clone(), cx.weak_entity());
+            let pressed = desk.clone();
             self.open(slot, options, cx, move |window, cx| {
                 let screen = cx.new(|cx| RingScreen::new(studio, ring, monitor.id, window, cx));
                 cx.subscribe(&screen, move |_, chosen: &Chosen, cx| {
                     let _ = desk.update(cx, |desk, cx| desk.end_ring(Outcome::Does(chosen.0), Instant::now(), cx));
+                })
+                .detach();
+                let desk = pressed;
+                cx.subscribe(&screen, move |_, _: &Pressed, cx| {
+                    let _ = desk.update(cx, |desk, cx| {
+                        let at = desk.studio.read(cx).system().screen.pointer();
+                        desk.beckon(Beck::Pressed(at), cx);
+                    });
                 })
                 .detach();
                 screen
@@ -77,6 +88,7 @@ impl Desk {
                     outcome
                 });
                 if outcome != Outcome::Stays {
+                    self.practise(beck, outcome, cx);
                     let since = if let Beck::LetGo { since, .. } = beck { since } else { Instant::now() };
                     self.end_ring(outcome, since, cx);
                 }
@@ -99,7 +111,7 @@ impl Desk {
         let area = self.ring.update(cx, |ring, cx| {
             cx.notify();
             ring.hint = clicks.or(ring.hint.take());
-            ring.call(Calling::new(at, since), monitor, &look)
+            ring.call(Calling::new(at, since), monitor, beyond, &look)
         });
         let Some(window) = self.windows.get(&Slot::Ring(monitor.id)).copied() else {
             // a monitor that was just plugged in has none yet; the keys work all the same
@@ -108,6 +120,7 @@ impl Desk {
             return;
         };
         let Ok(Some(number)) = cx.update_window(window, |_, window, _| number(window)) else { return };
+        self.follow_edge(cx);
         let ring = self.ring.clone();
         // the system tells the interface at once that the window moves, and it has to be free to hear that
         cx.spawn(async move |_, cx| {
@@ -123,7 +136,7 @@ impl Desk {
     }
 
     /// The ring goes first, and then something is done: it would be in the picture.
-    fn end_ring(&mut self, outcome: Outcome, since: Instant, cx: &mut Context<'_, Self>) {
+    pub(super) fn end_ring(&mut self, outcome: Outcome, since: Instant, cx: &mut Context<'_, Self>) {
         let (shown, live, act) = self.ring.update(cx, |ring, cx| {
             cx.notify();
             let act = if let Outcome::Does(Some(at)) = outcome { ring.offers.get(at).cloned() } else { None };
@@ -139,6 +152,11 @@ impl Desk {
             });
         }
         self.studio.update(cx, |studio, _| studio.rest_ring());
+        self.follow_edge(cx);
+        // a lesson shows how it is done, and does nothing
+        if self.practises(cx) {
+            return;
+        }
         match (outcome, act) {
             (Outcome::Does(Some(_)), Some(offer)) if !offer.off => {
                 tracing::info!(act = ?offer.act, "chosen in the ring");
@@ -230,44 +248,42 @@ impl Desk {
             Source::Tab | Source::Monitor => words.screen_number(screen),
         };
         let offer = |deed: &RingDeed| {
-            let (icon, label, detail) = match deed {
-                RingDeed::Picture => (Icon::Camera, words.take_a_picture(), source(settings.picture_source)),
+            let (icon, label) = deed_face(*deed, words);
+            let detail = match deed {
+                RingDeed::Picture => source(settings.picture_source),
                 RingDeed::Video => {
                     let sound = settings.microphone || settings.system_sound;
-                    (Icon::Record, words.record_video(), words.with_sound(&source(settings.source), sound))
+                    words.with_sound(&source(settings.source), sound)
                 }
                 RingDeed::Moments => {
-                    let detail = if settings.replay {
+                    if settings.replay {
                         words.saves_seconds(settings.replay_seconds)
                     } else {
                         words.moments_are_off().to_owned()
-                    };
-                    (Icon::History, words.last_moments(), detail)
+                    }
                 }
-                RingDeed::Steps => (Icon::Steps, words.record_steps(), words.picture_at_every_click().to_owned()),
+                RingDeed::Steps => words.picture_at_every_click().to_owned(),
                 RingDeed::Library => {
                     let today = jiff::Zoned::now().date();
                     let made_today = |entry: &&arrodes_core::library::Entry| {
                         jiff::Zoned::try_from(entry.changed).is_ok_and(|time| time.date() == today)
                     };
                     let count = studio.entries().iter().filter(made_today).count();
-                    (Icon::Images, words.library(), words.made_today(count))
+                    words.made_today(count)
                 }
                 RingDeed::Again => {
                     let app = self.last.as_ref().and_then(|start| match start {
                         Start::Record(Choice::App { program, .. }) => Some(program.title.clone()),
                         _ => None,
                     });
-                    let detail = match (settings.last_recorded, app) {
+                    match (settings.last_recorded, app) {
                         (Some(region), _) => words.region_of(region.width, region.height),
                         (None, Some(app)) => app,
                         (None, None) => words.nothing_recorded().to_owned(),
-                    };
-                    (Icon::RotateCcw, words.record_as_before(), detail)
+                    }
                 }
-                RingDeed::WholeScreen => (Icon::Screen, words.whole_screen_short(), words.screen_number(screen)),
-                RingDeed::EditPicture => (Icon::Pen, words.edit_a_picture(), words.the_last_one().to_owned()),
-                RingDeed::EditVideo => (Icon::Cut, words.edit_a_video(), words.the_last_one().to_owned()),
+                RingDeed::WholeScreen => words.screen_number(screen),
+                RingDeed::EditPicture | RingDeed::EditVideo => words.the_last_one().to_owned(),
             };
             let app = matches!(self.last, Some(Start::Record(Choice::App { .. })));
             Offer {

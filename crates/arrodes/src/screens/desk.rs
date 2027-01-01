@@ -21,6 +21,7 @@ use gpui_kit::{
     WindowOptions,
 };
 
+use self::edge::EdgeWatch;
 use super::applive::AppScreen;
 use super::ask::{Answered, Ask, AskScreen, Start};
 use super::bar::{RecordBar, RecordFrame};
@@ -35,6 +36,7 @@ use super::fly::{FlyScreen, Landed};
 use super::halo::HaloScreen;
 use super::home::{HomeEvent, HomeScreen, Place as At};
 use super::keys::KeysScreen;
+use super::lesson::LessonCard;
 use super::live::{LiveBar, LiveScreen};
 use super::pick::{self, PickScreen};
 use super::pin::{PinEvent, PinScreen};
@@ -170,6 +172,10 @@ enum Slot {
     Pick(u64),
     /// The ring of actions, unseen until it is called, on each monitor.
     Ring(u64),
+    /// The line on the edge of the screen, the card after it was sent away, and the steps that show how all this is used.
+    Edge,
+    EdgeGone,
+    Lesson,
 }
 
 /// The monitor on which most of an area lies.
@@ -204,6 +210,8 @@ pub struct Desk {
     /// The video in the window of a finished one.
     done: Option<PathBuf>,
     ring: Entity<Ring>,
+    edge: EdgeWatch,
+    lesson: Option<WeakEntity<LessonCard>>,
     /// The next picture belongs to this drawing.
     adding: Option<u64>,
     /// Counts the windows that can stand beside each other.
@@ -269,6 +277,8 @@ impl Desk {
             another: false,
             done: None,
             ring: cx.new(|_| Ring::default()),
+            edge: EdgeWatch::default(),
+            lesson: None,
             adding: None,
             count: 0,
             say: None,
@@ -635,6 +645,7 @@ impl Desk {
             Slot::Halo => studio.shows_halo(),
             Slot::Live | Slot::LiveBar => studio.draws(),
             Slot::Wait => studio.waiting().is_some(),
+            Slot::Edge => self.wants_edge(cx),
             _ => true,
         }
     }
@@ -804,6 +815,7 @@ impl Desk {
                     HomeEvent::Begin(purpose) => desk.begin_from_home(*purpose, cx),
                     HomeEvent::Choose(source) => desk.open_chooser(*source, None, cx),
                     HomeEvent::Camera => desk.open_camera(cx),
+                    HomeEvent::Lesson => desk.teach_ring(cx),
                     HomeEvent::Shortcuts => desk.open_shortcuts(cx),
                     HomeEvent::Steps => {
                         desk.open_steps(cx);
@@ -1538,6 +1550,7 @@ impl Desk {
             self.quit(cx);
             return;
         }
+        self.teach_once(cx);
         let studio = self.studio.read(cx);
         if studio.settings().knows_tray {
             return;
@@ -1718,7 +1731,7 @@ impl Desk {
         let there = self.windows.contains_key(&Slot::Notice) || self.opening.contains(&Slot::Notice);
         self.told.update(cx, |told, cx| {
             if !there || told.title != title {
-                *told = Told { title, lines: Vec::new(), folder: false };
+                *told = Told { title, lines: Vec::new(), folder: false, keys: false };
             }
             if !told.lines.contains(&text) {
                 told.lines.push(text);
@@ -1766,6 +1779,7 @@ impl Desk {
             CardEvent::Watch(path) => self.open_done(path.clone(), cx),
             CardEvent::Edit(path) => self.edit_video(path.clone(), cx),
             CardEvent::ChooseFolder => self.choose_folder(cx),
+            CardEvent::OtherKeys => self.open_preferences(Page::Ring, cx),
             CardEvent::Closed | CardEvent::Stands(_) => {}
         }
     }
@@ -2012,6 +2026,7 @@ impl Desk {
     }
 }
 
+mod edge;
 mod ring;
 #[cfg(test)]
 mod tests;

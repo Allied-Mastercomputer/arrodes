@@ -353,6 +353,8 @@ pub enum Call {
     Logs,
     StartAgain,
     ThrowAway,
+    /// The line on the edge of the screen is there, or is not.
+    EdgeLine,
     Quit,
     /// Escape was pressed while it was asked for with [`Shell::hear_escape`].
     Escape,
@@ -366,6 +368,12 @@ pub enum TrayLine {
     Entry {
         text: String,
         keys: String,
+        call: Call,
+    },
+    /// Something that is on or off.
+    Flag {
+        text: String,
+        on: bool,
         call: Call,
     },
     Between,
@@ -474,6 +482,14 @@ pub trait OwnWindows: Send + Sync {
     fn bring_forward(&self, _window: isize) {}
     /// Keeps a window from being seen, although it is shown and drawn, or lets it be seen. So it can be put in its place first.
     fn veil(&self, _window: isize, _veiled: bool) {}
+    /// Whether a window can wait unseen, and be seen at a place of its own later.
+    fn waits_unseen(&self) -> bool {
+        false
+    }
+    /// Whether the program in front fills the whole screen, as a game or a film does.
+    fn screen_is_filled(&self) -> bool {
+        false
+    }
     /// Whether a window that was named to `hide_from_capture` can stay on the screen while a picture is taken.
     fn stays_out_of_pictures(&self) -> bool {
         false

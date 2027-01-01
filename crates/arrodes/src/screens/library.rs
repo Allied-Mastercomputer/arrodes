@@ -632,7 +632,7 @@ impl Render for LibraryScreen {
                 div()
                     .debug_selector(|| words.find().into())
                     .w(look.part.field_width)
-                    .child(Field::new(&self.search, words.find())),
+                    .child(Field::new(&self.search, words.find()).small()),
             );
         let tip = if count > 0 {
             div().text(&look.text.label_13_strong).child(words.chosen(count)).into_any_element()

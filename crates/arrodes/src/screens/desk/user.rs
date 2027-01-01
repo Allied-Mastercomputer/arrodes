@@ -112,7 +112,7 @@ impl<'a> User<'a> {
         self.desk.read_with(self.cx, |desk, cx| {
             // the ring has its windows all the time; it is there when it is seen
             let called = desk.ring.read(cx).shown.map(|shown| Slot::Ring(shown.monitor.id));
-            let seen = |slot: &&Slot| !matches!(slot, Slot::Ring(_)) || called == Some(**slot);
+            let seen = |slot: &&Slot| !matches!(slot, Slot::Ring(_) | Slot::Edge) || called == Some(**slot);
             let slots = desk.windows.keys().filter(|slot| **slot != Slot::Files).filter(seen).copied();
             slots.chain(desk.tabs(cx)).map(|slot| format!("{slot:?}")).collect()
         })
@@ -199,22 +199,27 @@ impl<'a> User<'a> {
             let room = self.cx.update_window(window, |_, window, _| window.viewport_size()).unwrap();
             let (at, edge) = (bounds.center().y, cx_edge(self.cx) * 8.0);
             // what is seen of a page ends above the bar at the foot of its window
-            let way = if at > room.height - edge {
-                -edge
+            let side = self.cx.update(|cx| Look::of(cx).density.card_padding);
+            let (along, x) = (bounds.right() > room.width - side, bounds.center().x);
+            let way = if along {
+                gpui_kit::point(-edge, Pixels::ZERO)
+            } else if at > room.height - edge {
+                gpui_kit::point(Pixels::ZERO, -edge)
             } else if at < Pixels::ZERO {
-                edge
+                gpui_kit::point(Pixels::ZERO, edge)
             } else {
                 return;
             };
-            let position = gpui_kit::point(bounds.center().x.min(room.width - edge), room.height / 2.0);
-            let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(Pixels::ZERO, way));
+            let across = if along { at } else { room.height / 2.0 };
+            let position = gpui_kit::point(bounds.center().x.min(room.width - edge), across);
+            let delta = gpui_kit::ScrollDelta::Pixels(way);
             VisualTestContext::from_window(window, self.cx).simulate_event(gpui_kit::ScrollEvent {
                 position,
                 delta,
                 ..Default::default()
             });
             self.settle();
-            if self.finds(slot, label).is_some_and(|now| now.center().y == at) {
+            if self.finds(slot, label).is_some_and(|now| now.center().y == at && now.center().x == x) {
                 return;
             }
         }
@@ -237,7 +242,7 @@ impl<'a> User<'a> {
 
     /// Presses the button that closes the window, in the title bar of the system.
     #[track_caller]
-    fn closes(&mut self, slot: Slot) {
+    pub fn closes(&mut self, slot: Slot) {
         let window = self.window(slot);
         assert!(!VisualTestContext::from_window(window, self.cx).simulate_close(), "{slot:?} would go without a word");
         self.settle();
@@ -407,6 +412,16 @@ impl<'a> User<'a> {
         let (window, at) = (self.window(slot), View::of_monitor(&MONITOR, (0, 0)).to_window(place));
         let mut cx = VisualTestContext::from_window(window, self.cx);
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        self.settle();
+    }
+
+    /// Presses a control with the other button.
+    #[track_caller]
+    pub fn presses_right(&mut self, slot: Slot, label: &str) {
+        let at = self.finds(slot, label).unwrap_or_else(|| panic!("no {label} in {slot:?}")).center();
+        let window = self.window(slot);
+        let mut cx = VisualTestContext::from_window(window, self.cx);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
         self.settle();
     }
 

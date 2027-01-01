@@ -3868,6 +3868,109 @@ fn the_keys_of_the_ring_may_be_taken(cx: &mut TestAppContext) {
         machine.faults.ring_taken.store(true, Ordering::Relaxed);
     });
     user.waits(2);
-    user.sees(&["Home"]);
+    user.sees(&["Home", "Notice"]);
     assert!(user.studio.read_with(user.cx, |studio, _| studio.refused_hotkeys().contains(&Deed::Ring)));
+    user.presses(Slot::Notice, "Other keys");
+    assert!(user.can_press(Slot::Home, "Change"), "the page of the ring");
+}
+
+fn with_an_edge(machine: &crate::screens::machine::Machine, tray: &crate::screens::machine::Tray) {
+    with_a_ring(machine, tray);
+    machine.edges.store(true, Ordering::Relaxed);
+}
+
+/// The line on the edge opens half of the ring, goes for an hour or for good, and comes back.
+#[gpui_kit::test]
+fn the_line_on_the_edge_is_used(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-edge", cx, with_an_edge);
+    user.waits(3);
+    user.presses(Slot::Edge, "edge");
+    user.sees(&["Home", "Ring(1)"]);
+    user.presses(Slot::Ring(1), "Library");
+    user.sees(&["Home"]);
+    // the pointer is somewhere else, so the half ring goes by itself
+    user.presses(Slot::Edge, "edge");
+    user.waits(1);
+    user.sees(&["Home"]);
+    // its own menu
+    user.presses_right(Slot::Edge, "edge");
+    user.presses(Slot::Edge, "Hide it for an hour");
+    user.sees(&["EdgeGone", "Home"]);
+    assert!(user.desk.read_with(user.cx, |desk, _| !desk.windows.contains_key(&Slot::Edge)));
+    user.presses(Slot::EdgeGone, "Put it back");
+    user.sees(&["Home"]);
+    user.presses_right(Slot::Edge, "edge");
+    user.presses(Slot::Edge, "Turn it off");
+    user.presses(Slot::EdgeGone, "Close the card");
+    let on = |user: &User<'_>| user.studio.read_with(user.cx, |studio, _| studio.settings().ring.edge.on);
+    assert!(!on(&user));
+    // the menu of the tray has it as well
+    user.calls(Call::EdgeLine);
+    assert!(on(&user));
+    user.presses_right(Slot::Edge, "edge");
+    user.presses(Slot::Edge, "Choose what is in it");
+    assert!(user.can_press(Slot::Home, "Show me how"));
+}
+
+/// The first time the main window is closed the ring is shown, step by step, and nothing is taken meanwhile.
+#[gpui_kit::test]
+fn the_ring_is_learnt_once(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-lesson", cx, with_an_edge);
+    user.waits(2);
+    user.closes(Slot::Home);
+    user.sees(&["Lesson"]);
+    let now = Instant::now();
+    user.calls_the_ring((600, 400), now);
+    user.beckons(Beck::LetGo { at: (604, 20), since: now + arrodes_core::project::time(60) });
+    user.sees(&["Lesson"]);
+    user.calls_the_ring((600, 400), now);
+    user.beckons(Beck::Key(RingKey::Number(2)));
+    user.sees(&["Lesson"]);
+    user.presses(Slot::Edge, "edge");
+    user.waits(2);
+    user.presses(Slot::Lesson, "Once more");
+    user.presses(Slot::Lesson, "Skip");
+    user.presses(Slot::Lesson, "Skip");
+    user.presses(Slot::Lesson, "Skip");
+    user.presses(Slot::Lesson, "Done");
+    user.calls(Call::Open);
+    user.closes(Slot::Home);
+    assert!(!user.windows().contains("Lesson"), "once is enough");
+    // but it can be asked for, and leads to other keys
+    user.calls(Call::Settings);
+    user.presses(Slot::Home, "Ring");
+    user.presses(Slot::Home, "Show me how");
+    user.presses(Slot::Lesson, "Other keys");
+    assert!(!user.windows().contains("Lesson"));
+}
+
+/// What is in the ring, in which order, and the keys that call it.
+#[gpui_kit::test]
+fn the_ring_is_set_up(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-ring-settings", cx, with_an_edge);
+    user.waits(2);
+    user.calls(Call::Settings);
+    user.presses(Slot::Home, "Ring");
+    let deeds = |user: &User<'_>| user.studio.read_with(user.cx, |studio, _| studio.settings().ring.deeds.clone());
+    user.presses(Slot::Home, "Add");
+    user.presses(Slot::Home, "Whole screen");
+    assert_eq!(deeds(&user).last(), Some(&RingDeed::WholeScreen));
+    user.presses(Slot::Home, "On the edge");
+    user.presses(Slot::Home, "The ring");
+    user.presses(Slot::Home, "Pressing");
+    user.presses(Slot::Home, "side-button");
+    let ring = user.studio.read_with(user.cx, |studio, _| studio.settings().ring.clone());
+    assert!(ring.edge.presses && ring.side_button);
+    let keys = |user: &User<'_>| user.studio.read_with(user.cx, |studio, _| studio.settings().hotkeys.ring.clone());
+    // keys that somebody else needs are not taken, and it goes on asking
+    user.presses(Slot::Home, "Change");
+    user.types(Slot::Home, "ctrl-shift-2");
+    assert_eq!(keys(&user), "alt+Backquote");
+    user.types(Slot::Home, "alt-f4");
+    assert_eq!(keys(&user), "alt+Backquote");
+    user.types(Slot::Home, "ctrl-alt-r");
+    assert_eq!(keys(&user), "ctrl+alt+KeyR");
+    user.presses(Slot::Home, "Change");
+    user.presses(Slot::Home, "As at first");
+    assert_eq!(keys(&user), "alt+Backquote");
 }

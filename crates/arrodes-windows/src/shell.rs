@@ -7,7 +7,7 @@ use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayLine, TrayMenus
 use arrodes_core::settings::{Deed, Held, Hotkeys};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::core::{w, HSTRING, PCSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
@@ -50,6 +50,11 @@ impl Menus {
                         // what stands behind a tab is set to the right, as the keys are in every menu of the system
                         let text = if keys.is_empty() { text.clone() } else { format!("{text}\t{keys}") };
                         let item = MenuItem::new(text, true, None);
+                        made.calls.push((item.id().clone(), *call));
+                        menu.append(&item)
+                    }
+                    TrayLine::Flag { text, on, call } => {
+                        let item = CheckMenuItem::new(text, true, *on, None);
                         made.calls.push((item.id().clone(), *call));
                         menu.append(&item)
                     }

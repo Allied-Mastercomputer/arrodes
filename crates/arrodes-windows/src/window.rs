@@ -9,16 +9,19 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
-    PostMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA,
-    SC_MOVE, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_LBUTTONUP, WM_SYSCOMMAND, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetClassNameW, GetClientRect, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE,
+    GW_HWNDPREV, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SC_MOVE, SM_REMOTESESSION,
+    SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_LBUTTONUP,
+    WM_SYSCOMMAND, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// A place left of and above the window: -1, -1 as the two halves of the number.
@@ -305,6 +308,37 @@ impl OwnWindows for AppWindows {
         tell_refusal(window, "veil it", answer);
         let (whole, content) = window_and_content(window).unzip();
         tracing::debug!(window = window.0 as isize, veiled = veiled.as_bool(), ?whole, ?content, "veil");
+    }
+
+    fn waits_unseen(&self) -> bool {
+        true
+    }
+
+    fn screen_is_filled(&self) -> bool {
+        // SAFETY: the calls only read; each pointer lives for its call.
+        unsafe {
+            let front = GetForegroundWindow();
+            if front.is_invalid() || front == GetShellWindow() || front == GetDesktopWindow() {
+                return false;
+            }
+            // the desktop itself is as large as the screen
+            let mut class = [0_u16; 16];
+            let length = usize::try_from(GetClassNameW(front, &mut class)).unwrap_or_default();
+            if String::from_utf16_lossy(&class[..length]) == "WorkerW" {
+                return false;
+            }
+            let (mut place, mut screen) = (
+                RECT::default(),
+                MONITORINFO {
+                    cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or_default(),
+                    ..MONITORINFO::default()
+                },
+            );
+            let monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
+            GetWindowRect(front, &raw mut place).is_ok()
+                && GetMonitorInfoW(monitor, &raw mut screen).as_bool()
+                && place == screen.rcMonitor
+        }
     }
 
     fn stays_out_of_pictures(&self) -> bool {

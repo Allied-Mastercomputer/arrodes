@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -285,6 +286,25 @@ pub fn hotkey_from(held: Held, key: &str) -> Option<String> {
     Some(parts.join("+"))
 }
 
+/// What the system itself does with keys a person may want for something else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemUse {
+    WindowMenu,
+    NextApp,
+    CloseApp,
+}
+
+/// Whether the system needs these keys, written as the settings write them, for something everybody uses.
+#[must_use]
+pub fn system_use(keys: &str) -> Option<SystemUse> {
+    match keys {
+        "alt+Space" => Some(SystemUse::WindowMenu),
+        "alt+Tab" | "alt+Escape" => Some(SystemUse::NextApp),
+        "alt+F4" => Some(SystemUse::CloseApp),
+        _ => None,
+    }
+}
+
 /// The other keys that can be a hotkey: as the interface names them, as the system does, and as a person reads them.
 const NAMED: [(&str, &str, &str); 22] = [
     ("space", "Space", "Space"),
@@ -385,6 +405,14 @@ impl Held {
     }
 }
 
+/// What this keyboard writes on the key below Escape.
+static BELOW_ESCAPE: OnceLock<String> = OnceLock::new();
+
+/// Told once at the start, by the system.
+pub fn name_key_below_escape(name: String) {
+    let _ = BELOW_ESCAPE.set(name);
+}
+
 /// A hotkey as a person reads it: `Ctrl + Shift + 1`; empty for one that is not set.
 #[must_use]
 pub fn hotkey_text(keys: &str) -> String {
@@ -393,6 +421,7 @@ pub fn hotkey_text(keys: &str) -> String {
         "alt" => "Alt".to_owned(),
         "shift" => "Shift".to_owned(),
         "super" => "Win".to_owned(),
+        "Backquote" => BELOW_ESCAPE.get().map_or("`", String::as_str).to_owned(),
         key => NAMED.iter().chain(&ALONE).find(|(_, code, _)| *code == key).map_or_else(
             || key.trim_start_matches("Digit").trim_start_matches("Key").to_owned(),
             |(.., name)| (*name).to_owned(),

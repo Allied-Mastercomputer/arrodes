@@ -136,9 +136,11 @@ impl Render for WelcomeScreen {
                 .icon(Icon::Folder)
                 .detail(studio.video_folder().to_string_lossy().into_owned()),
         ];
-        let keys = [Deed::Picture, Deed::Video].map(|deed| {
+        let ring = studio.hears_ring() && !settings.hotkeys.ring.is_empty();
+        let keys = ring.then_some(Deed::Ring).into_iter().chain([Deed::Picture, Deed::Video]).map(|deed| {
             let keys = hotkey_text(settings.hotkeys.get(deed));
-            ShortcutRow::new(words.deed_long(deed)).keys(keys.split(" + ").map(str::to_owned).collect::<Vec<_>>())
+            let name = if deed == Deed::Ring { words.everything_around() } else { words.deed_long(deed) };
+            ShortcutRow::new(name).keys(keys.split(" + ").map(str::to_owned).collect::<Vec<_>>())
         });
         WindowFrame::new()
             .children(title_bar(self, window, cx))
@@ -154,7 +156,7 @@ impl Render for WelcomeScreen {
                     .p(d.card_padding)
                     .child(div().text(&look.text.heading_24).child(words.check_once()))
                     .child(OptionList::new(rows))
-                    .child(ShortcutList::new(words.two_keys(), keys)),
+                    .child(ShortcutList::new(if ring { words.three_keys() } else { words.two_keys() }, keys)),
             )
             .child(
                 WindowBar::bottom()

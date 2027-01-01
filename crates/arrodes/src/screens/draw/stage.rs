@@ -391,7 +391,11 @@ impl DrawScreen {
     fn windowed(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let look = Look::of(cx).clone();
         let d = &look.density;
-        let upper = self.upper_bars(words, cx).into_any_element();
+        let over = (self.panel && self.open.is_none() && !self.has_panel_room()).then(|| {
+            let card = div().occlude().w(look.part.popover_width).child(self.panel_card(words, window, cx));
+            gpui_kit::deferred(div().absolute().top_full().right_0().pt(d.row_gap).child(card))
+        });
+        let upper = div().relative().w_full().child(self.upper_bars(words, cx)).children(over);
         // the tools stand beside the drawing, which was measured when it was drawn last
         let (beside, needed) = (self.room.size.height, Toolbar::length(14, 2, &look));
         let tools = self.instruments(beside > Pixels::ZERO && beside < needed, words, cx);
@@ -440,7 +444,7 @@ impl DrawScreen {
         let beside = self.open == Some(Open::More) && self.has_panel_room();
         let panel = match self.details(words, cx).filter(|_| beside) {
             Some(details) => Some(details),
-            None => self.panel.then(|| self.side_panel(words, window, cx)),
+            None => (self.panel && self.has_panel_room()).then(|| self.side_panel(words, window, cx)),
         };
         let question = self.question(words, cx);
         let frame = WindowFrame::new()

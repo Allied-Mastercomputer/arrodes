@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 
 use allied_gpui::{
     Button, ButtonSize, Icon, Kbd, Look, MediaTile, Note, NoteTone, OptionList, OptionRow, Progress, ProgressTone,
-    SampleWords, Segmented, Select, Styling, Switch, Tabs, ThemeSample, Tone,
+    SampleWords, Segmented, Select, ShortcutList, ShortcutRow, Styling, Switch, Tabs, ThemeSample, Tone,
 };
 use am_tokens::window::THEMES;
 use am_tokens::Shade;
 use arrodes_core::camera::FaceShape;
 use arrodes_core::export::RATES;
 use arrodes_core::settings::{
-    hotkey_from, hotkey_text, AfterPicture, Appearance, Deed, Held, KeysLook, KeysPlace, KeysSize, Language, Naming,
-    Settings, PRINT_SCREEN,
+    hotkey_from, hotkey_text, system_use, AfterPicture, Appearance, Deed, Held, KeysLook, KeysPlace, KeysSize,
+    Language, Naming, Settings, PRINT_SCREEN,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder, AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    div, prelude::FluentBuilder, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, ModifiersChangedEvent, ParentElement, PathPromptOptions, Render,
     StatefulInteractiveElement, Styled, Window, WindowAppearance,
 };
@@ -24,17 +24,21 @@ use super::support::{act, change, hint, place};
 use crate::studio::{Space, Studio, StudioEvent};
 use crate::words::Words;
 
+mod ring;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     General,
     Look,
     Recording,
     Camera,
+    Ring,
     Hotkeys,
     Files,
 }
 
-const PAGES: [Page; 6] = [Page::General, Page::Look, Page::Recording, Page::Camera, Page::Hotkeys, Page::Files];
+const PAGES: [Page; 7] =
+    [Page::General, Page::Look, Page::Recording, Page::Camera, Page::Ring, Page::Hotkeys, Page::Files];
 /// How many letters side by side still leave room for the name of the setting; each choice takes the room of a few more.
 const ROOM: usize = 64;
 const AROUND: usize = 4;
@@ -42,6 +46,8 @@ const AROUND: usize = 4;
 pub enum PreferencesEvent {
     /// Set the camera up.
     Camera,
+    /// Show how the ring is used.
+    Lesson,
 }
 
 pub struct PreferencesScreen {
@@ -55,6 +61,7 @@ pub struct PreferencesScreen {
     unfit: bool,
     /// Ctrl, Alt and the others that are held while a hotkey is typed.
     held: Held,
+    ring: ring::RingPage,
     /// What the files take; `None` while it is counted.
     space: Option<Space>,
     /// What takes the room is shown one by one.
@@ -110,6 +117,7 @@ impl PreferencesScreen {
             taken: None,
             unfit: false,
             held: Held::default(),
+            ring: ring::RingPage::default(),
             space: None,
             spread: false,
             cameras: Vec::new(),
@@ -137,7 +145,7 @@ impl PreferencesScreen {
     }
 
     fn await_keys(&mut self, deed: Option<Deed>, cx: &mut Context<'_, Self>) {
-        (self.typing, self.unfit, self.held) = (deed, false, Held::default());
+        (self.typing, self.unfit, self.held, self.ring.wrong) = (deed, false, Held::default(), None);
         self.studio.update(cx, |studio, cx| studio.set_typing_hotkey(deed.is_some(), cx));
         cx.notify();
     }
@@ -171,12 +179,38 @@ impl PreferencesScreen {
         let Some(keys) = keys else {
             // Ctrl, Alt and the others come one after the other; only a whole press that does not do is worth a word
             self.unfit = !["control", "alt", "shift", "platform", "function"].contains(&key);
+            if self.unfit && deed == Deed::Ring {
+                self.ring.wrong = Some(self.studio.read(cx).words().hold_something_with_it().to_owned());
+            }
             cx.notify();
             return;
         };
+        if deed == Deed::Ring && !keys.is_empty() {
+            // the keys go on being awaited until some do
+            self.ring.wrong = self.why_not_the_ring(held, &keys, cx);
+            if self.ring.wrong.is_some() {
+                cx.notify();
+                return;
+            }
+        }
         let set = self.studio.update(cx, |studio, cx| studio.set_hotkey(deed, keys, cx));
         self.taken = set.err().map(|other| (deed, other));
         self.await_keys(None, cx);
+    }
+
+    /// What speaks against these keys for the ring. It is held, so a key alone will not do.
+    fn why_not_the_ring(&self, held: Held, keys: &str, cx: &App) -> Option<String> {
+        let studio = self.studio.read(cx);
+        let (words, text) = (studio.words(), hotkey_text(keys));
+        if !(held.control || held.alt || held.shift) {
+            return Some(words.hold_something_with_it().to_owned());
+        }
+        if let Some(what) = system_use(keys) {
+            return Some(words.keys_are(&text, words.system_use(what)));
+        }
+        let others = Deed::ALL.into_iter().filter(|deed| *deed != Deed::Ring);
+        let other = others.into_iter().find(|deed| studio.settings().hotkeys.get(*deed).eq_ignore_ascii_case(keys));
+        other.map(|deed| words.keys_are(&text, words.deed_long(deed)))
     }
 
     /// Where the keys go that are typed for a hotkey.
@@ -191,6 +225,9 @@ impl PreferencesScreen {
 
     pub fn show(&mut self, page: Page, cx: &mut Context<'_, Self>) {
         (self.page, self.spread) = (page, false);
+        if page == Page::Ring {
+            self.look_at_desktop(cx);
+        }
         self.await_keys(None, cx);
     }
 
@@ -630,6 +667,14 @@ impl PreferencesScreen {
                 .children(shown);
             let held = studio.print_screen_is_held() && keys == PRINT_SCREEN && !typing;
             let row = OptionRow::new(words.deed_long(deed), control);
+            if deed == Deed::Ring {
+                return match &self.ring.wrong {
+                    _ if !studio.system().ring.hears() => row.detail(words.no_keys_from_afar()).disabled(true),
+                    Some(wrong) if typing => row.warning(wrong.clone()),
+                    _ if refused.contains(&deed) => row.warning(words.ring_keys_are_taken(&text)),
+                    _ => row,
+                };
+            }
             match self.taken {
                 Some((wanted, other)) if wanted == deed => row.warning(words.keys_belong_to(other)),
                 _ if typing && self.unfit => row.warning(words.keys_unfit()),
@@ -653,6 +698,14 @@ impl PreferencesScreen {
         let mut parts = vec![hint(words.click_hotkey(), cx).into_any_element()];
         parts.extend(self.print_screen(words, cx).map(IntoElement::into_any_element));
         parts.push(div().flex().flex_col().flex_none().gap(d.row_gap).child(title).child(rows).into_any_element());
+        if studio.system().ring.hears() {
+            let show = act(cx, |_: &mut Self, _, cx| cx.emit(PreferencesEvent::Lesson));
+            let run = ShortcutRow::new(words.run_one()).gesture(words.flick_and_let_go()).detail(words.or_its_number());
+            let away = ShortcutRow::new(words.put_it_away()).keys(["Esc"]);
+            let list = ShortcutList::new(words.in_the_ring(), [run, away]);
+            let show = Button::new("show-the-ring", words.show_me_how()).tone(Tone::Link).on_click(show);
+            parts.push(div().flex_none().child(list.action(show)).into_any_element());
+        }
         parts
     }
 
@@ -835,7 +888,7 @@ fn theme_name(name: &str) -> String {
 }
 
 impl Render for PreferencesScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
         let words = self.studio.read(cx).words();
@@ -844,6 +897,7 @@ impl Render for PreferencesScreen {
             words.look_of_the_app(),
             words.recording(),
             words.camera_and_keys(),
+            words.ring(),
             words.hotkeys(),
             words.files(),
         ];
@@ -853,6 +907,7 @@ impl Render for PreferencesScreen {
             Page::Look => self.look(words, cx),
             Page::Recording => self.recording(words, cx),
             Page::Camera => self.camera_and_keys(words, cx),
+            Page::Ring => self.ring_page(words, window, cx),
             Page::Hotkeys => self.hotkeys(words, cx),
             Page::Files => self.files(words, cx),
         };

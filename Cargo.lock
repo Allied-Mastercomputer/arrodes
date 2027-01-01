@@ -233,8 +233,8 @@ dependencies = [
 
 [[package]]
 name = "allied-gpui"
-version = "0.33.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.33.0#caaa4c3670ff30c43e17a92803d7e8324fb8009e"
+version = "0.33.3"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?rev=187bf6299f7ce0a04ad772a767ef79c5f01e6e2b#187bf6299f7ce0a04ad772a767ef79c5f01e6e2b"
 dependencies = [
  "am-tokens",
  "gpui-kit",
@@ -257,8 +257,8 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "am-tokens"
-version = "0.33.0"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.33.0#caaa4c3670ff30c43e17a92803d7e8324fb8009e"
+version = "0.33.3"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?rev=187bf6299f7ce0a04ad772a767ef79c5f01e6e2b#187bf6299f7ce0a04ad772a767ef79c5f01e6e2b"
 
 [[package]]
 name = "android_system_properties"

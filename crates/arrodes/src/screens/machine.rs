@@ -65,6 +65,8 @@ pub struct Machine {
     beckon: Mutex<Option<Beckon>>,
     /// Whether the ring can be called here. Its windows are there all the time, which most tests know nothing of.
     pub rings: AtomicBool,
+    /// Whether there is a line on the edge of the screen here.
+    pub edges: AtomicBool,
     pub faults: Faults,
     /// How a running recording is doing.
     pub health: Mutex<Health>,
@@ -566,7 +568,7 @@ impl Films for Parts {
 }
 
 impl RingEars for Parts {
-    fn listen(&self, keys: &str, tell: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>> {
+    fn listen(&self, keys: &str, _: bool, tell: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>> {
         if is(&self.0.faults.ring_taken) {
             return Err(PortError::failed("the ring", "another program has its keys"));
         }
@@ -585,6 +587,12 @@ struct Listening(Arc<Machine>);
 impl RingEar for Listening {
     fn rest(&self) {
         self.0.note("the ring rests");
+    }
+
+    fn call(&self) {
+        let (at, since) = ((420, 300), std::time::Instant::now());
+        self.0.beckons(Beck::Called { at, since, beyond: false });
+        self.0.beckons(Beck::LetGo { at, since });
     }
 }
 
@@ -673,6 +681,10 @@ impl OwnWindows for Parts {
         } else {
             now.0.remove(&window);
         }
+    }
+
+    fn waits_unseen(&self) -> bool {
+        is(&self.0.edges)
     }
 
     fn stays_out_of_pictures(&self) -> bool {

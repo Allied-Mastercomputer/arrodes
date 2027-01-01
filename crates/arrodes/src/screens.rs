@@ -10,6 +10,7 @@ mod choose;
 mod desk;
 mod done;
 mod draw;
+mod edge;
 mod editor;
 mod face;
 mod file_side;
@@ -19,6 +20,7 @@ mod halo;
 mod home;
 mod ink;
 mod keys;
+mod lesson;
 mod library;
 mod live;
 #[cfg(test)]

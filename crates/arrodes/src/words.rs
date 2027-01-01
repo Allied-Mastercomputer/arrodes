@@ -2,7 +2,8 @@
 
 use arrodes_core::camera::Control;
 use arrodes_core::port::{Call, TrayLine, TrayMenus};
-use arrodes_core::settings::{hotkey_text, Deed, Language, Settings};
+use arrodes_core::ring::EdgeSide;
+use arrodes_core::settings::{hotkey_text, Deed, Language, Settings, SystemUse};
 
 /// The texts in one language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -485,6 +486,27 @@ words! {
     menus_may_be_missing: "Menu của app này có thể thiếu trên bản Windows này. Muốn có menu thì quay theo vùng", "Menus of this app may be missing on this Windows. To have them, record a region instead";
     save_to: "Lưu vào", "Save to";
     ring_over_an_admin: "Bấm vào một ô, hoặc bấm ra ngoài để đóng", "Click one, or click outside to close";
+    ring: "Vòng tròn", "Ring";
+    the_ring: "Vòng tròn", "The ring";
+    on_the_edge: "Ở mép màn hình", "On the edge";
+    show_me_how: "Chỉ tôi cách dùng", "Show me how";
+    in_the_ring: "Trong vòng tròn", "In the ring";
+    take_out: "Bỏ ra:", "Take out";
+    add: "Thêm", "Add";
+    around_the_pointer: "Quanh con trỏ", "Around the pointer";
+    hold_flick_let_go: "Giữ, hất, thả; hoặc bấm số", "Hold, flick, let go; or press a number";
+    press_the_new_keys: "Bấm phím mới. Esc giữ phím cũ", "Press the new keys now. Esc leaves them as they are";
+    hold_something_with_it: "Giữ thêm Ctrl, Alt hoặc Shift", "Hold Ctrl, Alt or Shift with it";
+    it_needs_keys: "Cần có phím để gọi", "It needs keys to be called by";
+    choose_the_keys: "Chọn phím", "Choose the keys";
+    no_keys_from_afar: "Hệ thống này chưa chuyển phím cho app chạy nền", "This system does not pass keys to an app in the background yet";
+    side_button: "Nút bên của chuột", "Side button of the mouse";
+    side_button_hint: "Giữ thay cho phím", "Held in place of the keys";
+    not_here_yet: "Hệ thống này chưa có", "Not on this system yet";
+    edge_of_the_screen: "Ở mép màn hình", "On the edge of the screen";
+    edge_hint: "Một vạch mảnh ở đó mở vòng tròn", "A thin line there opens it";
+    pointing: "Trỏ vào", "Pointing";
+    pressing: "Bấm vào", "Pressing";
     open_arrodes: "Mở Arrodes", "Open Arrodes";
     choose_an_app: "Chọn một ứng dụng", "Choose an app";
     moments_are_off: "Đang tắt. Mở trang của nó", "Off. Opens its page";
@@ -748,6 +770,34 @@ words! {
     welcome: "Chào mừng đến với Arrodes", "Welcome to Arrodes";
     check_once: "Xem qua một lần, rồi quay", "Check this once, then record";
     two_keys: "Hai phím cần nhớ", "Two keys to remember";
+    three_keys: "Ba phím cần nhớ", "Three keys to remember";
+    everything_around: "Mọi thứ, quanh con trỏ", "Everything, around the pointer";
+    call_the_ring: "Gọi vòng tròn", "Call the ring";
+    line_on_the_edge: "Vạch ở mép màn hình", "Line on the edge";
+    choose_what_is_in_it: "Chọn thứ có trong đó", "Choose what is in it";
+    hide_it_for_an_hour: "Ẩn một giờ", "Hide it for an hour";
+    turn_it_off: "Tắt đi", "Turn it off";
+    put_it_back: "Hiện lại", "Put it back";
+    line_away_for_an_hour: "Vạch ẩn trong một giờ", "The line is away for an hour";
+    line_comes_back: "Hết giờ nó tự hiện lại. Phím vẫn gọi được vòng tròn", "It comes back by itself. The keys still call the ring";
+    line_is_off: "Vạch đã tắt", "The line is off";
+    line_on_again: "Bật lại trong Cài đặt, hoặc ở menu của biểu tượng dưới khay", "Turn it on again in Settings, or in the menu of the tray";
+    still_calls_it: "vẫn gọi được vòng tròn", "still calls the ring";
+    calls_it_anywhere: "gọi nó từ mọi app", "calls it from any app";
+    hold_flick_and_let_go: "Giữ, hất, thả", "Hold, flick, let go";
+    flick_with_usual_keys: "Giữ Alt và phím dưới Esc, hất chuột lên, rồi thả", "Hold Alt and the key below Esc, flick the mouse up, let go";
+    or_with_no_mouse: "Hoặc không cần chuột", "Or with no mouse";
+    press_the_number: "Gọi vòng tròn, rồi bấm số của thứ bạn cần", "Call the ring, then press the number of what you want";
+    then: "rồi", "then";
+    forgot_the_keys: "Quên phím?", "Forgot the keys?";
+    skip: "Bỏ qua", "Skip";
+    you_know_the_ring: "Bạn đã biết dùng vòng tròn", "You know the ring";
+    see_this_again: "Muốn xem lại thì vào Cài đặt, Vòng tròn", "It is in Settings, Ring, if you want to see this again";
+    once_more: "Làm lại", "Once more";
+    run_one: "Chạy một thứ", "Run one";
+    flick_and_let_go: "Hất rồi thả", "Flick and let go";
+    or_its_number: "Hoặc số của nó, 1 đến 8", "Or its number, 1 to 8";
+    put_it_away: "Cất đi", "Put it away";
     all_good: "Ổn rồi", "All good";
     not_heard: "Không nghe thấy", "Not heard";
     ready: "Sẵn sàng", "Ready";
@@ -774,6 +824,58 @@ impl Words {
     #[must_use]
     pub fn next_at_a_rate(self, next: &str, rate: u32) -> String {
         say!(self, "{next}, {rate} hình một giây", "{next}, {rate} a second")
+    }
+
+    pub fn flick_with_keys(self, keys: &str) -> String {
+        say!(self, "Giữ {keys}, hất chuột lên, rồi thả", "Hold {keys}, flick the mouse up, let go")
+    }
+
+    pub fn find_the_line(self, side: EdgeSide, presses: bool) -> String {
+        let (vi, en) = match side {
+            EdgeSide::Left => ("trái", "left"),
+            EdgeSide::Right => ("phải", "right"),
+            EdgeSide::Top => ("trên", "top"),
+            EdgeSide::Bottom => ("dưới", "bottom"),
+        };
+        if presses {
+            say!(self, "Bấm vào vạch mảnh ở mép {vi}", "Press the thin line at the {en} edge")
+        } else {
+            say!(self, "Để con trỏ trên vạch mảnh ở mép {vi}", "Rest the pointer on the thin line at the {en} edge")
+        }
+    }
+
+    pub fn step_of(self, step: usize, count: usize) -> String {
+        say!(
+            self,
+            "{step} trên {count}. Lúc tập không có gì bị chụp",
+            "{step} of {count}. Nothing is taken while you practise"
+        )
+    }
+
+    pub fn of_most(self, count: usize, most: usize) -> String {
+        say!(self, "{count} trên {most}", "{count} of {most}")
+    }
+
+    /// Keys that have a use already, and which.
+    pub fn keys_are(self, keys: &str, what: &str) -> String {
+        say!(self, "{keys} là {what}. Bấm phím khác", "{keys} is {what}. Press others")
+    }
+
+    pub fn ring_keys_are_taken(self, keys: &str) -> String {
+        say!(self, "App khác đã lấy {keys}. Bấm phím khác", "Another program took {keys}. Press others")
+    }
+
+    #[must_use]
+    pub const fn system_use(self, what: SystemUse) -> &'static str {
+        let (vi, en) = match what {
+            SystemUse::WindowMenu => ("của Windows, mở menu cửa sổ", "Windows, for the menu of a window"),
+            SystemUse::NextApp => ("của Windows, đổi qua app khác", "Windows, to go from app to app"),
+            SystemUse::CloseApp => ("của Windows, đóng app", "Windows, to close an app"),
+        };
+        match self.0 {
+            Language::Vietnamese => vi,
+            Language::English => en,
+        }
     }
 
     pub fn ring_hint(self, count: usize) -> String {
@@ -1295,18 +1397,25 @@ impl Words {
     }
 
     #[must_use]
-    pub fn tray(self, settings: &Settings, paused: bool) -> TrayMenus {
+    pub fn tray(self, settings: &Settings, paused: bool, (rings, edges): (bool, bool)) -> TrayMenus {
         let entry = |text: &str, call: Call| TrayLine::Entry { text: text.to_owned(), keys: String::new(), call };
         let deed = |text: &str, deed: Deed| TrayLine::Entry {
             text: text.to_owned(),
             keys: hotkey_text(settings.hotkeys.get(deed)),
             call: Call::Deed(deed),
         };
-        let waiting = vec![
+        let mut waiting = vec![
             deed(self.record(), Deed::Video),
             deed(self.take_picture(), Deed::Picture),
             deed(&self.save_moments(settings.replay_seconds), Deed::Replay),
             deed(self.record_steps(), Deed::Steps),
+            TrayLine::Between,
+            deed(self.call_the_ring(), Deed::Ring),
+            TrayLine::Flag {
+                text: self.line_on_the_edge().to_owned(),
+                on: settings.ring.edge.on,
+                call: Call::EdgeLine,
+            },
             TrayLine::Between,
             entry(self.edit_a_picture(), Call::EditPicture),
             entry(self.edit_a_video(), Call::EditVideo),
@@ -1318,6 +1427,13 @@ impl Words {
             TrayLine::Between,
             entry(self.quit(), Call::Quit),
         ];
+        // what cannot be done here, or has nothing that calls it, is no line of the menu
+        waiting.retain(|line| match line {
+            TrayLine::Entry { call: Call::Deed(Deed::Ring), .. } => rings,
+            TrayLine::Flag { call: Call::EdgeLine, .. } => edges,
+            _ => true,
+        });
+        waiting.dedup_by(|next, line| *next == TrayLine::Between && *line == TrayLine::Between);
         let recording = vec![
             TrayLine::Title(self.recording_for("0:00")),
             deed(self.stop(), Deed::Video),

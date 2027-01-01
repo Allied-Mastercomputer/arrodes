@@ -45,6 +45,13 @@ impl RingDeed {
     ];
 }
 
+/// Half a ring, or the menu of the line, goes when the pointer has been away for so long.
+pub const AWAY: Duration = Duration::from_millis(350);
+/// How often it is looked where the pointer is meanwhile.
+pub const NEAR: Duration = Duration::from_millis(50);
+/// The half ring is looked at for a moment before a lesson goes on.
+pub const SEEN: Duration = Duration::from_millis(900);
+
 /// What stands in the ring, and how it is called.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,12 +62,46 @@ pub struct RingSettings {
     pub deeds: Vec<RingDeed>,
     /// How often it was called, as long as it still tells how it is used.
     pub calls: u32,
+    /// The side button of the mouse, held, calls it as well.
+    pub side_button: bool,
+    pub edge: EdgeLine,
+    /// The person has been shown how it is used.
+    pub learnt: bool,
+}
+
+/// The thin line on an edge of the screen that opens half of the ring.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EdgeLine {
+    pub on: bool,
+    pub side: EdgeSide,
+    /// How far along that edge it stands, in thousandths.
+    pub along: u32,
+    /// It opens when it is pressed, and not when the pointer rests on it.
+    pub presses: bool,
+}
+
+impl Default for EdgeLine {
+    fn default() -> Self {
+        Self { on: true, side: EdgeSide::default(), along: 420, presses: false }
+    }
+}
+
+/// An edge of the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeSide {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 impl Default for RingSettings {
     fn default() -> Self {
         let deeds = RingDeed::ALL[..5].to_vec();
-        Self { on: true, deeds, calls: 0 }
+        Self { on: true, deeds, calls: 0, side_button: false, edge: EdgeLine::default(), learnt: false }
     }
 }
 
@@ -80,6 +121,63 @@ impl RingSettings {
             shown
         }
     }
+}
+
+impl EdgeLine {
+    /// Where on the edges the line goes when it is dragged to a place, told in parts of the screen from its upper left corner. The
+    /// sides are nearer than they look: most screens are wider than high.
+    pub fn drag_to(&mut self, (x, y): (f64, f64)) {
+        const WIDER: f64 = 1.6;
+        let edges = [
+            (EdgeSide::Left, x * WIDER),
+            (EdgeSide::Right, (1.0 - x) * WIDER),
+            (EdgeSide::Top, y),
+            (EdgeSide::Bottom, 1.0 - y),
+        ];
+        let nearest = edges.into_iter().min_by(|a, b| a.1.total_cmp(&b.1));
+        self.side = nearest.map_or(self.side, |(side, _)| side);
+        let along = if self.side.is_upright() { y } else { x };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "between 50 and 950")]
+        let along = (along.clamp(0.05, 0.95) * 1000.0).round() as u32;
+        self.along = along;
+    }
+
+    /// The middle of the line along its edge, in pixels of the desktop.
+    #[must_use]
+    pub fn middle(&self, monitor: crate::area::Area) -> i32 {
+        let (from, length) =
+            if self.side.is_upright() { (monitor.top, monitor.height) } else { (monitor.left, monitor.width) };
+        let share = u64::from(length) * u64::from(self.along.min(1000)) / 1000;
+        from.saturating_add(i32::try_from(share).unwrap_or(i32::MAX))
+    }
+}
+
+impl EdgeSide {
+    /// The left and the right one.
+    #[must_use]
+    pub const fn is_upright(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// Something of this size against an edge, its middle as near to `middle` as the monitor lets it be seen whole.
+#[must_use]
+pub fn at_edge(
+    side: EdgeSide,
+    middle: i32,
+    (width, height): (u32, u32),
+    monitor: crate::area::Area,
+) -> crate::area::Area {
+    let (width_, height_) = (width.cast_signed(), height.cast_signed());
+    let (right, bottom) = (monitor.left + monitor.width.cast_signed(), monitor.top + monitor.height.cast_signed());
+    let inside = |from: i32, to: i32, length: i32| (middle - length / 2).min(to - length).max(from);
+    let (left, top) = match side {
+        EdgeSide::Left => (monitor.left, inside(monitor.top, bottom, height_)),
+        EdgeSide::Right => (right - width_, inside(monitor.top, bottom, height_)),
+        EdgeSide::Top => (inside(monitor.left, right, width_), monitor.top),
+        EdgeSide::Bottom => (inside(monitor.left, right, width_), bottom - height_),
+    };
+    crate::area::Area { left, top, width, height }
 }
 
 /// A key that belongs to the ring while it is shown.
@@ -111,6 +209,8 @@ pub enum Beck {
     Moved((i32, i32)),
     /// A mouse button was pressed.
     Pressed((i32, i32)),
+    /// Another program came to the front.
+    Left,
     Key(RingKey),
 }
 
@@ -118,12 +218,19 @@ pub enum Beck {
 pub trait RingEar: Send {
     /// The ring is gone: its number keys and the mouse belong to the others again.
     fn rest(&self);
+    /// Calls the ring without its keys, as from a menu. It stays until something is chosen.
+    fn call(&self);
 }
 
 /// Listens for the call. It answers at once, without being asked again and again: the ring has to be seen within 50 ms.
 pub trait RingEars: Send + Sync {
-    /// `keys` as the settings write them. An error when the system refuses them, mostly because another program has them.
-    fn listen(&self, keys: &str, tell: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>>;
+    /// `keys` as the settings write them; empty when it is not called by keys. `side`: by the side button of the mouse too. An error
+    /// when the system refuses the keys, mostly because another program has them.
+    fn listen(&self, keys: &str, side: bool, tell: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>>;
+    /// Whether nothing else on this keyboard lives on these keys, such as the switch of an input method.
+    fn suits(&self, _keys: &str) -> bool {
+        true
+    }
     /// Whether this system can do it at all.
     fn hears(&self) -> bool {
         true
@@ -134,7 +241,7 @@ pub trait RingEars: Send + Sync {
 pub struct NoEars;
 
 impl RingEars for NoEars {
-    fn listen(&self, _: &str, _: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>> {
+    fn listen(&self, _: &str, _: bool, _: Box<dyn Fn(Beck) + Send>) -> PortResult<Box<dyn RingEar>> {
         Err(PortError::Unsupported)
     }
 
@@ -239,6 +346,31 @@ mod tests {
         assert_eq!(calling.let_go(None, now), Outcome::Stays);
         assert!(!calling.is_held());
         assert_eq!(calling.let_go(Some(1), now), Outcome::Stays);
+    }
+
+    #[test]
+    fn the_line_goes_to_the_nearest_edge() {
+        let mut line = EdgeLine::default();
+        let places = [
+            ((0.1, 0.5), EdgeSide::Left, 500),
+            ((0.95, 0.01), EdgeSide::Top, 950),
+            ((0.5, 0.9), EdgeSide::Bottom, 500),
+        ];
+        for (to, side, along) in places {
+            line.drag_to(to);
+            assert_eq!((line.side, line.along), (side, along));
+        }
+        line.drag_to((0.99, 0.999));
+        assert_eq!((line.side, line.along), (EdgeSide::Bottom, 950), "never into the corner");
+    }
+
+    #[test]
+    fn what_opens_at_an_edge_is_seen_whole() {
+        let monitor = Area { left: 1920, top: 0, width: 1920, height: 1080 };
+        let area = |side, middle| at_edge(side, middle, (100, 300), monitor);
+        assert_eq!(area(EdgeSide::Left, 540), Area { left: 1920, top: 390, width: 100, height: 300 });
+        assert_eq!(area(EdgeSide::Right, 20), Area { left: 3740, top: 0, width: 100, height: 300 });
+        assert_eq!(area(EdgeSide::Bottom, 3830), Area { left: 3740, top: 780, width: 100, height: 300 });
     }
 
     #[test]
