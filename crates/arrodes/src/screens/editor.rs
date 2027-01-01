@@ -35,6 +35,8 @@ use crate::words::Words;
 const HEIGHT: u32 = 720;
 /// The small pictures on the strip of the screen.
 const STRIP: u32 = 24;
+/// Every how manyth of them is made first.
+const STEP: u32 = 4;
 const STRIP_HEIGHT: u32 = 72;
 /// From one picture to the next while it plays.
 const TURN: Duration = POLL;
@@ -120,6 +122,16 @@ enum Hold {
     NewFrame { from: Point<Pixels> },
 }
 
+/// A part of the video that is carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Carried {
+    clip: usize,
+    /// Where it is drawn: it follows the pointer.
+    from: u64,
+    /// Its place among the others when it is let go.
+    place: usize,
+}
+
 /// The recording, once it was read.
 struct Film {
     project: Project,
@@ -171,6 +183,10 @@ pub struct EditorScreen {
     writes: bool,
     /// Where the dragged end stands, for the line through all rows.
     guide: Option<Caught>,
+    /// A part of the video on its way to another place.
+    carried: Option<Carried>,
+    /// It was put back before the button was let go: the rest of the drag does nothing.
+    put_back: bool,
     /// While the page for the export is shown: what the file is to be.
     exporting: Option<Choice>,
     /// Another folder than the usual one, for the videos of this recording.
@@ -221,6 +237,8 @@ impl EditorScreen {
             whole: true,
             writes: false,
             guide: None,
+            carried: None,
+            put_back: false,
             past: Vec::new(),
             ahead: Vec::new(),
             crop: None,
@@ -296,30 +314,51 @@ impl EditorScreen {
                 cx.notify();
             });
             let Some(project) = known else { return };
-            let more = cx.background_executor().spawn(async move {
-                let loud = |path: &Path| films.loudness(path, BARS).unwrap_or_default();
-                let (microphone, system) = (loud(&folder.join(MICROPHONE)), loud(&project.system(&folder)));
-                let length = project.length;
-                let all = Clip { source: Stretch { from: 0, to: length }, speed: 1.0 };
-                let whole = Edit { clips: vec![all], ..project.edit.clone() };
-                let project = Project { edit: whole, ..project };
-                let strip = (0..STRIP).filter_map(|i| {
-                    // the middle of the stretch each of them stands for
-                    let at = length * (2 * u64::from(i) + 1) / (2 * u64::from(STRIP));
-                    let picture =
-                        films.edited_picture(&folder, &project, arrodes_core::project::time(at), STRIP_HEIGHT);
-                    Some((at, picture.ok()?))
+            let (ears, heard, of) = (films.clone(), folder.clone(), project.clone());
+            let loud = cx.background_executor().spawn(async move {
+                let loud = |path: &Path| ears.loudness(path, BARS).unwrap_or_default();
+                (loud(&heard.join(MICROPHONE)), loud(&of.system(&heard)))
+            });
+            let told = screen.clone();
+            cx.spawn(async move |cx| {
+                let heard = loud.await;
+                let _ = told.update(cx, |screen: &mut Self, cx| {
+                    if let Some(film) = screen.film.as_mut() {
+                        (film.microphone, film.system) = heard;
+                    }
+                    cx.notify();
                 });
-                (microphone, system, strip.collect::<Vec<(u64, Bitmap)>>())
-            });
-            let (microphone, system, strip) = more.await;
-            let _ = screen.update(cx, |screen: &mut Self, cx| {
-                if let Some(film) = screen.film.as_mut() {
-                    (film.microphone, film.system) = (microphone, system);
-                    film.strip = strip.iter().map(|(at, picture)| (*at, to_image(picture))).collect();
+            })
+            .detach();
+            let length = project.length;
+            let all = Clip { source: Stretch { from: 0, to: length }, speed: 1.0 };
+            let whole = Edit { clips: vec![all], ..project.edit.clone() };
+            let project = Project { edit: whole, ..project };
+            // a few pictures over the whole length first, and then those between them
+            let order = (0..STRIP).filter(|i| i % STEP == 0).chain((0..STRIP).filter(|i| i % STEP != 0));
+            let order: Vec<u32> = order.collect();
+            for some in order.chunks(STRIP.div_ceil(STEP) as usize) {
+                let (films, folder, project, some) = (films.clone(), folder.clone(), project.clone(), some.to_vec());
+                let made = cx.background_executor().spawn(async move {
+                    let made = some.into_iter().filter_map(|i| {
+                        // the middle of the stretch each of them stands for
+                        let at = length * (2 * u64::from(i) + 1) / (2 * u64::from(STRIP));
+                        let time = arrodes_core::project::time(at);
+                        Some((at, films.edited_picture(&folder, &project, time, STRIP_HEIGHT).ok()?))
+                    });
+                    made.collect::<Vec<(u64, Bitmap)>>()
+                });
+                let made = made.await;
+                let there = screen.update(cx, |screen: &mut Self, cx| {
+                    if let Some(film) = screen.film.as_mut() {
+                        film.strip.extend(made.iter().map(|(at, picture)| (*at, to_image(picture))));
+                    }
+                    cx.notify();
+                });
+                if there.is_err() {
+                    return;
                 }
-                cx.notify();
-            });
+            }
         })
         .detach();
     }
@@ -609,6 +648,11 @@ impl EditorScreen {
     }
 
     fn release(&mut self, cx: &mut Context<'_, Self>) {
+        self.put_back = false;
+        if let Some(Carried { clip, place, .. }) = self.carried.take().filter(|carried| carried.place != carried.clip) {
+            self.change_on(|edit| edit.reorder(clip, place), cx);
+            self.chosen = Some(Chosen::Clip(place));
+        }
         let held = self.hold.take();
         self.guide = None;
         self.settle_sight();
@@ -678,6 +722,11 @@ impl EditorScreen {
             (true, "z") if keys.shift => self.redo(cx),
             (true, "z") => self.undo(cx),
             (true, "y") => self.redo(cx),
+            (false, "escape") if self.carried.is_some() => {
+                (self.carried, self.hold, self.guide, self.put_back) = (None, None, None, true);
+                self.past.pop();
+                cx.notify();
+            }
             (false, "escape") if self.crop.is_some() => self.end_crop(false, cx),
             (false, "escape") => {
                 self.filing = false;
@@ -694,12 +743,31 @@ impl EditorScreen {
             (true, "=" | "+") => self.look_closer(2.0, cx),
             (true, "-") => self.look_closer(0.5, cx),
             (true, "0") => self.look_closer(0.0, cx),
+            (false, "left") if keys.alt => self.move_part(false, cx),
+            (false, "right") if keys.alt => self.move_part(true, cx),
             (false, "left") if !keys.alt => self.nudge(-step, cx),
             (false, "right") if !keys.alt => self.nudge(step, cx),
             (false, "home") => self.seek(0, cx),
             (false, "end") => self.seek(u64::MAX, cx),
             _ => {}
         }
+    }
+
+    /// The chosen part goes before or behind its neighbour.
+    fn move_part(&mut self, later: bool, cx: &mut Context<'_, Self>) {
+        let count = self.film.as_ref().map_or(0, |film| film.project.edit.clips.len());
+        let Some(Chosen::Clip(clip)) = self.chosen else { return };
+        let place = if later { Some(clip + 1).filter(|place| *place < count) } else { clip.checked_sub(1) };
+        if let Some(place) = place {
+            self.change(|edit| edit.reorder(clip, place), cx);
+            self.chosen = Some(Chosen::Clip(place));
+        }
+    }
+
+    /// Whether Alt with an arrow key moves a part of the video here, and not the tab of the file.
+    pub fn moves_parts(&self) -> bool {
+        let several = self.film.as_ref().is_some_and(|film| film.project.edit.clips.len() > 1);
+        several && matches!(self.chosen, Some(Chosen::Clip(_)))
     }
 
     /// The name of what is edited: the recording, or the video from elsewhere.

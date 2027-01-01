@@ -4036,3 +4036,21 @@ fn an_empty_library_says_why(cx: &mut TestAppContext) {
     let name = newest(&mut user);
     assert!(user.can_press(Slot::Home, &name), "it is a picture");
 }
+
+/// The parts of a video change places with the keys, in one step that can be taken back.
+#[gpui_kit::test]
+fn the_parts_of_a_video_change_places(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-parts", cx, nothing_wrong);
+    records_to_edit(&mut user);
+    user.types(Slot::Editor, "shift-right shift-right shift-right");
+    user.presses(Slot::Editor, "Split");
+    let begins = |user: &mut User<'_>| {
+        user.finds(Slot::Editor, "Part 1").unwrap().size.width < user.finds(Slot::Editor, "Part 2").unwrap().size.width
+    };
+    let short_first = begins(&mut user);
+    user.presses(Slot::Editor, "Part 1");
+    user.types(Slot::Editor, "alt-right");
+    assert_ne!(begins(&mut user), short_first, "the two have changed places");
+    user.presses(Slot::Editor, "Undo");
+    assert_eq!(begins(&mut user), short_first);
+}

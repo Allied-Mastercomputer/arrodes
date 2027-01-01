@@ -11,7 +11,7 @@ use gpui_kit::{
     ObjectFit, ParentElement, Pixels, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 
-use super::{Chosen, EditorScreen, Group, Hold};
+use super::{Carried, Chosen, EditorScreen, Group, Hold};
 use crate::screens::support::{act, exact, hint};
 use crate::words::Words;
 
@@ -135,7 +135,10 @@ impl EditorScreen {
 
     /// A block is pulled. How far it went from where it was taken hold of counts and not where the pointer is, so nothing jumps
     /// under the pointer, and a short way is a short way.
-    fn pull(&mut self, chosen: Chosen, was: (f32, f32), to: TimelineMove, cx: &mut Context<'_, Self>) {
+    fn pull(&mut self, chosen: Chosen, was: (f32, f32), to: TimelineMove, pointer: u64, cx: &mut Context<'_, Self>) {
+        if self.put_back {
+            return;
+        }
         let grip = match to.grip {
             TimelineGrip::Start => Grip::Start,
             TimelineGrip::End => Grip::End,
@@ -158,7 +161,9 @@ impl EditorScreen {
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "milliseconds of a video")]
         let way = (f64::from(way) * self.sight.span as f64).round() as i64;
         let reach = if to.free { 0 } else { self.reach(cx) };
-        if let Chosen::Clip(i) = chosen {
+        if let (Chosen::Clip(i), Grip::Whole) = (chosen, grip) {
+            self.carry(i, way, pointer, cx);
+        } else if let Chosen::Clip(i) = chosen {
             self.pull_clip(i, grip == Grip::Start, origin, (way, reach), cx);
         } else {
             self.pull_other(chosen, grip, origin, (way, reach), cx);
@@ -171,7 +176,15 @@ impl EditorScreen {
         block
             .on_move(self.one_picture(), move |to: &TimelineMove, window, cx| {
                 answered(to.free, window, cx);
-                let _ = pulled.update(cx, |screen: &mut Self, cx| screen.pull(chosen, seen, *to, cx));
+                // the keys move a part by another way: it has no place between two others
+                let carries = matches!(chosen, Chosen::Clip(_)) && to.grip == TimelineGrip::Whole;
+                if carries && !cx.has_active_drag() {
+                    return;
+                }
+                let _ = pulled.update(cx, |screen: &mut Self, cx| {
+                    let at = screen.under_pointer(window, cx);
+                    screen.pull(chosen, seen, *to, at, cx);
+                });
             })
             .on_end(move |_, cx| drop(let_go.update(cx, Self::release)))
     }
@@ -181,6 +194,20 @@ impl EditorScreen {
         #[allow(clippy::cast_precision_loss, reason = "milliseconds of a video")]
         let part = self.picture_length() as f32 / self.sight.span.max(1) as f32;
         part
+    }
+
+    /// A part of the video is carried over the others. They make room, and stay so when it is let go.
+    fn carry(&mut self, clip: usize, way: i64, pointer: u64, cx: &mut Context<'_, Self>) {
+        let Some(edit) = self.film.as_ref().map(|film| &film.project.edit) else { return };
+        let Some((from, to)) = edit.clip_span(clip) else { return };
+        let last = edit.length().saturating_sub(to - from);
+        let before = self.carried.filter(|carried| carried.clip == clip).map_or(clip, |carried| carried.place);
+        let place = edit.place_under(clip, before, pointer);
+        let begins = edit.spans_in(&edit.order_with(clip, place))[clip].0;
+        self.carried = Some(Carried { clip, from: from.saturating_add_signed(way).min(last), place });
+        // it stands there for certain once it is let go
+        self.guide = Some(Caught { at: begins, caught: true });
+        cx.notify();
     }
 
     /// One end of a part of the recording: what is behind it in the video moves along.
@@ -372,9 +399,20 @@ impl EditorScreen {
     /// The parts of the recording the video is made of, with small pictures of what is in them.
     fn clips(&self, film: &super::Film, words: Words, cx: &Context<'_, Self>) -> Vec<TimelineBlock> {
         let edit = &film.project.edit;
-        let clips = (0..edit.clips.len()).filter_map(|i| {
+        let (carried, several) = (self.carried, edit.clips.len() > 1);
+        let order = carried.map(|carried| edit.order_with(carried.clip, carried.place));
+        let places = order.map(|order| edit.spans_in(&order));
+        // the one that is carried lies over the others
+        let mut all: Vec<usize> = (0..edit.clips.len()).collect();
+        all.sort_by_key(|i| carried.is_some_and(|carried| carried.clip == *i));
+        let clips = all.into_iter().filter_map(|i| {
             let (from, to) = edit.clip_span(i)?;
-            let span = self.sight.seen((from, to))?;
+            let seen = match (carried.filter(|carried| carried.clip == i), &places) {
+                (Some(carried), _) => (carried.from, carried.from + (to - from)),
+                (None, Some(places)) => places[i],
+                _ => (from, to),
+            };
+            let span = self.sight.seen(seen)?;
             let (begin, end) = self.sight.stretch();
             let (from, to) = (from.max(begin), to.min(end));
             let choose = act(cx, move |screen: &mut Self, window, cx| {
@@ -391,9 +429,10 @@ impl EditorScreen {
                 })
                 .collect();
             let selected = self.chosen == Some(Chosen::Clip(i));
-            let block = TimelineBlock::new(format!("clip-{i}"), words.part_number(i + 1), span, choose)
-                .fixed()
-                .selected(selected);
+            let block =
+                TimelineBlock::new(format!("clip-{i}"), words.part_number(i + 1), span, choose).selected(selected);
+            // alone it has no other place to go to
+            let block = if several { block } else { block.fixed() };
             // the accent is for the one that is chosen
             let block = if selected { block } else { block.tone(NoteTone::Neutral) };
             let block = self.movable(block, Chosen::Clip(i), span, cx);

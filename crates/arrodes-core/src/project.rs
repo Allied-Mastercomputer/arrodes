@@ -424,6 +424,54 @@ impl Edit {
         true
     }
 
+    /// The clips in the order they have while one of them is carried to another place.
+    #[must_use]
+    pub fn order_with(&self, clip: usize, place: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.clips.len()).filter(|i| *i != clip).collect();
+        order.insert(place.min(order.len()), clip);
+        order
+    }
+
+    /// Where each clip begins and ends in the video in such an order; the clips themselves keep their numbers.
+    #[must_use]
+    pub fn spans_in(&self, order: &[usize]) -> Vec<(u64, u64)> {
+        let (mut spans, mut begin) = (vec![(0, 0); self.clips.len()], 0);
+        for i in order {
+            let Some(clip) = self.clips.get(*i) else { continue };
+            let end = begin + faster(clip.source.length(), clip.speed);
+            (spans[*i], begin) = ((begin, end), end);
+        }
+        spans
+    }
+
+    /// The place of a carried clip when the pointer is at a moment of the video: a neighbour makes room as soon as the pointer is past
+    /// its middle. `place` is where it stood until now.
+    #[must_use]
+    pub fn place_under(&self, clip: usize, place: usize, at: u64) -> usize {
+        let mut place = place;
+        for _ in 0..self.clips.len() {
+            let order = self.order_with(clip, place);
+            let spans = self.spans_in(&order);
+            let middle = |place: usize| order.get(place).map(|i| u64::midpoint(spans[*i].0, spans[*i].1));
+            if middle(place + 1).is_some_and(|middle| at > middle) {
+                place += 1;
+            } else if place.checked_sub(1).and_then(middle).is_some_and(|middle| at < middle) {
+                place -= 1;
+            } else {
+                break;
+            }
+        }
+        place
+    }
+
+    /// Puts a clip at another place among the others. What was laid over it goes along, for it belongs to the recording.
+    pub fn reorder(&mut self, clip: usize, place: usize) {
+        if clip < self.clips.len() {
+            let held = self.clips.remove(clip);
+            self.clips.insert(place.min(self.clips.len()), held);
+        }
+    }
+
     /// Takes a clip out; the last one stays.
     pub fn remove(&mut self, clip: usize) -> bool {
         let there = self.clips.len() > 1 && clip < self.clips.len();
@@ -437,15 +485,16 @@ impl Edit {
     /// it. It never becomes shorter than `least`.
     pub fn pull(&mut self, clip: usize, start: bool, to: u64, least: u64, length: u64) {
         let Some(now) = self.clips.get(clip).copied() else { return };
-        // neighbours that follow each other in the recording must not show the same twice
-        let before = clip.checked_sub(1).and_then(|i| self.clips.get(i)).map(|clip| clip.source.to);
-        let after = self.clips.get(clip + 1).map(|clip| clip.source.from);
+        // no two may show the same, wherever they stand in the video
+        let others = || self.clips.iter().enumerate().filter(move |(i, _)| *i != clip).map(|(_, other)| other.source);
+        let before = others().map(|other| other.to).filter(|to| *to <= now.source.from).max();
+        let after = others().map(|other| other.from).filter(|from| *from >= now.source.to).min();
         let source = &mut self.clips[clip].source;
         if start {
-            let first = before.filter(|before| *before <= now.source.from).unwrap_or(0);
+            let first = before.unwrap_or(0);
             source.from = to.clamp(first, now.source.to.saturating_sub(least).max(first));
         } else {
-            let end = after.filter(|after| *after >= now.source.to).unwrap_or(length);
+            let end = after.unwrap_or(length);
             source.to = to.clamp((now.source.from + least).min(end), end);
         }
     }
@@ -589,6 +638,25 @@ mod tests {
         assert_eq!(edit.clips[1].source.to, 5000);
         edit.pull(1, false, 0, 100, 5000);
         assert_eq!(edit.clips[1].source.to, 1100);
+    }
+
+    #[test]
+    fn a_part_changes_places_and_what_lies_over_it_goes_along() {
+        let mut edit = edit(&[(0, 1000, 1.0), (1000, 3000, 1.0), (3000, 3400, 1.0)]);
+        let text = Stretch { from: 1500, to: 2000 };
+        // the pointer has to pass the middle of a neighbour, also on the way back
+        assert_eq!(edit.place_under(0, 0, 1900), 0);
+        assert_eq!(edit.place_under(0, 0, 2100), 1);
+        assert_eq!(edit.place_under(0, 1, 1100), 1);
+        assert_eq!(edit.place_under(0, 1, 900), 0);
+        assert_eq!(edit.place_under(0, 0, 9000), 2);
+        assert_eq!(edit.spans_in(&edit.order_with(0, 1)), [(2000, 3000), (0, 2000), (3000, 3400)]);
+        edit.reorder(0, 1);
+        assert_eq!(edit.clips.iter().map(|clip| clip.source.from).collect::<Vec<_>>(), [1000, 0, 3000]);
+        assert_eq!(edit.shown_spans(text), [(500, 1000)]);
+        // and a pulled end still shows nothing twice
+        edit.pull(1, false, 2500, 100, 5000);
+        assert_eq!(edit.clips[1].source.to, 1000);
     }
 
     #[test]

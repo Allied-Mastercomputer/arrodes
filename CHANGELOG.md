@@ -11,6 +11,7 @@ part gets its number and its date.
 Known faults: #9
 
 ### Added
+- The parts of a video change places: drag one over the others, or move it with Alt and an arrow key. Texts, zooms and what is hidden go along
 - Several marks are turned and resized together by the frame around them
 - "Save as" offers PNG and JPEG
 - A ring of actions around the pointer, called from every program with Alt and the key below Escape: flick towards one and let go, or press its number. While something is recorded it steers the recording ([47f18b0](https://github.com/Allied-Mastercomputer/arrodes/commit/47f18b0))
@@ -31,6 +32,7 @@ Known faults: #9
 - "Shortcuts" in the main window and in the tray opens the sheet with all keys, as F1 does ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Changed
+- The video editor shows its strip of pictures little by little, and no longer only once all of them and the sound are read
 - An empty library says what is missing, and leads to the place where it is made
 - The card of a finished video goes by itself after the time that is set for cards, as that of a picture does
 - A new logo, drawn for every size from 16 to 256 pixels ([811a2ab](https://github.com/Allied-Mastercomputer/arrodes/commit/811a2ab))

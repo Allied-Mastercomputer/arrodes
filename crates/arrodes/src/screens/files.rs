@@ -431,7 +431,11 @@ impl FilesScreen {
     fn give_up(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let (key, keys) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         // before the picture takes the arrows for its marks
-        if keys.alt && !keys.control && !keys.shift && !self.asks && ["left", "right"].contains(&key) {
+        let parts = matches!(
+            self.files.get(self.chosen).map(|opened| &opened.view),
+            Some(View::Video(screen)) if screen.read(cx).moves_parts()
+        );
+        if keys.alt && !keys.control && !keys.shift && !self.asks && !parts && ["left", "right"].contains(&key) {
             let to = if key == "left" { self.chosen.checked_sub(1) } else { Some(self.chosen + 1) };
             if let Some(to) = to {
                 self.move_tab(self.chosen, to, cx);
