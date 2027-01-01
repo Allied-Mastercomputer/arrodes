@@ -4,7 +4,7 @@ severity: error
 message: the system is asked on the thread of the interface
 note: |
   Opening, deleting and copying can wait for another program, and the system may enter the interface again while it works,
-  which ends the app. Clone the port and call it in `Studio::work`.
+  which ends the app. Clone the port and call it in `Studio::work`. `clipboard.turn()` only reads a number.
 files:
   - crates/arrodes/src/**/*.rs
 rule:
@@ -18,4 +18,4 @@ rule:
 constraints:
   CALL:
     not:
-      regex: ^clone$
+      regex: ^(clone|turn)$

@@ -4,6 +4,8 @@ valid:
     fn f() { let files = self.system.files.clone(); }
   - |
     fn f() { Self::work(cx, move || system.clipboard.put_files(&paths), then) }
+  - |
+    fn f() { let turn = self.studio.read(cx).system().clipboard.turn(); }
 invalid:
   - |
     fn f() { self.system.files.show(path); }

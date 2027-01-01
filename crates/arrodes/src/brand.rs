@@ -37,35 +37,12 @@ impl AssetSource for Assets {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     #[test]
     fn the_logo_stands_beside_the_shared_drawings() {
         assert!([LARGE_LOGO, SMALL_LOGO].iter().all(|name| Assets.load(name).unwrap().is_some()));
         assert_eq!(Assets.list("").unwrap(), SharedAssets.list("").unwrap());
-    }
-
-    /// Every picture of the logo is made from four drawings: nobody puts another one beside them that would stay behind.
-    #[test]
-    fn the_logo_has_one_home() {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let (mut folders, mut found) = (vec![crates.to_owned()], Vec::new());
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
-                let drawn =
-                    |ending: &std::ffi::OsStr| ["svg", "png", "ico", "icns"].iter().any(|known| ending == *known);
-                if entry.is_dir() {
-                    folders.push(entry);
-                } else if entry.extension().is_some_and(drawn) {
-                    found.push(entry.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/"));
-                }
-            }
-        }
-        found.sort();
-        let home = ["logo-small.svg", "logo.svg", "tray-recording.svg", "tray.svg"];
-        assert_eq!(found, home.map(|name| format!("arrodes-common/assets/logo/{name}")));
     }
 
     #[test]

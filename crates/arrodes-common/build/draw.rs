@@ -1,4 +1,4 @@
-// Draws the logo at the sizes its pictures need. Every picture of it is made from the four drawings in `assets/logo`.
+//! Draws the logo at the sizes its pictures need. Every picture of it is made from the four drawings in `assets/logo`.
 
 use resvg::{tiny_skia, usvg};
 
