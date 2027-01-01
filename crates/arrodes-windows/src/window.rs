@@ -211,6 +211,19 @@ impl OwnWindows for AppWindows {
         tell_refusal(window, "resize it", unsafe { SetWindowPos(window, None, 0, 0, width, height, how) });
     }
 
+    fn reshape(&self, window: isize, by: (i32, i32), width: u32, height: u32) {
+        match self.content(window) {
+            Some(now) if by != (0, 0) => {
+                self.place(window, Area { left: now.left + by.0, top: now.top + by.1, width, height });
+            }
+            _ => self.resize(window, width, height),
+        }
+    }
+
+    fn content(&self, window: isize) -> Option<Area> {
+        window_and_content(HWND(window as *mut _)).map(|(_, content)| content)
+    }
+
     fn show_quietly(&self, window: isize, area: Area) {
         // measured and put right while nobody sees it: a window that is shown first would jump
         self.place(window, area);

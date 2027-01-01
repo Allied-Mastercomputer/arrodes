@@ -10,6 +10,10 @@ use crate::port::{PortError, PortResult};
 pub const MOST: usize = 8;
 /// With fewer it is no ring.
 pub const LEAST: usize = 2;
+/// How long the pointer rests on the bar, or is away from it, before the names of its buttons get room or lose it. Shorter than
+/// it takes a name to show, and long enough for a pointer that only passes.
+pub const BAR_REST: Duration = Duration::from_millis(250);
+
 /// Keys held no longer than this were only pressed: the ring stays, and is used like a menu.
 pub const PRESSED: Duration = Duration::from_millis(200);
 /// How often the ring tells how it is used.

@@ -134,7 +134,7 @@ impl Render for WelcomeScreen {
             microphone,
             OptionRow::new(words.save_to(), folder)
                 .icon(Icon::Folder)
-                .detail(studio.video_folder().to_string_lossy().into_owned()),
+                .path(studio.video_folder().to_string_lossy().into_owned()),
         ];
         let ring = studio.hears_ring() && !settings.hotkeys.ring.is_empty();
         let keys = ring.then_some(Deed::Ring).into_iter().chain([Deed::Picture, Deed::Video]).map(|deed| {

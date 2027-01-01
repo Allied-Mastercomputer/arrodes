@@ -74,12 +74,6 @@ pub struct PreferencesScreen {
 
 impl EventEmitter<PreferencesEvent> for PreferencesScreen {}
 
-/// The last two folders of a path, which are enough to know it.
-fn short(path: &Path) -> String {
-    let names: Vec<_> = path.iter().rev().take(2).map(|name| name.to_string_lossy()).collect();
-    names.into_iter().rev().collect::<Vec<_>>().join(", ")
-}
-
 impl PreferencesScreen {
     pub fn new(studio: Entity<Studio>, page: Page, cx: &mut Context<'_, Self>) -> Self {
         cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| match event {
@@ -308,7 +302,8 @@ impl PreferencesScreen {
             .detach();
         });
         let button = Button::new(id, words.change_it()).tone(Tone::Secondary).size(ButtonSize::Small).on_click(choose);
-        OptionRow::new(label, div().debug_selector(|| id.to_owned()).child(button)).detail(short(now))
+        OptionRow::new(label, div().debug_selector(|| id.to_owned()).child(button))
+            .path(now.to_string_lossy().into_owned())
     }
 
     /// A row with a switch.

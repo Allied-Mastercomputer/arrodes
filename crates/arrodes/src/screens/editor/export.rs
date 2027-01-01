@@ -136,7 +136,7 @@ impl EditorScreen {
         let other = Button::new("into", words.change_it())
             .tone(Tone::Ghost)
             .on_click(act(cx, |_: &mut Self, _, cx| ask_folder(false, cx)));
-        let row = OptionRow::new(name, other).icon(Icon::Folder).detail(folder.display().to_string());
+        let row = OptionRow::new(name, other).icon(Icon::Folder).path(folder.display().to_string());
         let gif = choice.format == Format::Gif;
         let name = if gif { words.export_the_gif() } else { words.export_the_video() };
         let begin = act(cx, |screen: &mut Self, _, cx| screen.make(cx));

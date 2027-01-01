@@ -5,9 +5,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use allied_gpui::{
-    Around, Button, ButtonSize, Countdown, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone, Question,
-    ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarNote, ToolbarRule, ToolbarSeparator,
-    ToolbarStatus, ToolbarTime,
+    Around, Button, ButtonSize, Countdown, HintSide, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone,
+    Question, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarNote, ToolbarRule,
+    ToolbarSeparator, ToolbarStatus, ToolbarTime,
 };
 use arrodes_core::area::Area;
 use arrodes_core::camera::CameraState;
@@ -201,6 +201,15 @@ impl Way {
         }
     }
 
+    /// Where the buttons tell their names: away from the edge the bar stands at, and not over the other buttons.
+    const fn side(self) -> HintSide {
+        if self.up {
+            HintSide::Left
+        } else {
+            HintSide::Above
+        }
+    }
+
     /// Between two groups.
     fn rule(self) -> AnyElement {
         if self.up {
@@ -214,7 +223,7 @@ impl Way {
     fn main(self, id: &'static str, name: &'static str, icon: Icon) -> Button {
         let button = Button::new(id, name).tone(Tone::Danger);
         if self.up || self.small {
-            button.icon_only(icon).size(ButtonSize::Large)
+            button.icon_only(icon).size(ButtonSize::Large).hint_side(self.side())
         } else {
             button.icon(icon)
         }
@@ -236,6 +245,17 @@ enum Ask {
     Again,
 }
 
+/// What the pointer on the bar does.
+#[derive(Default)]
+struct Near {
+    over: bool,
+    /// The names of the buttons have room beside the bar. The window has none else: it would take the presses meant for what is below.
+    roomy: bool,
+    /// How often the pointer has left. Each time the buttons begin anew, so no name stays behind.
+    visits: usize,
+    rest: Option<Task<()>>,
+}
+
 /// The bar. It stands on a monitor that is not recorded when a whole one is.
 pub struct RecordBar {
     studio: Entity<Studio>,
@@ -255,6 +275,7 @@ pub struct RecordBar {
     /// The microphone is lost now; while it is told that it is back, the time that is told.
     voice_lost: bool,
     voice_back: Option<Task<()>>,
+    near: Near,
     focus: FocusHandle,
 }
 
@@ -309,13 +330,20 @@ impl RecordBar {
         let (floating, focus) = (Floating::new(studio.read(cx).system(), monitor), cx.focus_handle());
         window.focus(&focus, cx);
         if let Some(number) = number(window) {
-            let own_windows = studio.read(cx).system().own_windows.clone();
+            let system = studio.read(cx).system().clone();
             // a press on the frame lifts it over the bar, and then no button could be reached: there would be no way out
-            cx.spawn(async move |bar, cx| {
-                while bar.upgrade().is_some() {
-                    own_windows.put_on_top(number);
-                    cx.background_executor().timer(POLL).await;
+            cx.spawn(async move |bar, cx| loop {
+                system.own_windows.put_on_top(number);
+                let (window, pointer) = (system.own_windows.content(number), system.screen.pointer());
+                let there = bar.update(cx, |bar: &mut Self, cx| {
+                    let Some(window) = window else { return };
+                    let at = Area { left: pointer.0, top: pointer.1, width: 1, height: 1 };
+                    bar.rests(at.within(bar.floating.without_room(window)).is_some(), cx);
+                });
+                if there.is_err() {
+                    return;
                 }
+                cx.background_executor().timer(POLL).await;
             })
             .detach();
         }
@@ -332,6 +360,7 @@ impl RecordBar {
             marked: None,
             voice_lost: false,
             voice_back: None,
+            near: Near::default(),
             focus,
         }
     }
@@ -356,7 +385,7 @@ impl RecordBar {
             let choose = act(cx, move |bar: &mut Self, _, cx| {
                 bar.studio.update(cx, |studio, cx| studio.pick_another(source, cx));
             });
-            ToolButton::new(id, icon, label, choose).pressed(now == source)
+            ToolButton::new(id, icon, label, choose).hint_side(HintSide::Above).pressed(now == source)
         });
         kinds.collect()
     }
@@ -369,9 +398,27 @@ impl RecordBar {
             .framed()
             .child(ToolbarStatus { live: false, value: clock(0).into(), detail: words.choose_tab_in_browser().into() })
             .child(ToolbarSeparator)
-            .child(ToolButton::new("browser", Icon::Window, words.show_the_browser(), show))
+            .child(ToolButton::new("browser", Icon::Window, words.show_the_browser(), show).hint_side(HintSide::Above))
             .child(Button::new("cancel", words.cancel()).icon(Icon::Close).tone(Tone::Secondary).on_click(cancel))
             .child(ToolbarGrip::new(|_, _, _| {}))
+    }
+
+    /// Whether the pointer is on the bar now. The system is asked, for a window is not always told that it has left.
+    fn rests(&mut self, over: bool, cx: &mut Context<'_, Self>) {
+        if over == self.near.over {
+            return;
+        }
+        self.near.over = over;
+        self.near.rest = Some(cx.spawn(async move |bar, cx| {
+            cx.background_executor().timer(arrodes_core::ring::BAR_REST).await;
+            let _ = bar.update(cx, |bar: &mut Self, cx| {
+                bar.near.roomy = over;
+                if !over {
+                    bar.near.visits += 1;
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn counts(&self, cx: &Context<'_, Self>) -> bool {
@@ -394,13 +441,13 @@ impl RecordBar {
         let (name, icon) =
             if way.small { (words.show_everything(), Icon::Maximize2) } else { (words.make_it_small(), Icon::Shrink) };
         let fold = act(cx, move |bar: &mut Self, _, cx| bar.stand(|settings| settings.small_bar = !way.small, cx));
-        let fold = ToolButton::new("fold", icon, name, fold).into_any_element();
+        let fold = ToolButton::new("fold", icon, name, fold).hint_side(way.side()).into_any_element();
         if way.small {
             return vec![fold];
         }
         let name = if way.up { words.lay_it_flat() } else { words.stand_it_upright() };
         let turn = act(cx, move |bar: &mut Self, _, cx| bar.stand(|settings| settings.upright_bar = !way.up, cx));
-        vec![ToolButton::new("turn", Icon::RotateCw, name, turn).into_any_element(), fold]
+        vec![ToolButton::new("turn", Icon::RotateCw, name, turn).hint_side(way.side()).into_any_element(), fold]
     }
 
     /// What is about to be recorded, for a bar that has no room for the other kinds.
@@ -423,7 +470,7 @@ impl RecordBar {
         let choose = act(cx, move |bar: &mut Self, _, cx| {
             bar.studio.update(cx, |studio, cx| studio.pick_another(source, cx));
         });
-        ToolButton::new("what", icon, name, choose).into_any_element()
+        ToolButton::new("what", icon, name, choose).hint_side(way.side()).into_any_element()
     }
 
     /// Opens the menu, and looks what is plugged in now.
@@ -682,7 +729,7 @@ impl Render for RecordBar {
                         studio.change_settings(|settings| *field(settings) = !*field(settings), cx);
                     });
                 });
-                ToolButton::new(id, icon, label, flip).switch(on)
+                ToolButton::new(id, icon, label, flip).hint_side(way.side()).switch(on)
             })
             .collect();
         let stop = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::stop_recording));
@@ -690,9 +737,9 @@ impl Render for RecordBar {
         let draw = act(cx, move |bar: &mut Self, _, cx| {
             bar.studio.update(cx, |studio, cx| studio.set_drawing(!draws, cx));
         });
-        let draw = studio
-            .can_draw()
-            .then(|| ToolButton::new("draw", Icon::Pen, words.draw_on_the_screen(), draw).pressed(draws));
+        let draw = studio.can_draw().then(|| {
+            ToolButton::new("draw", Icon::Pen, words.draw_on_the_screen(), draw).hint_side(way.side()).pressed(draws)
+        });
         let bar = if tab && runs && studio.waits_for_tab() {
             Self::waits_for_tab(words, cx)
         } else if let Some(recorded) = recorded {
@@ -703,24 +750,26 @@ impl Render for RecordBar {
                 .bar()
                 .child(way.time(!paused, clock(recorded.as_secs()), if paused { words.paused() } else { "" }))
                 .child(way.main("stop", words.stop(), Icon::Stop).on_click(stop))
-                .child(ToolButton::new("pause", icon, name, pause))
+                .child(ToolButton::new("pause", icon, name, pause).hint_side(way.side()))
                 .child(way.rule());
             if way.small {
                 bar.children(Self::ways(way, words, cx))
             } else {
                 let choices = act(cx, |bar: &mut Self, _, cx| bar.open_menu(cx));
-                let choices =
-                    ToolButton::new("choices", Icon::Ellipsis, words.more_choices(), choices).pressed(self.menu);
+                let choices = ToolButton::new("choices", Icon::Ellipsis, words.more_choices(), choices)
+                    .hint_side(way.side())
+                    .pressed(self.menu);
                 let throw = act(cx, |bar: &mut Self, _, cx| {
                     (bar.menu, bar.asked) = (false, Some(Ask::Throw));
                     cx.notify();
                 });
                 let throw = ToolButton::new("throw", Icon::Trash, words.discard(), throw)
+                    .hint_side(way.side())
                     .pressed(self.asked == Some(Ask::Throw));
                 let mark = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::mark_moment));
                 bar.children(switches)
                     .children(draw)
-                    .child(ToolButton::new("mark", Icon::Flag, words.mark_this_moment(), mark))
+                    .child(ToolButton::new("mark", Icon::Flag, words.mark_this_moment(), mark).hint_side(way.side()))
                     .child(way.rule())
                     .child(choices)
                     .child(throw)
@@ -736,16 +785,13 @@ impl Render for RecordBar {
             }))
         } else if counting {
             let hurry = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::start_recording));
-            way.bar().child(way.main("now", words.start_now(), Icon::Record).on_click(hurry)).child(ToolButton::new(
-                "give-up",
-                Icon::Close,
-                words.stop_countdown(),
-                stop,
-            ))
+            way.bar()
+                .child(way.main("now", words.start_now(), Icon::Record).on_click(hurry))
+                .child(ToolButton::new("give-up", Icon::Close, words.stop_countdown(), stop).hint_side(way.side()))
         } else {
             let start = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::start_recording));
             let start = way.main("start", words.begin(), Icon::Record).on_click(start);
-            let cancel = ToolButton::new("cancel", Icon::Close, words.cancel(), stop);
+            let cancel = ToolButton::new("cancel", Icon::Close, words.cancel(), stop).hint_side(way.side());
             if way.small {
                 way.bar()
                     .child(self.what(way, words, cx))
@@ -793,6 +839,18 @@ impl Render for RecordBar {
         let rest: Vec<AnyElement> = rest.chain(shape.map(IntoElement::into_any_element)).collect();
         // what is said for a moment lies flat, and stands where the upright bar stood
         let upright_now = way.up && !(tab && runs && studio.waits_for_tab()) && session != Session::Closing;
+        let bar = div().id(("bar", self.near.visits)).child(bar);
+        let roomy = self.near.roomy && rest.is_empty() && menu.is_none();
+        let (wide, high) = (look.part.popover_width, look.density.control_lg);
+        let free = roomy.then(|| if upright_now { div().w(wide) } else { div().h(high) });
+        let between = look.density.row_gap;
+        let room = match (roomy, upright_now) {
+            (false, _) => (0, 0),
+            (true, true) => (physical(&monitor, wide + between), 0),
+            (true, false) => (0, physical(&monitor, high + between)),
+        };
+        self.floating.leave_room(room);
+        let content = content.children(free);
         let content = if upright_now {
             // what is said stands beside it, towards the middle of the screen
             let rest = (!rest.is_empty())
@@ -806,7 +864,11 @@ impl Render for RecordBar {
             if way.up {
                 upright(content, monitor.area, gap)
             } else {
-                beside(area, content, monitor.area, gap, keys)
+                // the bar itself goes where it belongs, and the room stands over it
+                let over = room.1.unsigned_abs();
+                let bar = Area { height: content.height.saturating_sub(over), ..content };
+                let bar = beside(area, bar, monitor.area, gap, keys);
+                Area { top: bar.top - room.1, height: content.height, ..bar }
             }
         })
     }

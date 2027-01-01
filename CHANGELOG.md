@@ -32,6 +32,9 @@ Known faults: #9
 - "Shortcuts" in the main window and in the tray opens the sheet with all keys, as F1 does ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Changed
+- The settings tell the whole path of a folder, and not its last two names
+- The buttons of a recording bar tell their names beside the bar, and no longer over its other buttons
+- The video editor finds a picture of the video faster
 - The video editor shows its strip of pictures little by little, and no longer only once all of them and the sound are read
 - An empty library says what is missing, and leads to the place where it is made
 - The card of a finished video goes by itself after the time that is set for cards, as that of a picture does

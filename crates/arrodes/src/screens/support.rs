@@ -332,6 +332,9 @@ pub struct Floating {
     placed: Cell<Option<Area>>,
     pressed: Cell<Option<Point<Pixels>>>,
     moved: Cell<bool>,
+    /// The empty room before its content, to the left and above, and how much of it the window has already.
+    room: Cell<(i32, i32)>,
+    given: Cell<(i32, i32)>,
 }
 
 impl Floating {
@@ -345,6 +348,8 @@ impl Floating {
             placed: Cell::default(),
             pressed: Cell::default(),
             moved: Cell::default(),
+            room: Cell::default(),
+            given: Cell::default(),
         })
     }
 
@@ -398,6 +403,22 @@ impl Floating {
     /// Its place is known again, so it is put where it is wanted from now on.
     pub fn settle(&self) {
         self.moved.set(false);
+    }
+
+    /// Says how much of the content is empty room to the left and above, so a window that was dragged keeps the rest where it is.
+    pub fn leave_room(&self, room: (i32, i32)) {
+        self.room.set(room);
+    }
+
+    /// The window without that room, when it stands in `window`.
+    pub fn without_room(&self, window: Area) -> Area {
+        let (left, top) = self.given.get();
+        Area {
+            left: window.left + left,
+            top: window.top + top,
+            width: window.width.saturating_sub(left.unsigned_abs()),
+            height: window.height.saturating_sub(top.unsigned_abs()),
+        }
     }
 
     /// Where the window stands, once its content was measured; in pixels of the desktop.
@@ -458,11 +479,14 @@ impl Floating {
                 return;
             };
             let (own_windows, moved) = (this.own_windows.clone(), this.moved.get());
+            let room = this.room.get();
+            let given = this.given.replace(room);
+            let by = (given.0 - room.0, given.1 - room.1);
             // after this frame: the system tells the window its new size at once
             cx.foreground_executor()
                 .spawn(async move {
                     if moved {
-                        own_windows.resize(number, wanted.width, wanted.height);
+                        own_windows.reshape(number, by, wanted.width, wanted.height);
                     } else {
                         own_windows.place(number, wanted);
                     }

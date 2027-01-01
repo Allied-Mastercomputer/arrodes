@@ -94,13 +94,20 @@ fn jump(reader: &IMFSourceReader, at: i64) -> Result<()> {
     unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &raw const place) }
 }
 
+/// A picture as it came from the reader. Most are only passed on the way to another one, so its pixels are copied once it is looked at.
+struct Frame {
+    at: i64,
+    sample: IMFSample,
+    picture: Option<Bitmap>,
+}
+
 /// Reads the pictures of a video one after the other.
 struct Pictures {
     reader: IMFSourceReader,
     size: (u32, u32),
-    now: Option<(i64, Bitmap)>,
+    now: Option<Frame>,
     /// The one after it: until its time has come, the one before is seen.
-    next: Option<(i64, Bitmap)>,
+    next: Option<Frame>,
     ended: bool,
 }
 
@@ -118,17 +125,15 @@ impl Pictures {
         Ok(Self { reader, size: halves(size), now: None, next: None, ended: false })
     }
 
-    fn read(&mut self) -> Result<Option<(i64, Bitmap)>> {
-        let Some((at, sample)) = next(&self.reader)? else {
-            self.ended = true;
-            return Ok(None);
-        };
-        Ok(picture_of(&sample, self.size)?.map(|picture| (at, picture)))
+    fn read(&mut self) -> Result<Option<Frame>> {
+        let frame = next(&self.reader)?.map(|(at, sample)| Frame { at, sample, picture: None });
+        self.ended = frame.is_none();
+        Ok(frame)
     }
 
     /// The picture that is seen at a time, in ticks, and when it begins. After the last one it stays that one.
     fn at(&mut self, wanted: i64) -> Result<Option<(i64, &Bitmap)>> {
-        let known = self.now.as_ref().map(|(at, _)| *at);
+        let known = self.now.as_ref().map(|frame| frame.at);
         if known.is_some_and(|known| wanted < known || wanted > known + JUMP) {
             jump(&self.reader, wanted)?;
             (self.now, self.next, self.ended) = (None, None, false);
@@ -137,11 +142,15 @@ impl Pictures {
             if self.next.is_none() && !self.ended {
                 self.next = self.read()?;
             }
-            let due = self.next.as_ref().is_some_and(|(at, _)| *at <= wanted || self.now.is_none());
+            let due = self.next.as_ref().is_some_and(|frame| frame.at <= wanted || self.now.is_none());
             if due {
                 self.now = self.next.take();
             } else if self.next.is_some() || self.ended {
-                return Ok(self.now.as_ref().map(|(at, picture)| (*at, picture)));
+                let Some(frame) = self.now.as_mut() else { return Ok(None) };
+                if frame.picture.is_none() {
+                    frame.picture = picture_of(&frame.sample, self.size)?;
+                }
+                return Ok(frame.picture.as_ref().map(|picture| (frame.at, picture)));
             }
         }
     }

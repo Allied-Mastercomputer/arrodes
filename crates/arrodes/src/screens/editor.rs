@@ -14,16 +14,16 @@ use std::time::{Duration, Instant};
 use allied_gpui::{Icon, WindowFrame};
 use arrodes_core::bitmap::Bitmap;
 use arrodes_core::export::Choice;
-use arrodes_core::port::POLL;
+use arrodes_core::port::{Films, POLL};
 use arrodes_core::project::{
     Clip, Edit, Event, FacePart, Happening, Project, Stretch, CAMERA, EVENTS, MICROPHONE, SYSTEM,
 };
 use arrodes_core::timeline::{Caught, Grip, Sight};
 use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use gpui_kit::{
-    div, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    div, App, AppContext, AsyncApp, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Styled,
-    Subscription, Task, Window,
+    Subscription, Task, WeakEntity, Window,
 };
 use kurbo::Rect;
 
@@ -330,37 +330,50 @@ impl EditorScreen {
                 });
             })
             .detach();
-            let length = project.length;
-            let all = Clip { source: Stretch { from: 0, to: length }, speed: 1.0 };
-            let whole = Edit { clips: vec![all], ..project.edit.clone() };
-            let project = Project { edit: whole, ..project };
-            // a few pictures over the whole length first, and then those between them
-            let order = (0..STRIP).filter(|i| i % STEP == 0).chain((0..STRIP).filter(|i| i % STEP != 0));
-            let order: Vec<u32> = order.collect();
-            for some in order.chunks(STRIP.div_ceil(STEP) as usize) {
-                let (films, folder, project, some) = (films.clone(), folder.clone(), project.clone(), some.to_vec());
-                let made = cx.background_executor().spawn(async move {
-                    let made = some.into_iter().filter_map(|i| {
-                        // the middle of the stretch each of them stands for
-                        let at = length * (2 * u64::from(i) + 1) / (2 * u64::from(STRIP));
-                        let time = arrodes_core::project::time(at);
-                        Some((at, films.edited_picture(&folder, &project, time, STRIP_HEIGHT).ok()?))
-                    });
-                    made.collect::<Vec<(u64, Bitmap)>>()
-                });
-                let made = made.await;
-                let there = screen.update(cx, |screen: &mut Self, cx| {
-                    if let Some(film) = screen.film.as_mut() {
-                        film.strip.extend(made.iter().map(|(at, picture)| (*at, to_image(picture))));
-                    }
-                    cx.notify();
-                });
-                if there.is_err() {
-                    return;
-                }
-            }
+            Self::read_strip(screen, films, folder, project, cx).await;
         })
         .detach();
+    }
+
+    /// The small pictures of the whole recording, as they are made.
+    async fn read_strip(
+        screen: WeakEntity<Self>,
+        films: Arc<dyn Films>,
+        folder: PathBuf,
+        project: Project,
+        cx: &mut AsyncApp,
+    ) {
+        let length = project.length;
+        let all = Clip { source: Stretch { from: 0, to: length }, speed: 1.0 };
+        let whole = Edit { clips: vec![all], ..project.edit.clone() };
+        let project = Project { edit: whole, ..project };
+        // a few pictures over the whole length first, and then those between them
+        let order = (0..STRIP).filter(|i| i % STEP == 0).chain((0..STRIP).filter(|i| i % STEP != 0));
+        let order: Vec<u32> = order.collect();
+        let begun = Instant::now();
+        for some in order.chunks(STRIP.div_ceil(STEP) as usize) {
+            let (films, folder, project, some) = (films.clone(), folder.clone(), project.clone(), some.to_vec());
+            let made = cx.background_executor().spawn(async move {
+                let made = some.into_iter().filter_map(|i| {
+                    // the middle of the stretch each of them stands for
+                    let at = length * (2 * u64::from(i) + 1) / (2 * u64::from(STRIP));
+                    let time = arrodes_core::project::time(at);
+                    Some((at, films.edited_picture(&folder, &project, time, STRIP_HEIGHT).ok()?))
+                });
+                made.collect::<Vec<(u64, Bitmap)>>()
+            });
+            let made = made.await;
+            tracing::debug!(count = made.len(), after = ?begun.elapsed(), "pictures of the strip");
+            let there = screen.update(cx, |screen: &mut Self, cx| {
+                if let Some(film) = screen.film.as_mut() {
+                    film.strip.extend(made.iter().map(|(at, picture)| (*at, to_image(picture))));
+                }
+                cx.notify();
+            });
+            if there.is_err() {
+                return;
+            }
+        }
     }
 
     // ---- what is seen ----

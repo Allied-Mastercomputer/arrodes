@@ -53,7 +53,8 @@ fn exported((folder, project): &(Folder, Project), fps: u32) -> Vec<Bitmap> {
     let plan = ExportPlan { cut, format: Kind::Mp4, quality };
     export(&folder.0, project, &plan, &to, &|_| true, &NoLetters).unwrap();
     let mut video = Pictures::open(&to).unwrap();
-    std::iter::from_fn(|| video.read().unwrap()).map(|(_, picture)| picture).collect()
+    let size = video.size;
+    std::iter::from_fn(|| video.read().unwrap()).filter_map(|frame| picture_of(&frame.sample, size).unwrap()).collect()
 }
 
 const STAMP: (u32, u32) = (640, 360);

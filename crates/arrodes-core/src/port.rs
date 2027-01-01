@@ -481,6 +481,15 @@ pub trait OwnWindows: Send + Sync {
     fn place(&self, window: isize, area: Area);
     /// Gives the content of a window a size and leaves the window where it is.
     fn resize(&self, window: isize, width: u32, height: u32);
+    /// The same for a window that was given room before its content, or lost it: its corner goes `by` so many pixels, and the content
+    /// stays where it is seen.
+    fn reshape(&self, window: isize, _by: (i32, i32), width: u32, height: u32) {
+        self.resize(window, width, height);
+    }
+    /// Where the content of a window stands now, in desktop pixels, if the system tells. Then it can be given another shape too.
+    fn content(&self, _window: isize) -> Option<Area> {
+        None
+    }
     /// Shows a window that was opened hidden, over everything, and leaves the keyboard to whoever has it.
     fn show_quietly(&self, window: isize, area: Area);
     /// Whether the person wants things to move; some have it switched off in the system.
