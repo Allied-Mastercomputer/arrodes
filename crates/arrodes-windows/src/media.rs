@@ -10,7 +10,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateSinkWriterFromURL, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFStartup, MFTEnumEx,
     MFT_FRIENDLY_NAME_Attribute, MFTranscodeContainerType_FMPEG4, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264,
     MFSTARTUP_FULL, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_REGISTER_TYPE_INFO, MF_MPEG4SINK_MIN_FRAGMENT_DURATION, MF_MT_MAJOR_TYPE,
+    MFT_REGISTER_TYPE_INFO, MF_LOW_LATENCY, MF_MPEG4SINK_MIN_FRAGMENT_DURATION, MF_MT_MAJOR_TYPE,
     MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
 };
@@ -85,6 +85,11 @@ pub fn writer(path: &Path, layout: Layout, hardware: bool, pace: Pace) -> Result
         wishes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, container)?;
         wishes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware.into())?;
         wishes.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, (pace == Pace::Copying).into())?;
+        if pace == Pace::Encoding && !hardware {
+            // the encoder of Windows else keeps a row of pictures for each core: half a gigabyte on twelve of them, before the first
+            // one has come. It is as quick without, and the pictures are no worse
+            wishes.SetUINT32(&MF_LOW_LATENCY, 1)?;
+        }
         if layout == Layout::Fragments {
             // older versions of Windows do not know it and choose the length themselves
             wishes.SetUINT64(&MF_MPEG4SINK_MIN_FRAGMENT_DURATION, FRAGMENT)?;

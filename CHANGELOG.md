@@ -10,10 +10,11 @@ part gets its number and its date.
 
 ### Changed
 - Before the export of an edited video its size is learned by writing pieces of it, and no longer only reckoned: what was told as 10.2 MB had been 13.9 MB
+- Recording and exporting without the encoder of the graphics card take about 400 MB less memory on a processor with many cores
+- The encoder of the graphics card is tried again a month after it was given up
 - A tab of a picture that is not seen keeps its picture once, and no longer up to four times
 
 ### Fixed
-- While an app or a browser tab is recorded, the small card beside it no longer takes more and more memory; so did the window in which they are chosen
 - Several files that are opened together each have a tab, in their order. Before, only one of several videos was seen
 
 ## [0.4.1] - 2027-01-01
