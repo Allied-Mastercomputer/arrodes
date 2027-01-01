@@ -508,6 +508,15 @@ impl Work {
 
     // ---- what is seen ----
 
+    /// The same where nothing was done to it: it need not be made, and nobody has to keep another copy of it.
+    #[must_use]
+    pub fn plain_ground(&self) -> Option<&Bitmap> {
+        match &self.base {
+            Base::Picture { shot, pointer, .. } if !*pointer || shot.pointer.is_none() => Some(&shot.picture),
+            Base::Picture { .. } | Base::Sheet { .. } => None,
+        }
+    }
+
     /// The picture below everything that is painted: the shot, or the empty ground of the sheet.
     #[must_use]
     pub fn ground_picture(&self) -> Bitmap {

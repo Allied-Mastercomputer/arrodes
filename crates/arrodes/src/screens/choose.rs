@@ -73,6 +73,8 @@ pub struct ChooseScreen {
     browsers: Vec<Browser>,
     /// `None` for one that shows nothing now.
     pictures: HashMap<Seen, Option<Arc<RenderImage>>>,
+    /// Those that newer ones took the place of; the window has to forget them.
+    gone: Vec<Arc<RenderImage>>,
     chosen: Option<usize>,
     closer: Option<Closer>,
     hide: bool,
@@ -128,6 +130,7 @@ impl ChooseScreen {
             programs: Vec::new(),
             browsers: Vec::new(),
             pictures: HashMap::new(),
+            gone: Vec::new(),
             chosen: None,
             closer: part.map(|program| Closer {
                 part: Some(middle(&program)),
@@ -187,7 +190,7 @@ impl ChooseScreen {
                     }
                     // the last picture of a window that shows nothing now is better than none
                     if let Some(picture) = picture {
-                        screen.pictures.insert(what, Some(picture));
+                        screen.gone.extend(screen.pictures.insert(what, Some(picture)).flatten());
                     } else {
                         screen.pictures.entry(what).or_insert(None);
                     }
@@ -571,6 +574,9 @@ impl Titled for ChooseScreen {
 
 impl Render for ChooseScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        for old in self.gone.drain(..) {
+            let _ = window.drop_image(old);
+        }
         let look = Look::of(cx).clone();
         let studio = self.studio.read(cx);
         let words = studio.words();

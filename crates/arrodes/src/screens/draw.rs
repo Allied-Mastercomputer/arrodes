@@ -99,8 +99,11 @@ pub struct DrawScreen {
     since: String,
     writer: Arc<dyn Writer>,
     /// What lies below all marks, and the same for the window.
-    ground: Bitmap,
-    ground_image: Arc<RenderImage>,
+    /// `None` where the work has it as it is, and while another tab is seen.
+    ground: Option<Bitmap>,
+    ground_image: Option<Arc<RenderImage>>,
+    /// Pictures that are not shown any more; the window has to forget them.
+    gone: Vec<Arc<RenderImage>>,
     inks: Inks,
     /// Something has changed since the inks were made.
     stale: bool,
@@ -259,14 +262,14 @@ impl DrawScreen {
             }
         })
         .detach();
-        let ground = work.ground_picture();
         let mut screen = Self {
             studio,
             place,
             since: crate::clock::time_of_day(),
             writer: system.writer.clone(),
-            ground_image: to_image(&ground),
-            ground,
+            ground: None,
+            ground_image: None,
+            gone: Vec::new(),
             inks: Inks::default(),
             stale: false,
             zoom: None,
@@ -353,7 +356,8 @@ impl DrawScreen {
 
     fn follow_now(&mut self) {
         if std::mem::take(&mut self.stale) {
-            self.inks.follow(&self.ground, &self.work.paints(&*self.writer), self.work.hand.is_busy());
+            let Some(ground) = self.ground.as_ref().or_else(|| self.work.plain_ground()) else { return };
+            self.inks.follow(ground, &self.work.paints(&*self.writer), self.work.hand.is_busy());
         }
     }
 
@@ -365,9 +369,30 @@ impl DrawScreen {
 
     /// After the ground itself changed: another colour, another size, the pointer.
     fn reground(&mut self, cx: &mut Context<'_, Self>) {
-        self.ground = self.work.ground_picture();
-        self.ground_image = to_image(&self.ground);
+        self.gone.extend(self.ground_image.take());
         self.touched(cx);
+    }
+
+    /// Makes what lies below the marks, when it is seen for the first time or again.
+    fn lay_ground(&mut self) -> Arc<RenderImage> {
+        if let Some(image) = &self.ground_image {
+            return image.clone();
+        }
+        self.ground = if self.work.plain_ground().is_some() { None } else { Some(self.work.ground_picture()) };
+        let ground = self.ground.as_ref().or_else(|| self.work.plain_ground());
+        let image = ground.map_or_else(|| to_image(&Bitmap::filled(1, 1, [0; 4])), to_image);
+        self.stale = true;
+        self.ground_image = Some(image.clone());
+        image
+    }
+
+    /// Another tab is seen now, or this one is closed. What can be made again is let go: each picture would be kept several times else.
+    pub fn rest(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut gone = std::mem::take(&mut self.gone);
+        gone.extend(self.ground_image.take());
+        gone.extend(self.inks.rest());
+        (self.ground, self.stale) = (None, true);
+        gone
     }
 
     /// A picture that was just taken for this sheet.

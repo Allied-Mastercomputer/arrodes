@@ -199,6 +199,13 @@ impl Inks {
         self.ready = Arc::new(ready);
     }
 
+    /// Lets all pictures go; they are made again from the same paints.
+    pub fn rest(&mut self) -> Vec<Arc<RenderImage>> {
+        self.ready = Arc::default();
+        let made = std::mem::take(&mut self.made).into_iter().map(|made| made.image);
+        std::mem::take(&mut self.gone).into_iter().chain(made).collect()
+    }
+
     /// Everything, as an element that fills its parent. Only what lies in `frame` is seen.
     pub fn draw(&mut self, view: View, frame: Rect) -> impl IntoElement {
         let (ready, gone) = (self.ready.clone(), std::mem::take(&mut self.gone));

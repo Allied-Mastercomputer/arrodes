@@ -209,6 +209,13 @@ pub struct EditorScreen {
 impl EventEmitter<EditorEvent> for EditorScreen {}
 
 impl EditorScreen {
+    /// The tab is closed: all its pictures, for the window to forget them.
+    pub fn let_pictures_go(&mut self) -> Vec<Arc<RenderImage>> {
+        let strip = self.film.as_mut().map_or_default(|film| std::mem::take(&mut film.strip));
+        let shown = std::mem::take(&mut self.gone).into_iter().chain(self.picture.take());
+        shown.chain(strip.into_iter().map(|(_, picture)| picture)).collect()
+    }
+
     pub fn new(studio: Entity<Studio>, folder: PathBuf, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         cx.subscribe(&studio, |screen: &mut Self, _, event: &StudioEvent, cx| {
             if matches!(event, StudioEvent::ExportChanged | StudioEvent::SettingsChanged) {

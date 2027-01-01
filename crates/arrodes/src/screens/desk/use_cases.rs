@@ -4224,3 +4224,32 @@ fn the_size_of_an_edited_video_is_learned(cx: &mut TestAppContext) {
     user.presses(Slot::Editor, "As recorded");
     assert_eq!(told(&mut user), Some(13_900_000), "and what was learned is kept");
 }
+
+/// Several files that are opened together stand in tabs in their order, the videos among them, and each tab is whole when it is seen again.
+#[gpui_kit::test]
+fn several_files_open_in_their_order(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-several", cx, nothing_wrong);
+    for _ in 0..2 {
+        user.has_a_picture();
+        user.desk.update(user.cx, |desk, cx| desk.close(Slot::Card, cx));
+        user.waits(1);
+    }
+    let pictures: Vec<_> = user.studio.read_with(user.cx, |studio, _| {
+        studio.entries().iter().filter(|entry| entry.kind == Kind::Picture).map(|entry| entry.path.clone()).collect()
+    });
+    let files =
+        vec![pictures[1].clone(), "elsewhere/lesson.mp4".into(), pictures[0].clone(), "elsewhere/talk.mp4".into()];
+    user.studio.update(user.cx, |_, cx| cx.emit(StudioEvent::FilesHanded(files)));
+    user.settle();
+    let tabs = |user: &mut User<'_>| {
+        let files = user.desk.read_with(user.cx, |desk, _| desk.files.as_ref().unwrap().upgrade().unwrap());
+        files.read_with(user.cx, |files, _| files.numbers().iter().map(Option::is_some).collect::<Vec<_>>())
+    };
+    assert_eq!(tabs(&mut user), [true, false, true, false]);
+    let files = user.desk.read_with(user.cx, |desk, _| desk.files.as_ref().unwrap().upgrade().unwrap());
+    for index in [0, 2, 1, 0] {
+        files.update(user.cx, |files, cx| files.is_turned_to(index, cx));
+        user.settle();
+    }
+    assert!(user.can_press(Slot::Files, "New picture"), "the first one can be worked on again");
+}

@@ -28,6 +28,8 @@ pub struct AppScreen {
     studio: Entity<Studio>,
     monitor: Monitor,
     picture: Option<Arc<RenderImage>>,
+    /// Those it has shown. A window keeps every picture until it is told that it is over.
+    gone: Vec<Arc<RenderImage>>,
     /// The title the window of the app has now.
     title: Option<String>,
     floating: Rc<Floating>,
@@ -57,7 +59,7 @@ impl AppScreen {
                 if screen.studio.read(cx).records_tab() {
                     screen.title = screen.studio.update(cx, |studio, _| studio.name_tab());
                     if let Some((_, picture)) = screen.studio.read(cx).tab_look() {
-                        screen.picture = Some(to_image(&picture));
+                        screen.gone.extend(screen.picture.replace(to_image(&picture)));
                         cx.notify();
                         return None;
                     }
@@ -87,19 +89,30 @@ impl AppScreen {
                         screen.title = title.or(screen.title.take());
                     }
                     if let Some(picture) = picture {
-                        screen.picture = Some(to_image(&picture));
+                        screen.gone.extend(screen.picture.replace(to_image(&picture)));
                     }
                     cx.notify();
                 });
             }
             cx.background_executor().timer(TURN).await;
         });
-        Self { floating: Floating::new(&system, monitor), studio, monitor, picture: None, title: None, _turn: turn }
+        Self {
+            floating: Floating::new(&system, monitor),
+            studio,
+            monitor,
+            picture: None,
+            gone: Vec::new(),
+            title: None,
+            _turn: turn,
+        }
     }
 }
 
 impl Render for AppScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        for old in self.gone.drain(..) {
+            let _ = window.drop_image(old);
+        }
         let look = Look::of(cx);
         let studio = self.studio.read(cx);
         let words = studio.words();

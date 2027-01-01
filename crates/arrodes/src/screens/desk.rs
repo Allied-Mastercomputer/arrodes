@@ -383,9 +383,13 @@ impl Desk {
             StudioEvent::SettingsRequested => self.open_preferences(Page::General, cx),
             StudioEvent::ShortcutsRequested => self.open_shortcuts(cx),
             StudioEvent::FilesHanded(files) => {
-                for file in files {
+                // one video is watched; of several each has its tab, for there is one window to watch in
+                if let [file] = files.as_slice() {
                     let video = kind_of_file(file) == Some(Kind::Video);
                     self.open_file(if video { Kind::Video } else { Kind::Picture }, file.clone(), cx);
+                } else {
+                    let files = files.clone();
+                    self.studio.update(cx, |studio, cx| studio.open_all(files, cx));
                 }
             }
             StudioEvent::StepsRequested => self.open_steps(cx),

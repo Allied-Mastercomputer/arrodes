@@ -21,8 +21,8 @@ use arrodes_core::library::{self, Entry, Kind};
 use arrodes_core::part::Part;
 use arrodes_core::pieces::{around, largest};
 use arrodes_core::port::{
-    Browser, Call, Extras, Film, Host, Monitor, PortError, PortResult, Program, RecordPlan, Replay, Report, Shell,
-    Shot, Speaker, System, Take, TrayMenus, TrayState, POLL,
+    Browser, Call, Extras, Files, Film, Host, Monitor, PortError, PortResult, Program, RecordPlan, Replay, Report,
+    Shell, Shot, Speaker, System, Take, TrayMenus, TrayState, POLL,
 };
 use arrodes_core::project::{Event, Happening, Project, CAMERA, EVENTS, MICROPHONE, SCREEN, SYSTEM};
 use arrodes_core::ring::{Beck, RingEar};
@@ -250,7 +250,7 @@ fn as_events(marks: &[Duration]) -> String {
 }
 
 /// The same files as anybody can open them: a drawing with layers goes out as the picture it is when it is finished.
-fn for_everybody(files: &dyn arrodes_core::port::Files, paths: &[PathBuf]) -> PortResult<Vec<PathBuf>> {
+fn for_everybody(files: &dyn Files, paths: &[PathBuf]) -> PortResult<Vec<PathBuf>> {
     let flat = |path: &PathBuf| {
         if !library::is_layered(path) {
             return Ok(path.clone());
@@ -942,13 +942,7 @@ impl Studio {
         let (files, file) = (self.system.files.clone(), path.clone());
         Self::work(
             cx,
-            move || {
-                if library::is_layered(&path) {
-                    files.load_layers(&path)
-                } else {
-                    files.load_picture(&path).map(Work::of_picture)
-                }
-            },
+            move || read_work(&*files, &path),
             |_, work, cx| {
                 if let Some(work) = Self::report(work, cx) {
                     let work = Box::new(work);
@@ -1444,13 +1438,61 @@ impl Studio {
         });
     }
 
+    /// Opens several files in their order, each in a tab of its own. One that cannot be read is told, and the others open all the same.
+    pub fn open_all(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
+        enum Ready {
+            Picture(Box<Work>, PathBuf),
+            Video(PathBuf),
+        }
+        let system = self.system.clone();
+        let jobs: Vec<Box<dyn FnOnce() -> PortResult<Ready> + Send>> = paths
+            .into_iter()
+            .map(|path| -> Box<dyn FnOnce() -> PortResult<Ready> + Send> {
+                if library::kind_of_file(&path) == Some(Kind::Video) {
+                    let make = self.project_of(path);
+                    return Box::new(move || make().map(Ready::Video));
+                }
+                let files = system.files.clone();
+                Box::new(move || Ok(Ready::Picture(Box::new(read_work(&*files, &path)?), path)))
+            })
+            .collect();
+        cx.spawn(async move |studio, cx| {
+            for job in jobs {
+                let ready = cx.background_executor().spawn(async move { job() }).await;
+                let told = studio.update(cx, |_, cx| match Self::report(ready, cx) {
+                    Some(Ready::Picture(work, file)) => {
+                        cx.emit(StudioEvent::Captured { work, file: Some(file), edit: true });
+                    }
+                    Some(Ready::Video(folder)) => cx.emit(StudioEvent::ReadyToEdit(folder)),
+                    None => {}
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+            let _ = studio.update(cx, Self::refresh_library);
+        })
+        .detach();
+    }
+
     /// Makes a finished video ready to be edited, wherever it comes from. The file itself is not touched: what is done with it is
     /// kept in a folder beside the recordings, and one that was begun before is gone on with.
     pub fn edit_video(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        let job = self.project_of(path);
+        Self::work(cx, job, |studio, folder, cx| {
+            if let Some(folder) = Self::report(folder, cx) {
+                cx.emit(StudioEvent::ReadyToEdit(folder));
+                studio.refresh_library(cx);
+            }
+        });
+    }
+
+    /// Finds the folder in which this video is edited, or begins one. It waits for a disk.
+    fn project_of(&self, path: PathBuf) -> impl FnOnce() -> PortResult<PathBuf> + Send + use<> {
         let (films, library) = (self.system.films.clone(), self.system.library.clone());
         let videos = self.video_folder().to_owned();
         let (known, noted) = (self.marked_in(&path).to_vec(), self.places.marks_of(&path));
-        let job = move || -> PortResult<PathBuf> {
+        move || {
             let projects = library.all(std::slice::from_ref(&videos)).into_iter();
             let begun = projects.filter(|entry| entry.kind == Kind::Project).map(|entry| entry.path).find(|folder| {
                 let text = library.read_text(&Project::file(folder)).ok();
@@ -1472,13 +1514,7 @@ impl Studio {
                 library.save_text(&folder.join(EVENTS), &as_events(&marks))?;
             }
             Ok(folder)
-        };
-        Self::work(cx, job, |studio, folder, cx| {
-            if let Some(folder) = Self::report(folder, cx) {
-                cx.emit(StudioEvent::ReadyToEdit(folder));
-                studio.refresh_library(cx);
-            }
-        });
+        }
     }
 
     /// Keeps a recording once more beside itself, the way it is edited now.
@@ -2457,6 +2493,15 @@ impl Studio {
             let _ = this.update(cx, |studio, cx| then(studio, result, cx));
         })
         .detach();
+    }
+}
+
+/// A drawing with its layers, or any other picture to draw on.
+fn read_work(files: &dyn Files, path: &Path) -> PortResult<Work> {
+    if library::is_layered(path) {
+        files.load_layers(path)
+    } else {
+        files.load_picture(path).map(Work::of_picture)
     }
 }
 

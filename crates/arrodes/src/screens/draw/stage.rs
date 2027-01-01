@@ -122,6 +122,7 @@ impl DrawScreen {
     /// Everything that is drawn, at its place. The mouse is heard here.
     fn drawing(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
         let view = self.view;
+        let ground_image = self.lay_ground();
         let frame = if self.crop.is_some() { self.work.whole() } else { self.work.frame() };
         let whole = ink::bounds(view, self.work.whole());
         let seen = ink::bounds(view, frame);
@@ -137,7 +138,7 @@ impl DrawScreen {
             .when(self.moves_frame() && self.drag.is_none(), |s| s.cursor(CursorStyle::OpenHand))
             .when(clear, |s| s.child(SheetClear))
             .child(
-                img(self.ground_image.clone())
+                img(ground_image.clone())
                     .absolute()
                     .left(whole.origin.x - seen.origin.x)
                     .top(whole.origin.y - seen.origin.y)
@@ -180,7 +181,7 @@ impl DrawScreen {
         // over the desktop the whole of what was taken is seen, also beside the part that is kept: windows of the app are not in it,
         // and would show there and nowhere else
         let around = (self.place != Place::Window).then(|| {
-            let around = img(self.ground_image.clone()).absolute().left(whole.origin.x).top(whole.origin.y);
+            let around = img(ground_image.clone()).absolute().left(whole.origin.x).top(whole.origin.y);
             around.w(whole.size.width).h(whole.size.height)
         });
         div()
@@ -514,6 +515,9 @@ impl Titled for DrawScreen {
 
 impl Render for DrawScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        for old in self.gone.drain(..) {
+            let _ = window.drop_image(old);
+        }
         let words = self.studio.read(cx).words();
         let content = match self.place {
             Place::Window => self.windowed(words, window, cx),

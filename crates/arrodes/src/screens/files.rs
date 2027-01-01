@@ -1,6 +1,7 @@
 //! The one window in which pictures and videos are edited: a tab for each open file, and the way to a new one always in sight.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use allied_gpui::{
     Button, ButtonSize, FileTab, FileTabMenu, FileTabTone, FileTabs, Icon, Look, Menu, MenuItem, MenuSeparator,
@@ -12,8 +13,8 @@ use arrodes_core::drawing::work::Work;
 use arrodes_core::settings::Source;
 use gpui_kit::{
     deferred, div, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, StatefulInteractiveElement, Styled,
-    Subscription, Window,
+    IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, RenderImage,
+    StatefulInteractiveElement, Styled, Subscription, Window,
 };
 
 use super::draw::{DrawEvent, DrawScreen, Place};
@@ -84,6 +85,8 @@ pub struct FilesScreen {
     asks: bool,
     /// Another tab was chosen, and the keys go to it.
     turned: bool,
+    /// Pictures of tabs that are not seen any more; the window has to forget them.
+    gone: Vec<Arc<RenderImage>>,
     /// Has the keys while the person is asked about all files.
     focus: FocusHandle,
 }
@@ -91,6 +94,21 @@ pub struct FilesScreen {
 impl EventEmitter<FilesEvent> for FilesScreen {}
 
 impl View {
+    /// Another tab is seen, or this one is closed for good. Gives what the window has to forget.
+    fn rest(&self, closed: bool, cx: &mut App) -> Vec<Arc<RenderImage>> {
+        match self {
+            Self::Picture(_, screen) => screen.update(cx, |screen, _| screen.rest()),
+            Self::Video(screen) => screen.update(cx, |screen, cx| {
+                screen.rest(cx);
+                if closed {
+                    screen.let_pictures_go()
+                } else {
+                    Vec::new()
+                }
+            }),
+        }
+    }
+
     fn focus(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Picture(_, screen) => screen.read(cx).focus_handle(),
@@ -158,6 +176,7 @@ impl FilesScreen {
             open: None,
             asks: false,
             turned: false,
+            gone: Vec::new(),
             focus: cx.focus_handle(),
         }
     }
@@ -280,10 +299,8 @@ impl FilesScreen {
     }
 
     fn turn_to(&mut self, index: usize, cx: &mut Context<'_, Self>) {
-        if let Some(Opened { view: View::Video(screen), .. }) =
-            self.files.get(self.chosen).filter(|_| index != self.chosen)
-        {
-            screen.update(cx, EditorScreen::rest);
+        if let Some(opened) = self.files.get(self.chosen).filter(|_| index != self.chosen) {
+            self.gone.extend(opened.view.clone().rest(false, cx));
         }
         (self.chosen, self.open, self.turned) = (index.min(self.files.len().saturating_sub(1)), None, true);
         cx.notify();
@@ -293,6 +310,7 @@ impl FilesScreen {
         let Some(index) = self.files.iter().position(|opened| opened.view.is(view)) else { return };
         let gone = self.files.remove(index);
         self.closed.extend(gone.view.path(cx));
+        self.gone.extend(gone.view.rest(true, cx));
         if index < self.chosen || index == self.chosen && index == self.files.len() {
             self.chosen = self.chosen.saturating_sub(1);
         }
@@ -796,6 +814,9 @@ impl Titled for FilesScreen {
 
 impl Render for FilesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        for old in self.gone.drain(..) {
+            let _ = window.drop_image(old);
+        }
         let words = self.studio.read(cx).words();
         let view = self.files.get(self.chosen).map(|opened| opened.view.clone());
         if std::mem::take(&mut self.turned) {
