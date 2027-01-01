@@ -55,8 +55,9 @@ fn bitmap(side: u32, pixels: &[u8]) -> Vec<u8> {
 
 /// The icons the desktop of Linux looks for, beside the program.
 fn icons_beside(out: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    // out of build/<name>/out
-    let folder = out.ancestors().nth(3).map_or_else(PathBuf::new, |folder| folder.join("icons"));
+    // how deep the folder of a build script lies below `build` is not the same in every version of cargo
+    let build = out.ancestors().find(|folder| folder.ends_with("build")).and_then(Path::parent);
+    let folder = build.ok_or("no folder of the build")?.join("icons");
     std::fs::create_dir_all(&folder)?;
     for side in [48, 128, 256] {
         let pixels = logo(side)?;
