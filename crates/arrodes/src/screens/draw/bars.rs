@@ -1,8 +1,7 @@
 //! The tools and bars around the drawing.
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, Icon, Look, Menu, MenuItem, Segmented, Tone, ToolButton, Toolbar, ToolbarNote,
-    ToolbarSeparator, WindowBar,
+    Button, Icon, Look, Menu, MenuItem, Segmented, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarSeparator, WindowBar,
 };
 use arrodes_core::drawing::hand::{Catching, PenTool, Tool};
 use arrodes_core::drawing::work::{whole_pixels, Work};
@@ -131,7 +130,7 @@ impl DrawScreen {
 
     /// The bar that agrees to again part of the picture.
     fn crop_bar(&self, frame: kurbo::Rect, words: Words, cx: &Context<'_, Self>) -> Toolbar {
-        let shapes = ChipGroup::new(
+        let shapes = Segmented::new(
             "ratio",
             [words.free(), "16:9", "4:3", "1:1"],
             self.ratio,
@@ -210,7 +209,7 @@ impl DrawScreen {
     pub(super) fn foot(&self, words: Words, cx: &Context<'_, Self>) -> WindowBar {
         let by = |step: f32| act(cx, move |screen: &mut Self, _, cx| screen.zoom_by(step, cx));
         let real = act(cx, |screen: &mut Self, _, cx| screen.show_at(1.0, cx));
-        let fit = change(cx, |screen: &mut Self, _: &bool, _, cx| screen.fit(cx));
+        let fit = act(cx, |screen: &mut Self, _, cx| screen.fit(cx));
         let catches = change(cx, |screen: &mut Self, to: &usize, _, cx| {
             screen.work.hand.catching = [Catching::Off, Catching::Lines, Catching::Grid(super::GRID)][*to];
             screen.keep_hand(cx);
@@ -235,8 +234,8 @@ impl DrawScreen {
             (true, _) => words.alt_frees().to_owned(),
             (false, _) => words.size(self.work.kept().width, self.work.kept().height),
         };
-        let rulers = change(cx, |screen: &mut Self, on: &bool, _, cx| {
-            screen.rulers = *on;
+        let rulers = act(cx, |screen: &mut Self, _, cx| {
+            screen.rulers = !screen.rulers;
             cx.notify();
         });
         let looking: [AnyElement; 7] = [
@@ -254,9 +253,12 @@ impl DrawScreen {
                 .tone(Tone::Ghost)
                 .on_click(by(0.25))
                 .into_any_element(),
-            Chip::new("fit", words.fit(), self.zoom.is_none(), fit).into_any_element(),
+            Button::new("fit", words.fit())
+                .tone(if self.zoom.is_none() { Tone::Secondary } else { Tone::Ghost })
+                .on_click(fit)
+                .into_any_element(),
             catches.into_any_element(),
-            Chip::new("rulers", words.rulers(), self.rulers, rulers).icon(Icon::Ruler).into_any_element(),
+            ToolButton::new("rulers", Icon::Ruler, words.rulers(), rulers).pressed(self.rulers).into_any_element(),
             hint(note, cx).into_any_element(),
         ];
         // it reaches below the panel as well

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, Note, NoteTone,
-    ScreenNote, Segmented, SelectionFrame, Styling, Tone, WindowBar, WindowFrame, WindowStage,
+    Banner, Button, Checkbox, EmptyState, Icon, Look, MarkHandles, MediaPlaceholder, MediaTile, NoteTone, ScreenNote,
+    Segmented, SelectionFrame, Styling, Tabs, Tone, WindowBar, WindowFrame, WindowStage,
 };
 use arrodes_core::area::Area;
 use arrodes_core::export::RATES;
@@ -259,13 +259,14 @@ impl ChooseScreen {
     fn picture_of(&self, what: Seen, cx: &App) -> impl FnOnce(Pixels) -> AnyElement + 'static {
         let picture = self.pictures.get(&what).cloned();
         let ground = Look::of(cx).color.surface_sunken;
+        let moves = self.studio.read(cx).system().own_windows.wants_motion();
         move |corner| match picture {
             Some(Some(picture)) => {
                 img(picture).size_full().object_fit(ObjectFit::Contain).rounded(corner).bg(ground).into_any_element()
             }
             // minimised, or it does not let itself be looked at
-            Some(None) => MediaPlaceholder(Icon::Window).into_any_element(),
-            None => MediaPlaceholder(Icon::Timer).into_any_element(),
+            Some(None) => MediaPlaceholder::new(Icon::Window).into_any_element(),
+            None => MediaPlaceholder::new(Icon::Timer).busy(moves).into_any_element(),
         }
     }
 
@@ -312,7 +313,7 @@ impl ChooseScreen {
                         Some(picture) => {
                             img(picture).size_full().object_fit(ObjectFit::Cover).rounded(corner).into_any_element()
                         }
-                        None => MediaPlaceholder(Icon::PanelTop).into_any_element(),
+                        None => MediaPlaceholder::new(Icon::PanelTop).into_any_element(),
                     };
                     MediaTile::new(("browser", i), picture, words.browser_window(browser.name, number), choose(i))
                         .detail(words.shows_now(title))
@@ -329,7 +330,7 @@ impl ChooseScreen {
                 Kind::Tab => (words.no_browser(), words.no_browser_hint()),
                 _ => (words.nothing_open(), words.nothing_open_hint()),
             };
-            return EmptyState { title: title.into(), hint: hint.into() }.into_any_element();
+            return EmptyState::new(title, hint).into_any_element();
         }
         div().grid().grid_cols(columns).gap(look.density.section_gap).children(tiles).into_any_element()
     }
@@ -348,12 +349,12 @@ impl ChooseScreen {
             });
             Button::new(browser.name, browser.name).icon(Icon::Globe).tone(Tone::Secondary).on_click(open)
         });
-        let shut: Vec<Button> = shut.collect();
+        let mut shut: Vec<Button> = shut.collect();
         let open = if self.browsers.is_empty() || !self.browser_windows().is_empty() {
             self.tiles(words, cx)
         } else {
-            EmptyState { title: words.no_browser_open().into(), hint: words.no_browser_open_hint().into() }
-                .into_any_element()
+            let state = EmptyState::new(words.no_browser_open(), words.no_browser_open_hint());
+            shut.drain(..).fold(state, EmptyState::action).into_any_element()
         };
         let shut = (!shut.is_empty()).then(|| {
             part(words.not_open(), div().flex().flex_wrap().gap(look.density.row_gap).children(shut).into_any_element())
@@ -469,19 +470,18 @@ impl ChooseScreen {
 
     fn flag(
         id: &'static str,
-        icon: Icon,
         label: &'static str,
         on: bool,
         field: fn(&mut Settings) -> &mut bool,
         cx: &Context<'_, Self>,
-    ) -> Chip {
+    ) -> Checkbox {
         let flip = change(cx, move |screen: &mut Self, on: &bool, _, cx| {
             let on = *on;
             screen.studio.update(cx, |studio, cx| {
                 studio.change_settings(|settings| *field(settings) = on, cx);
             });
         });
-        Chip::new(id, label, on, flip).icon(icon)
+        Checkbox::new(id, label, on, flip)
     }
 
     fn foot(&self, words: Words, cx: &Context<'_, Self>) -> WindowBar {
@@ -502,8 +502,8 @@ impl ChooseScreen {
             });
             bar = bar
                 .child(hint(words.sound(), cx))
-                .child(ChipGroup::new("app-sound", names, chosen, sound))
-                .end(Chip::new("hide", words.hide_the_app(), self.hide, hide).icon(Icon::Window));
+                .child(Segmented::new("app-sound", names, chosen, sound))
+                .end(Checkbox::new("hide", words.hide_the_app(), self.hide, hide));
         }
         let source = match self.kind {
             Kind::Screens => Some(Source::Monitor),
@@ -528,18 +528,15 @@ impl ChooseScreen {
                         .tone(Tone::Link)
                         .on_click(point),
                 )
-                .end(ChipGroup::new("fps", names, chosen, rates));
+                .end(Segmented::new("fps", names, chosen, rates));
         }
-        bar = bar
-            .end(Self::flag("camera", Icon::VideoCamera, words.webcam(), settings.webcam, |s| &mut s.webcam, cx))
-            .end(Self::flag(
-                "mic",
-                Icon::Microphone,
-                words.microphone(),
-                settings.microphone,
-                |s| &mut s.microphone,
-                cx,
-            ));
+        bar = bar.end(Self::flag("camera", words.webcam(), settings.webcam, |s| &mut s.webcam, cx)).end(Self::flag(
+            "mic",
+            words.microphone(),
+            settings.microphone,
+            |s| &mut s.microphone,
+            cx,
+        ));
         if self.kind == Kind::Apps && self.closer.is_none() {
             // an app is recorded with its own sound, or with none; its page has more
             let flip = change(cx, |screen: &mut Self, on: &bool, _, cx| {
@@ -547,16 +544,9 @@ impl ChooseScreen {
                 screen.studio.update(cx, |studio, cx| studio.change_settings(|s| s.app_sound = sound, cx));
             });
             let on = settings.app_sound != AppSound::Off;
-            bar = bar.end(Chip::new("sound", words.system_sound(), on, flip).icon(Icon::Sound));
+            bar = bar.end(Checkbox::new("sound", words.system_sound(), on, flip));
         } else if self.closer.is_none() {
-            let flag = Self::flag(
-                "sound",
-                Icon::Sound,
-                words.system_sound(),
-                settings.system_sound,
-                |s| &mut s.system_sound,
-                cx,
-            );
+            let flag = Self::flag("sound", words.system_sound(), settings.system_sound, |s| &mut s.system_sound, cx);
             bar = bar.end(flag);
         }
         let begin = act(cx, |screen: &mut Self, _, cx| screen.start(cx));
@@ -601,22 +591,17 @@ impl Render for ChooseScreen {
             Kind::Region => words.region(),
         });
         let chosen = kinds.iter().position(|kind| *kind == self.kind).unwrap_or_default();
-        let tabs = Segmented::new(
+        let tabs = Tabs::new(
             "kind",
             names.collect::<Vec<_>>(),
             chosen,
             change(cx, move |screen: &mut Self, chosen: &usize, _, cx| screen.show(kinds[*chosen], cx)),
-        )
-        .fill();
+        );
         let title = title_bar(self, window, cx);
-        let menus =
-            (!can.app_menus.is_ready()).then(|| Note::new(words.menus_may_be_missing()).tone(NoteTone::Warning));
+        let menus = (!can.app_menus.is_ready()).then(|| Banner::new(words.menus_may_be_missing(), NoteTone::Warning));
         let mut frame = WindowFrame::new().children(title);
         frame = if let Some(closer) = &self.closer {
-            frame
-                .child(Self::closer_bar(closer, words, cx))
-                .child(Self::closer(closer, words, cx))
-                .children(menus.map(|note| div().flex_none().p(look.density.panel_padding).child(note)))
+            frame.child(Self::closer_bar(closer, words, cx)).child(Self::closer(closer, words, cx)).children(menus)
         } else {
             let tab = self.kind == Kind::Tab;
             frame.child(

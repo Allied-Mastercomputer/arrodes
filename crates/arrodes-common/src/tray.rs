@@ -3,10 +3,12 @@
 use arrodes_core::port::{PortError, PortResult};
 use image::RgbaImage;
 
-const WAITS_ON_DARK: &[u8] = include_bytes!("../assets/tray/mono-dark-32.png");
-const WAITS_ON_LIGHT: &[u8] = include_bytes!("../assets/tray/mono-light-32.png");
-const RECORDS_ON_DARK: &[u8] = include_bytes!("../assets/tray/monorec-dark-32.png");
-const RECORDS_ON_LIGHT: &[u8] = include_bytes!("../assets/tray/monorec-light-32.png");
+const WAITS_ON_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/waits-on-dark"));
+const WAITS_ON_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/waits-on-light"));
+const RECORDS_ON_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/records-on-dark"));
+const RECORDS_ON_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/records-on-light"));
+/// Their width and height.
+const SIDE: u32 = 32;
 
 /// The bar the picture stands on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +26,7 @@ pub fn picture(recording: bool, bar: Bar) -> PortResult<RgbaImage> {
         (true, Bar::Dark) => RECORDS_ON_DARK,
         (true, Bar::Light) => RECORDS_ON_LIGHT,
     };
-    Ok(image::load_from_memory(bytes).map_err(|e| PortError::failed("tray", e))?.to_rgba8())
+    RgbaImage::from_raw(SIDE, SIDE, bytes.to_vec()).ok_or_else(|| PortError::failed("tray", "it has another size"))
 }
 
 #[cfg(test)]

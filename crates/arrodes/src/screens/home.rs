@@ -507,6 +507,7 @@ impl HomeScreen {
             cx.emit(if listed { HomeEvent::Choose(source) } else { HomeEvent::Begin(Purpose::Video) });
         });
         let start = Button::new("begin", words.start_recording()).icon(Icon::Record).tone(Tone::Danger).on_click(start);
+        let next = words.next_at_a_rate(&next, self.studio.read(cx).settings().fps);
         let foot = WindowBar::bottom().child(hint(next, cx)).end(self.keys(Deed::Video, cx)).end(start);
         Self::place(words.record_video(), content, Some(foot), cx)
     }
@@ -538,21 +539,9 @@ impl HomeScreen {
     }
 
     /// Words in the middle, and what can be done about them.
-    fn offer(
-        title: &'static str,
-        hint: &'static str,
-        buttons: impl IntoIterator<Item = Button>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let look = Look::of(cx);
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(look.density.row_gap)
-            .child(EmptyState { title: title.into(), hint: hint.into() })
-            .child(div().flex().justify_center().gap(look.density.row_gap).children(buttons))
-            .into_any_element()
+    fn offer(title: &'static str, hint: &'static str, buttons: impl IntoIterator<Item = Button>) -> AnyElement {
+        let state = buttons.into_iter().fold(EmptyState::new(title, hint), EmptyState::action);
+        div().flex_none().child(state).into_any_element()
     }
 
     fn steps(&self, words: Words, cx: &Context<'_, Self>) -> AnyElement {
@@ -566,7 +555,7 @@ impl HomeScreen {
             Button::new("show", words.show_the_steps(count)).icon(Icon::Steps).tone(Tone::Secondary).on_click(show)
         });
         let buttons = std::iter::once(start).chain(there);
-        let offer = Self::offer(words.every_click_a_step(), words.a_picture_and_a_line(), buttons, cx);
+        let offer = Self::offer(words.every_click_a_step(), words.a_picture_and_a_line(), buttons);
         Self::place(words.record_steps(), [offer], None, cx)
     }
 
@@ -607,7 +596,7 @@ impl HomeScreen {
             Button::new("sheet", words.new_sheet()).icon(Icon::Plus).tone(Tone::Secondary).on_click(sheet),
             Button::new("take", words.take_picture()).icon(Icon::Camera).tone(Tone::Secondary).on_click(take),
         ];
-        let offer = Self::offer(words.drop_a_picture(), words.or_paste_one(), buttons, cx);
+        let offer = Self::offer(words.drop_a_picture(), words.or_paste_one(), buttons);
         let content = std::iter::once(offer).chain(self.lately(is_picture, words, cx));
         Self::place(words.edit_a_picture(), content, None, cx)
     }
@@ -619,7 +608,7 @@ impl HomeScreen {
             Button::new("open", words.open_the_video()).icon(Icon::Folder).tone(Tone::Accent).on_click(open),
             Button::new("record", words.record_one()).icon(Icon::Record).tone(Tone::Secondary).on_click(record),
         ];
-        let offer = Self::offer(words.drop_a_video(), words.yours_or_any_other(), buttons, cx);
+        let offer = Self::offer(words.drop_a_video(), words.yours_or_any_other(), buttons);
         let content = std::iter::once(offer).chain(self.lately(is_video, words, cx));
         Self::place(words.edit_a_video(), content, None, cx)
     }
@@ -731,7 +720,7 @@ impl Render for HomeScreen {
             .items_center()
             .gap(look.density.row_gap)
             .p(look.density.inset_tight)
-            .child(crate::brand::logo(look.density.control_lg))
+            .child(crate::brand::logo(look.density.region_gap * 2.0, window))
             .child(div().text(&look.text.heading_16).child("Arrodes"));
         let dropped = cx.listener(|_: &mut Self, paths: &ExternalPaths, _, cx| Self::take_files(paths.paths(), cx));
         WindowFrame::new().children(title).child(

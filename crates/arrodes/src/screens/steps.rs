@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, Chip, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar, WindowFrame,
+    Button, Checkbox, EmptyState, Icon, Look, MediaPlaceholder, PanelSide, StepRow, Tone, WindowBar, WindowFrame,
     WindowPanel, WindowStage,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -157,16 +157,16 @@ impl Render for StepsScreen {
             .gap(d.inline_gap)
             .children(rows)
             .when(empty, |list| {
-                list.child(EmptyState {
-                    title: words.no_steps().into(),
-                    hint: if recording { words.steps_are_heard() } else { words.no_steps_hint() }.into(),
-                })
+                list.child(EmptyState::new(
+                    words.no_steps(),
+                    if recording { words.steps_are_heard() } else { words.no_steps_hint() },
+                ))
             })
             .children((empty || recording).then(|| div().p(d.inset).child(hint(words.steps_hint(), cx))));
         let list = WindowPanel::new(PanelSide::Start).child(steps).child(div().flex_none().child(clear));
         let picture = match self.shown.clone() {
             Some((_, image)) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
-            None => MediaPlaceholder(Icon::Steps).into_any_element(),
+            None => MediaPlaceholder::new(Icon::Steps).into_any_element(),
         };
         let shown = WindowStage::new(picture);
         let record = if recording {
@@ -186,18 +186,15 @@ impl Render for StepsScreen {
             });
         }));
         let bar = WindowBar::bottom()
-            .child(
-                Chip::new(
-                    "machine",
-                    words.with_machine(),
-                    self.machine,
-                    change(cx, |screen: &mut Self, on: &bool, _, cx| {
-                        screen.machine = *on;
-                        cx.notify();
-                    }),
-                )
-                .icon(Icon::Info),
-            )
+            .child(Checkbox::new(
+                "machine",
+                words.with_machine(),
+                self.machine,
+                change(cx, |screen: &mut Self, on: &bool, _, cx| {
+                    screen.machine = *on;
+                    cx.notify();
+                }),
+            ))
             .end(record)
             .end(Button::new("save", words.save()).icon(Icon::Download).tone(Tone::Secondary).disabled(empty).on_click(
                 act(cx, |screen: &mut Self, _, cx| {

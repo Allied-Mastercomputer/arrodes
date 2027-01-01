@@ -33,7 +33,7 @@ fn count(user: &mut User<'_>) -> usize {
 #[gpui_kit::test]
 fn capture_a_region_from_the_main_window(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-region", cx, nothing_wrong);
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "Take the picture");
     user.sees(&["Home", "Pick(1)"]);
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
@@ -48,7 +48,7 @@ fn capture_a_region_from_the_main_window(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn capture_a_window_by_clicking_it(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-window", cx, nothing_wrong);
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "App");
     user.takes_a_picture();
     user.clicks(PICK, (400.0, 300.0));
@@ -59,7 +59,7 @@ fn capture_a_window_by_clicking_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn capture_the_window_in_use_without_picking(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-front", cx, nothing_wrong);
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "App");
     user.targets(Target::FrontWindow);
     user.takes_a_picture();
@@ -71,7 +71,7 @@ fn capture_the_window_in_use_without_picking(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn capture_the_only_screen_at_once(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-screen", cx, nothing_wrong);
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "Screen");
     user.takes_a_picture();
     user.sees(&["Edit", "Home"]);
@@ -82,7 +82,7 @@ fn capture_the_only_screen_at_once(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn capture_one_of_two_screens_or_both(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-two", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "Screen");
     user.takes_a_picture();
     user.clicks(PICK, (400.0, 300.0));
@@ -108,7 +108,7 @@ fn capture_the_last_region_again(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn capture_with_a_delay_after_the_choice(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-delay", cx, nothing_wrong);
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "3 s");
     user.takes_a_picture();
     user.sees(&["Home", "Pick(1)"]);
@@ -869,7 +869,7 @@ fn a_region_ends_on_the_next_monitor(cx: &mut TestAppContext) {
         let window = user.desk.read_with(user.cx, |desk, _| desk.windows[&slot]);
         user.cx.update_window(window, |_, window, _| window.viewport_size().width).unwrap()
     };
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "Take the picture");
     let edge = to_the_last_edge(&mut user, PICK);
     let place = |x: Pixels, y: f32| gpui_kit::point(x, gpui_kit::px(y));
@@ -1045,7 +1045,7 @@ fn a_delay_with_every_kind_of_source(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-delay-all", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
     user.cx.simulate_display_added(gpui_kit::DisplayId::new(2), None);
     user.settings(|settings| (settings.delay, settings.after_picture) = (3, AfterPicture::Copy));
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     for (source, target, size) in [
         ("App", Target::FrontWindow, "copy picture 800x420"),
         ("Screen", Target::Monitor(1), "copy picture 1280x800"),
@@ -1060,7 +1060,7 @@ fn a_delay_with_every_kind_of_source(cx: &mut TestAppContext) {
         user.got(&[size]);
         user.sees(&["Home"]);
         user.calls(Call::Open);
-        user.presses(Slot::Home, "Take picture");
+        user.presses(Slot::Home, "Take a picture");
     }
 }
 
@@ -1211,7 +1211,7 @@ fn what_was_set_is_still_set_after_a_restart(cx: &mut TestAppContext) {
     {
         let mut user = User::starts(name, cx, nothing_wrong);
         user.presses(Slot::Home, "webcam");
-        user.presses(Slot::Home, "Take picture");
+        user.presses(Slot::Home, "Take a picture");
         user.presses(Slot::Home, "5 s");
         user.settings(|settings| settings.delay = 0);
         user.has_a_picture();
@@ -1519,7 +1519,7 @@ fn the_last_region_as_the_choice_of_the_main_window(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn take_the_screen_that_is_pressed(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-take", cx, |machine, _| machine.two_monitors.store(true, Ordering::Relaxed));
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "Screen");
     user.takes_a_picture();
     user.types(PICK, "x");
@@ -2263,7 +2263,7 @@ fn the_main_window_stays_with_the_place_that_was_chosen(cx: &mut TestAppContext)
         let home = user.desk.read_with(user.cx, |desk, _| desk.home.as_ref().unwrap().upgrade().unwrap());
         home.read_with(user.cx, |home, _| home.stands_at())
     };
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "Take the picture");
     user.sees(&["Home", "Pick(1)"]);
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
@@ -2606,11 +2606,15 @@ fn set_the_camera_up(cx: &mut TestAppContext) {
     user.presses(Slot::Camera, "1920 × 1080");
     let mode = user.studio.read_with(user.cx, |studio, _| studio.tuning().mode);
     assert_eq!(mode.map(|mode| (mode.width, mode.fps)), Some((1920, 30)));
+    // what the camera decides by itself is the first choice of both
+    user.presses(Slot::Camera, "Automatic");
     user.presses(Slot::Camera, "Picture");
     user.presses(Slot::Camera, "60 Hz");
     user.presses(Slot::Camera, "Back to the defaults");
     user.presses(Slot::Camera, "Look");
-    user.presses(Slot::Camera, "Square");
+    for shape in ["Round", "Wide", "Square"] {
+        user.presses(Slot::Camera, shape);
+    }
     user.presses(Slot::Camera, "shadow");
     let look = settings(&mut user).face.look;
     assert!(look.shape == FaceShape::Square && look.shadow);
@@ -3036,7 +3040,7 @@ fn take_new_pictures_from_the_editor(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_picture_that_was_just_taken_is_not_lost_in_the_editor(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-just-taken", cx, nothing_wrong);
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "Take the picture");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Edit, "Open in the picture editor");
@@ -3255,7 +3259,7 @@ fn the_next_picture_does_not_lose_what_was_drawn(cx: &mut TestAppContext) {
     let entries = |user: &mut User<'_>| {
         user.studio.read_with(user.cx, |studio, _| studio.entries().iter().map(|e| e.path.clone()).collect::<Vec<_>>())
     };
-    user.presses(Slot::Home, "Take picture");
+    user.presses(Slot::Home, "Take a picture");
     user.presses(Slot::Home, "Take the picture");
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.calls(Call::Deed(Deed::Picture));
@@ -3689,6 +3693,31 @@ fn put_a_text_a_hidden_place_and_a_ground_on_a_video(cx: &mut TestAppContext) {
     assert_eq!(after, before + 1);
 }
 
+/// Letters that are bold and slanted, and how pictures stand beside each other on a sheet.
+#[gpui_kit::test]
+fn set_the_letters_and_the_pictures_of_a_sheet(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-letters", cx, nothing_wrong);
+    user.presses(Slot::Home, "Edit a picture");
+    user.presses(Slot::Home, "New sheet");
+    for _ in 0..2 {
+        user.presses(Slot::Drawing(1), "Add a picture");
+        user.cx.simulate_path_prompt_response(|_| Some(vec!["one.png".into()]));
+        user.settle();
+    }
+    for choice in ["Same height", "Keep each", "Start", "End", "Middle"] {
+        user.presses(Slot::Drawing(1), choice);
+    }
+    let drawing = Slot::Drawing(1);
+    user.types(drawing, "t");
+    user.drags(drawing, (560.0, 400.0), (560.0, 400.0));
+    user.writes(drawing, "words");
+    user.types(drawing, "escape");
+    user.presses(drawing, "Everything about this mark");
+    user.presses(drawing, "Bold");
+    user.presses(drawing, "Italic");
+    user.presses(drawing, "Bold");
+}
+
 /// The places of the main window from which something is opened or begun.
 #[gpui_kit::test]
 fn begin_everything_from_the_main_window(cx: &mut TestAppContext) {
@@ -3744,9 +3773,13 @@ fn every_control_is_pressed_by_some_use_case() {
                 .iter()
                 .flat_map(|control| code.split(control).skip(1))
                 .any(|after| {
-                    let end = after.char_indices().nth(220).map_or(after.len(), |(at, _)| at);
-                    let head = after[..end].split(".on_click").next().unwrap_or_default();
-                    head.contains(&format!("words.{name}()"))
+                    // what stands between its parentheses; a heading after it belongs to something else
+                    let mut open = 1;
+                    let end = after.find(|letter| {
+                        open += i32::from(letter == '(') - i32::from(letter == ')');
+                        open == 0
+                    });
+                    after[..end.unwrap_or(after.len())].contains(&format!("words.{name}()"))
                 });
             if control && !cases.contains(&format!("\"{text}\"")) {
                 missing.push(format!("{screen}: {text}"));

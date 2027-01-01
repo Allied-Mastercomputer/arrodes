@@ -64,7 +64,7 @@ impl Desk {
         let look = Look::of(cx);
         let shown = self.ring.read(cx).shown.is_some();
         match beck {
-            Beck::Called { at, since } if !shown => self.call_ring(at, since, cx),
+            Beck::Called { at, since, beyond } if !shown => self.call_ring((at, since), beyond, cx),
             _ if !shown => {}
             _ => {
                 let pointed = |ring: &super::super::ring::Ring| ring.shown.and_then(|shown| shown.pointed);
@@ -84,7 +84,7 @@ impl Desk {
         }
     }
 
-    fn call_ring(&mut self, at: (i32, i32), since: Instant, cx: &mut Context<'_, Self>) {
+    fn call_ring(&mut self, (at, since): ((i32, i32), Instant), beyond: bool, cx: &mut Context<'_, Self>) {
         let system = self.studio.read(cx).system().clone();
         let monitors = system.screen.monitors();
         let holds = |monitor: &&Monitor| {
@@ -95,8 +95,10 @@ impl Desk {
         let Some(monitor) = monitors.iter().find(holds).or(monitors.first()).copied() else { return };
         self.follow_offers(cx);
         let look = Look::of(cx);
+        let clicks = beyond.then(|| self.studio.read(cx).words().ring_over_an_admin().into());
         let area = self.ring.update(cx, |ring, cx| {
             cx.notify();
+            ring.hint = clicks.or(ring.hint.take());
             ring.call(Calling::new(at, since), monitor, &look)
         });
         let Some(window) = self.windows.get(&Slot::Ring(monitor.id)).copied() else {

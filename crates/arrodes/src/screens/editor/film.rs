@@ -1,6 +1,8 @@
 //! The picture of the editor: how it lies in the window, and the frames on it that are pulled with the mouse.
 
-use allied_gpui::{Button, ChipGroup, Icon, Look, MarkHandles, SelectionFrame, Styling, Tone, WindowBar, WindowStage};
+use allied_gpui::{
+    Button, Icon, Look, MarkHandles, Segmented, SelectionFrame, Skeleton, Styling, Tone, WindowBar, WindowStage,
+};
 use arrodes_core::project::{Cut, Happening};
 use gpui_kit::{
     canvas, div, img, AnyElement, App, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -139,7 +141,8 @@ impl EditorScreen {
                 self.step();
                 self.hold = Some(Hold::Words { text: i, from, before });
             }
-            _ => {}
+            // with nothing of it in hand, a press plays and stops, as on every video
+            _ => self.toggle_play(cx),
         }
         cx.notify();
     }
@@ -298,13 +301,17 @@ impl EditorScreen {
                 .on_mouse_down(MouseButton::Left, press)
                 .child(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full())
                 .child(div().absolute().top_0().left_0().size_full().overflow_hidden().children(picture).children(over))
+                .children(self.film.is_none().then(|| {
+                    let calm = !self.studio.read(cx).system().own_windows.wants_motion();
+                    div().absolute().top_0().left_0().size_full().child(Skeleton::new().calm(calm))
+                }))
                 .children(handles),
         )
     }
 
     pub(super) fn crop_bars(&self, frame: Rect, words: Words, cx: &Context<'_, Self>) -> (WindowBar, WindowBar) {
         let look = Look::of(cx);
-        let shapes = ChipGroup::new(
+        let shapes = Segmented::new(
             "ratio",
             [words.free(), "16:9", "4:3", "1:1", "9:16"],
             self.ratio,

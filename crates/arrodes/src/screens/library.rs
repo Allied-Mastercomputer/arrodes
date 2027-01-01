@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use allied_gpui::{
-    Badge, BadgeTone, Button, ChipGroup, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem, MenuSeparator,
-    NoteTone, Question, SelectionFrame, Styling, Tone, WindowBar,
+    Badge, BadgeTone, Button, EmptyState, Field, Icon, Look, MediaTile, Menu, MenuItem, MenuSeparator, NoteTone,
+    Question, Segmented, SelectionFrame, Styling, Tone, WindowBar,
 };
 use arrodes_core::library::{is_gif, is_unsaved, Entry, Filter, Kind};
 use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
@@ -616,7 +616,7 @@ impl Render for LibraryScreen {
         let count = chosen.len();
         let pictures = count > 1 && chosen.iter().all(|entry| entry.kind == Kind::Picture);
         let top = WindowBar::top()
-            .child(ChipGroup::new(
+            .child(Segmented::new(
                 "kind",
                 [words.everything(), words.pictures(), words.videos(), words.steps()],
                 shown_kind,
@@ -761,9 +761,9 @@ impl Render for LibraryScreen {
                                 let record = first.then(|| {
                                     let record = act(cx, |_: &mut Self, _, cx| cx.emit(LibraryEvent::Record));
                                     let button = Button::new("record", words.record_something()).icon(Icon::Record);
-                                    div().flex().justify_center().child(button.tone(Tone::Danger).on_click(record))
+                                    button.tone(Tone::Danger).on_click(record)
                                 });
-                                tiles.child(EmptyState { title: title.into(), hint: hint.into() }).children(record)
+                                tiles.child(record.into_iter().fold(EmptyState::new(title, hint), EmptyState::action))
                             }),
                     )
                     .children(self.frame().map(SelectionFrame::new))

@@ -1,14 +1,14 @@
 //! The timeline: the parts of the recording over the length of the video, to be chosen, cut and pulled.
 
 use allied_gpui::{
-    Button, Icon, Look, NoteTone, PanelSide, Timeline, TimelineBlock, TimelineGrip, TimelineGuide, TimelineMark,
-    TimelineMove, TimelineRow, TimelineRuler, TimelineSeek, TimelineWave, Tone, WindowPanel,
+    Button, Icon, Look, NoteTone, PanelSide, Skeleton, Timeline, TimelineBlock, TimelineGrip, TimelineGuide,
+    TimelineMark, TimelineMove, TimelineRow, TimelineRuler, TimelineSeek, TimelineWave, Tone, WindowPanel,
 };
 use arrodes_core::project::{Edit, Happening, Stretch};
 use arrodes_core::timeline::{catch, drag, parting, stacks, step, Caught, Grip, Room, CLOSEST};
 use gpui_kit::{
     canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Pixels, StatefulInteractiveElement, Styled, StyledImage, Window,
+    ObjectFit, ParentElement, Pixels, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 
 use super::{Chosen, EditorScreen, Group, Hold};
@@ -309,6 +309,35 @@ impl EditorScreen {
         cx.notify();
     }
 
+    /// The wheel with Ctrl comes closer to what lies under the pointer, and with Shift it goes along the video.
+    fn wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<'_, Self>) {
+        let way = event.delta.pixel_delta(window.line_height());
+        let along = if way.y == Pixels::ZERO { way.x } else { way.y };
+        if along == Pixels::ZERO {
+            return;
+        }
+        if event.modifiers.control || event.modifiers.platform {
+            const CLOSER: f64 = 1.25;
+            let (length, at) = (self.length(), self.under_pointer(window, cx));
+            let by = if along > Pixels::ZERO { CLOSER } else { CLOSER.recip() };
+            self.sight = self.sight.closer(self.sight.closeness(length) * by, at, length);
+            self.whole = self.sight.span >= length;
+        } else if event.modifiers.shift {
+            let by = self.time_of(along.abs(), cx).cast_signed();
+            self.look_along(if along > Pixels::ZERO { -by } else { by }, cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The moment the pointer is over.
+    fn under_pointer(&self, window: &Window, cx: &App) -> u64 {
+        let left = self.lanes.left() + Look::of(cx).part.timeline_label;
+        self.sight.from + self.time_of((window.mouse_position().x - left).max(Pixels::ZERO), cx)
+    }
+
     /// The blocks of one kind. A stretch that was cut apart is shown in as many pieces.
     fn blocks(
         &self,
@@ -490,8 +519,7 @@ impl EditorScreen {
 
     /// The red line goes to where a part was pressed. Its ends are for pulling, and leave the line where it is.
     fn go_to_pointer(&mut self, (from, to): (u64, u64), window: &Window, cx: &mut Context<'_, Self>) {
-        let left = self.lanes.left() + Look::of(cx).part.timeline_label;
-        let at = self.sight.from + self.time_of((window.mouse_position().x - left).max(Pixels::ZERO), cx);
+        let at = self.under_pointer(window, cx);
         let edge = self.reach(cx);
         if (from + edge..to.saturating_sub(edge)).contains(&at) {
             self.seek(at, cx);
@@ -509,7 +537,17 @@ impl EditorScreen {
 
     pub(super) fn timeline(&self, words: Words, window: &Window, cx: &Context<'_, Self>) -> WindowPanel {
         let panel = WindowPanel::new(PanelSide::Bottom);
-        let Some(film) = &self.film else { return panel };
+        let Some(film) = &self.film else {
+            let calm = !self.studio.read(cx).system().own_windows.wants_motion();
+            let rows = [
+                (Icon::Screen, words.video()),
+                (Icon::Zoom, words.zoom()),
+                (Icon::VideoCamera, words.webcam()),
+                (Icon::Microphone, words.microphone()),
+            ];
+            return panel
+                .children(rows.map(|(icon, name)| TimelineRow::new(icon, name).child(Skeleton::new().calm(calm))));
+        };
         let edit = &film.project.edit;
         let mut rows =
             vec![TimelineRow::new(Icon::Screen, words.monitor()).tall().children(self.clips(film, words, cx))];
@@ -586,6 +624,7 @@ impl EditorScreen {
         panel.child(
             div()
                 .id("lanes")
+                .on_scroll(cx.listener(|screen: &mut Self, event, window, cx| screen.wheel(event, window, cx)))
                 .h(Self::lanes_height(window, cx))
                 .overflow_y_scroll()
                 .pr(Look::of(cx).density.inset)

@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use allied_gpui::{
-    Button, ChipGroup, Countdown, Field, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone, Question,
-    ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarSeparator, ToolbarStatus,
+    Button, Countdown, Field, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone, Question, ScreenNote,
+    Segmented, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarSeparator, ToolbarStatus,
 };
 use arrodes_core::area::Area;
 use arrodes_core::camera::CameraState;
@@ -320,7 +320,7 @@ impl RecordBar {
         let is = |width: u32, height: u32| area.width * height == area.height * width;
         let chosen = SHAPES.iter().position(|(_, width, height)| is(*width, *height)).map_or(0, |i| i + 1);
         let names = std::iter::once(words.free()).chain(SHAPES.iter().map(|(name, ..)| *name));
-        let shapes = ChipGroup::new(
+        let shapes = Segmented::new(
             "shape",
             names,
             chosen,
@@ -403,12 +403,12 @@ impl RecordBar {
             .child(ToolbarGrip::new(|_, _, _| {}))
     }
 
-    fn rates(now: u32, cx: &Context<'_, Self>) -> ChipGroup {
+    fn rates(now: u32, cx: &Context<'_, Self>) -> Segmented {
         let [slow, middle, fast] = RATES;
         let names = [slow.to_string(), middle.to_string(), format!("{fast} fps")];
         let chosen = RATES.iter().position(|rate| *rate == now);
         let choose = change(cx, |bar: &mut Self, chosen: &usize, _, cx| bar.set_rate(RATES[*chosen], cx));
-        ChipGroup::new("fps", names, chosen, choose)
+        Segmented::new("fps", names, chosen, choose)
     }
 
     fn set_rate(&self, fps: u32, cx: &mut Context<'_, Self>) {

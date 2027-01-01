@@ -76,6 +76,8 @@ enum Unfolded {
 pub struct FilesScreen {
     studio: Entity<Studio>,
     files: Vec<Opened>,
+    /// The files of the tabs that were closed, the last one at the end.
+    closed: Vec<PathBuf>,
     chosen: usize,
     open: Option<Unfolded>,
     /// The person is asked what becomes of the pictures that are not saved.
@@ -93,6 +95,14 @@ impl View {
         match self {
             Self::Picture(_, screen) => screen.read(cx).focus_handle(),
             Self::Video(screen) => screen.read(cx).focus_handle(),
+        }
+    }
+
+    /// The file it can be opened from again; none for a drawing that was never saved.
+    fn path(&self, cx: &App) -> Option<PathBuf> {
+        match self {
+            Self::Picture(_, screen) => screen.read(cx).file().cloned(),
+            Self::Video(screen) => Some(screen.read(cx).folder().to_owned()),
         }
     }
 
@@ -140,7 +150,16 @@ impl FilesScreen {
             }
         })
         .detach();
-        Self { studio, files: Vec::new(), chosen: 0, open: None, asks: false, turned: false, focus: cx.focus_handle() }
+        Self {
+            studio,
+            files: Vec::new(),
+            closed: Vec::new(),
+            chosen: 0,
+            open: None,
+            asks: false,
+            turned: false,
+            focus: cx.focus_handle(),
+        }
     }
 
     /// Opens a file in a new tab, or turns to the tab it has already.
@@ -272,7 +291,8 @@ impl FilesScreen {
 
     fn drop_file(&mut self, view: &View, cx: &mut Context<'_, Self>) {
         let Some(index) = self.files.iter().position(|opened| opened.view.is(view)) else { return };
-        self.files.remove(index);
+        let gone = self.files.remove(index);
+        self.closed.extend(gone.view.path(cx));
         if index < self.chosen || index == self.chosen && index == self.files.len() {
             self.chosen = self.chosen.saturating_sub(1);
         }
@@ -281,6 +301,27 @@ impl FilesScreen {
             cx.emit(FilesEvent::Closed);
         }
         cx.notify();
+    }
+
+    /// A tab was dragged to the place of another one.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<'_, Self>) {
+        if from < self.files.len() && to < self.files.len() {
+            let held = self.files.remove(from);
+            self.files.insert(to, held);
+            (self.chosen, self.open) = (to, None);
+            self.tell_names(cx);
+            cx.notify();
+        }
+    }
+
+    /// The file that was closed last, as browsers do with their tabs. One that is gone by now is passed over.
+    fn open_again(&mut self, cx: &mut Context<'_, Self>) {
+        while let Some(path) = self.closed.pop() {
+            if path.exists() {
+                cx.emit(FilesEvent::Open(path));
+                return;
+            }
+        }
     }
 
     /// Closes one file. A picture that is not saved is seen, and asks first.
@@ -413,6 +454,7 @@ impl FilesScreen {
             ("v", true) => self.paste(cx),
             ("o", false) => Self::ask_for_file(cx),
             ("w", false) => self.shut(self.chosen, cx),
+            ("t", true) => self.open_again(cx),
             ("tab", false) => self.turn_to((self.chosen + 1) % count, cx),
             ("tab", true) => self.turn_to((self.chosen + count - 1) % count, cx),
             _ => return,
@@ -466,7 +508,7 @@ impl FilesScreen {
                 View::Picture(..) => tab,
             }
         });
-        let (to, off, menu) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let (to, off, menu, order) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         let ghost =
             |id: &'static str, name: &'static str| Button::new(id, name).tone(Tone::Ghost).size(ButtonSize::Small);
         let all = act(cx, |files: &mut Self, _, cx| files.unfold(Unfolded::All, cx));
@@ -500,6 +542,9 @@ impl FilesScreen {
         })
         .on_close(move |index, _, cx| {
             let _ = off.update(cx, |files, cx| files.shut(*index, cx));
+        })
+        .on_order(move |(from, to), _, cx| {
+            let _ = order.update(cx, |files, cx| files.move_tab(*from, *to, cx));
         })
         .on_menu(move |pressed: &FileTabMenu, _, cx| {
             let (index, across) = (pressed.index, pressed.at.x);

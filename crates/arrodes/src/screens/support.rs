@@ -144,7 +144,7 @@ pub fn title_bar<V: Titled>(view: &V, window: &Window, cx: &Context<'_, V>) -> O
     }
     let look = Look::of(cx);
     let bar = TitleBar::new(view.title(cx), act(cx, |view: &mut V, window, cx| view.closing(window, cx)))
-        .icon(crate::brand::logo(look.density.icon_lg))
+        .icon(crate::brand::logo(look.density.icon_lg, window))
         .minimize(|window, _| window.minimize_window());
     Some(if window.is_resizable() { bar.maximize(|window, _| window.zoom_window()) } else { bar })
 }

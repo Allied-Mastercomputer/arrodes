@@ -188,9 +188,10 @@ fn with_ear<T>(change: impl FnOnce(&mut Ear) -> T) -> Option<T> {
 /// The pointer first: the flick counts from where it is now.
 fn called(key: VIRTUAL_KEY) {
     let (at, since) = (pointer(), Instant::now());
+    let beyond = crate::rights::front_is_out_of_reach();
     with_ear(|ear| {
         (ear.held, ear.open) = (true, true);
-        (ear.tell)(Beck::Called { at, since });
+        (ear.tell)(Beck::Called { at, since, beyond });
     });
     press_nothing();
     with_ear(|ear| {
@@ -210,7 +211,6 @@ fn called(key: VIRTUAL_KEY) {
             }
         }
     });
-    let beyond = crate::rights::front_is_out_of_reach();
     tracing::debug!(beyond, "the ring is called");
     if beyond {
         set_aside(true);

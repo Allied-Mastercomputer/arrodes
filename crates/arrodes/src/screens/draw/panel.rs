@@ -1,8 +1,8 @@
 //! The panel at the right of the drawing: the sheet with its pictures, and the marks as layers.
 
 use allied_gpui::{
-    Button, ChipGroup, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow, PanelSide,
-    Segmented, Styling, Switch, Tone, WindowPanel,
+    Button, Field, Icon, LayerRow, LayoutOption, LayoutPicker, Look, OptionList, OptionRow, PanelSide, Segmented,
+    Styling, Switch, Tabs, Tone, WindowPanel,
 };
 use arrodes_core::drawing::align::Edge;
 use arrodes_core::drawing::join::{Order, Way};
@@ -159,7 +159,7 @@ impl DrawScreen {
     }
 
     pub(super) fn side_panel(&mut self, words: Words, window: &mut Window, cx: &mut Context<'_, Self>) -> WindowPanel {
-        let tabs = Segmented::new(
+        let tabs = Tabs::new(
             "panel-tab",
             [words.sheet(), words.layers()],
             usize::from(self.layers),
@@ -167,8 +167,7 @@ impl DrawScreen {
                 screen.layers = *chosen == 1;
                 cx.notify();
             }),
-        )
-        .fill();
+        );
         let content = if self.layers {
             self.layer_list(words, cx).into_any_element()
         } else {
@@ -383,7 +382,7 @@ impl DrawScreen {
                 let same = *to == 1;
                 screen.reorder(|order| order.same_size = same, cx);
             });
-            let sizes = ChipGroup::new("sizes", [words.keep_each(), same], usize::from(order.same_size), sizes);
+            let sizes = Segmented::new("sizes", [words.keep_each(), same], usize::from(order.same_size), sizes);
             page = page.child(section(words.size_of_it(), sizes, cx));
             if !order.same_size {
                 const EDGES: [Edge; 3] = [Edge::Start, Edge::Middle, Edge::End];
@@ -393,7 +392,7 @@ impl DrawScreen {
                 });
                 let chosen = EDGES.iter().position(|edge| *edge == order.align).unwrap_or_default();
                 let edges =
-                    ChipGroup::new("align", [words.at_start(), words.at_middle(), words.at_end()], chosen, edges);
+                    Segmented::new("align", [words.at_start(), words.at_middle(), words.at_end()], chosen, edges);
                 page = page.child(section(words.align(), edges, cx));
             }
         }

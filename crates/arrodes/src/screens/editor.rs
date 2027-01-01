@@ -772,10 +772,7 @@ impl Render for EditorScreen {
             let (above, below) = self.crop_bars(crop, words, cx);
             frame.child(above).child(self.stage(cx)).child(below)
         } else if self.broken {
-            let state = allied_gpui::EmptyState {
-                title: words.unreadable_video().into(),
-                hint: words.unreadable_hint().into(),
-            };
+            let state = allied_gpui::EmptyState::new(words.unreadable_video(), words.unreadable_hint());
             frame.child(div().flex().flex_1().items_center().justify_center().child(state))
         } else if let Some(choice) = &self.exporting {
             let stage = self.stage(cx).tools(self.watch_bar(words, cx));

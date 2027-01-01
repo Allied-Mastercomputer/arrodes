@@ -233,8 +233,8 @@ dependencies = [
 
 [[package]]
 name = "allied-gpui"
-version = "0.31.1"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.31.1#49343974e324dcf416971e2ca228ea359db4cfa1"
+version = "0.33.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.33.0#caaa4c3670ff30c43e17a92803d7e8324fb8009e"
 dependencies = [
  "am-tokens",
  "gpui-kit",
@@ -257,8 +257,8 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "am-tokens"
-version = "0.31.1"
-source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.31.1#49343974e324dcf416971e2ca228ea359db4cfa1"
+version = "0.33.0"
+source = "git+https://github.com/Allied-Mastercomputer/roselle?tag=v0.33.0#caaa4c3670ff30c43e17a92803d7e8324fb8009e"
 
 [[package]]
 name = "android_system_properties"
@@ -438,6 +438,7 @@ dependencies = [
  "jiff 0.2.46",
  "kurbo",
  "raw-window-handle",
+ "resvg",
  "tracing",
 ]
 
@@ -453,6 +454,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "kurbo",
+ "resvg",
  "serde_json",
  "tiny-skia",
  "tiny_http",

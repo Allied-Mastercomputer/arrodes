@@ -134,7 +134,7 @@ impl Render for AppScreen {
                         let picture = img(picture).absolute().top_0().left_0().size_full();
                         room.overflow_hidden().child(picture.object_fit(ObjectFit::Contain).rounded_t(corner))
                     }
-                    None => room.child(MediaPlaceholder(Icon::Window)),
+                    None => room.child(MediaPlaceholder::new(Icon::Window)),
                 };
                 room.child(state).into_any_element()
             })

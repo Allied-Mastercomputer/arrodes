@@ -200,7 +200,7 @@ impl RingScreen {
 }
 
 impl Render for RingScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let ring = self.ring.read(cx);
         let here = ring.shown.filter(|shown| shown.monitor.id == self.monitor);
@@ -211,7 +211,7 @@ impl Render for RingScreen {
         let mark = if ring.live {
             Icon::Close.draw(look.density.icon_xl, look.color.text_primary).into_any_element()
         } else {
-            crate::brand::logo(side).into_any_element()
+            crate::brand::logo(side, window).into_any_element()
         };
         let choose = change(cx, |_: &mut Self, at: &Option<usize>, _, cx| cx.emit(Chosen(*at)));
         let mut shown = ActionRing::new(

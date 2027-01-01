@@ -7,6 +7,7 @@ pub mod fragments;
 pub mod handed;
 pub mod layers;
 pub mod log;
+pub mod logo;
 pub mod mixer;
 mod settings_file;
 mod tab;

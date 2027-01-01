@@ -402,7 +402,7 @@ impl EditorScreen {
         let source = self.source();
         let here = edit.faces.iter().find(|face| face.when.holds(source)).or(edit.faces.first());
         let Some(face) = here.filter(|_| has) else {
-            let state = EmptyState { title: words.no_camera().into(), hint: words.no_camera_recorded().into() };
+            let state = EmptyState::new(words.no_camera(), words.no_camera_recorded());
             return vec![state.into_any_element()];
         };
         let mut rows = Self::face_rows(face, None, edit.face_look.shape, words, cx);
@@ -492,9 +492,7 @@ impl EditorScreen {
             rows.push(Self::volume("system", name, edit.system, |edit, to| edit.system = to, cx));
         }
         if rows.is_empty() {
-            rows.push(
-                EmptyState { title: words.no_sound().into(), hint: words.no_sound_hint().into() }.into_any_element(),
-            );
+            rows.push(EmptyState::new(words.no_sound(), words.no_sound_hint()).into_any_element());
         }
         rows
     }

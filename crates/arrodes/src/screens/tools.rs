@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, ChipGroup, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, NumberField, Select, SizePicker,
+    Button, FloatingCard, Icon, Look, Menu, MenuItem, MenuSeparator, NumberField, Segmented, Select, SizePicker,
     SliderRow, Swatches, Tone, ToolButton, Toolbar, ToolbarNote, ToolbarRule, ToolbarSeparator,
 };
 use am_tokens::window::PENS as INKS;
@@ -406,7 +406,7 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
             let width = Look::of(cx).part.field_narrow;
             bar.child(div().flex_none().w(width).child(Select::new("look", looks, chosen, relook)))
         } else {
-            bar.child(ChipGroup::new("look", looks, chosen, relook))
+            bar.child(Segmented::new("look", looks, chosen, relook))
         }
     };
     let emoji = match one.map(|mark| &mark.kind) {
@@ -470,7 +470,7 @@ pub fn in_hand<T: Drawn>(view: &mut T, words: Words, cx: &Context<'_, T>) -> Too
     all
 }
 
-fn all_emoji<T: Drawn>(now: &str, cx: &Context<'_, T>) -> ChipGroup {
+fn all_emoji<T: Drawn>(now: &str, cx: &Context<'_, T>) -> Segmented {
     let chosen = EMOJI.iter().position(|other| *other == now).unwrap_or(EMOJI.len());
     let pick = change(cx, |view: &mut T, to: &usize, _, cx| {
         let (emoji, writer) = (EMOJI[*to].to_owned(), view.writer());
@@ -489,7 +489,7 @@ fn all_emoji<T: Drawn>(now: &str, cx: &Context<'_, T>) -> ChipGroup {
             cx,
         );
     });
-    ChipGroup::new("emoji", EMOJI, chosen, pick)
+    Segmented::new("emoji", EMOJI, chosen, pick)
 }
 
 fn toggle<T: Drawn>(view: &mut T, what: Open, cx: &mut Context<'_, T>) {

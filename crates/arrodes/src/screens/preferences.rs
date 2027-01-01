@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use allied_gpui::{
-    Button, ButtonSize, ChipGroup, Icon, Kbd, Look, MediaTile, Note, NoteTone, OptionList, OptionRow, Progress,
-    ProgressTone, SampleWords, Select, Styling, Switch, ThemeSample, Tone,
+    Button, ButtonSize, Icon, Kbd, Look, MediaTile, Note, NoteTone, OptionList, OptionRow, Progress, ProgressTone,
+    SampleWords, Segmented, Select, Styling, Switch, Tabs, ThemeSample, Tone,
 };
 use am_tokens::window::THEMES;
 use am_tokens::Shade;
@@ -223,7 +223,7 @@ impl PreferencesScreen {
     ) -> AnyElement {
         let choose = change(cx, move |screen: &mut Self, chosen: &usize, _, cx| set(screen, *chosen, cx));
         if names.iter().map(|name| name.chars().count() + AROUND).sum::<usize>() <= ROOM {
-            return ChipGroup::new(id, names, chosen, choose).into_any_element();
+            return Segmented::new(id, names, chosen, choose).into_any_element();
         }
         let width = Look::of(cx).part.field_width;
         div().w(width).child(Select::new(id, names, chosen, choose)).into_any_element()
@@ -410,7 +410,7 @@ impl PreferencesScreen {
             .flex_none()
             .gap(d.row_gap)
             .child(div().text(&look.text.label_13_strong).child(words.theme()))
-            .child(div().grid().grid_cols(3).gap(d.section_gap).children(tiles))
+            .child(div().grid().grid_cols(4).gap(d.section_gap).children(tiles))
     }
 
     fn recording(&self, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
@@ -856,7 +856,7 @@ impl Render for PreferencesScreen {
             Page::Hotkeys => self.hotkeys(words, cx),
             Page::Files => self.files(words, cx),
         };
-        let pages = ChipGroup::new(
+        let pages = Tabs::new(
             "pages",
             names,
             page,

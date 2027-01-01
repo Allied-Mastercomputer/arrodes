@@ -98,7 +98,7 @@ impl<'a> User<'a> {
     /// The ring as it is called from a place, some time ago.
     pub fn calls_the_ring(&mut self, at: (i32, i32), since: Instant) {
         self.waits(2);
-        self.beckons(Beck::Called { at, since });
+        self.beckons(Beck::Called { at, since, beyond: false });
     }
 
     /// A hotkey or the tray menu.
@@ -464,7 +464,7 @@ impl<'a> User<'a> {
     /// Begins a picture at the main window.
     #[track_caller]
     pub fn takes_a_picture(&mut self) {
-        self.presses(Slot::Home, "Take picture");
+        self.presses(Slot::Home, "Take a picture");
         self.presses(Slot::Home, "Take the picture");
     }
 

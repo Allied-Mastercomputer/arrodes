@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use allied_gpui::{
-    Button, Chip, FloatingCard, Icon, Look, Loupe, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar,
+    Button, Checkbox, FloatingCard, Icon, Look, Loupe, ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar,
     ToolbarSeparator,
 };
 use arrodes_core::area::Area;
@@ -264,18 +264,18 @@ impl PickScreen {
         let look = Look::of(cx);
         let studio = self.state.read(cx).studio.read(cx);
         let (words, settings) = (studio.words(), studio.settings());
-        let takes: [(&'static str, Icon, &'static str, bool, Flag); 3] = [
-            ("camera", Icon::VideoCamera, words.webcam(), settings.webcam, |s| &mut s.webcam),
-            ("microphone", Icon::Microphone, words.microphone(), settings.microphone, |s| &mut s.microphone),
-            ("sound", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound),
+        let takes: [(&'static str, &'static str, bool, Flag); 3] = [
+            ("camera", words.webcam(), settings.webcam, |s| &mut s.webcam),
+            ("microphone", words.microphone(), settings.microphone, |s| &mut s.microphone),
+            ("sound", words.system_sound(), settings.system_sound, |s| &mut s.system_sound),
         ];
-        let takes = takes.map(|(id, icon, label, on, field)| {
+        let takes = takes.map(|(id, label, on, field)| {
             let flip = change(cx, move |screen: &mut Self, on: &bool, _, cx| {
                 let (on, studio) = (*on, screen.state.read(cx).studio.clone());
                 studio.update(cx, |studio, cx| studio.change_settings(|s| *field(s) = on, cx));
                 cx.notify();
             });
-            Chip::new(id, label, on, flip).icon(icon)
+            Checkbox::new(id, label, on, flip)
         });
         let record = act(cx, move |screen: &mut Self, _, cx| {
             screen.tell(cx, |state, cx| state.finish(Some(area), cx));

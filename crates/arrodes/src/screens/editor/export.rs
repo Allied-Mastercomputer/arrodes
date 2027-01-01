@@ -55,7 +55,18 @@ impl EditorScreen {
         }
         // parts that were cut out take their share with them, and so does what is outside of the frame
         let kept = u128::from(self.length()) * 1000 / u128::from(film.project.length.max(1));
-        choice.weighs(u64::try_from(u128::from(film.bytes) * kept / 1000).unwrap_or(u64::MAX));
+        let share = film.project.edit.cut.map_or(1.0, |cut| cut.width * cut.height);
+        let part = |bytes: u64| {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss,
+                reason = "about how many bytes"
+            )]
+            let part = (bytes as f64 * share) as u64;
+            part
+        };
+        choice.weighs(part(u64::try_from(u128::from(film.bytes) * kept / 1000).unwrap_or(u64::MAX)));
         Some(choice)
     }
 

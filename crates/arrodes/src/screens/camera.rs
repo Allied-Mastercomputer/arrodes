@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use allied_gpui::{
-    Button, Chip, ChipGroup, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide, PlacePicker,
-    ScreenNote, Segmented, SliderRow, Styling, Switch, Tone, WindowBar, WindowFrame, WindowPanel, WindowStage,
+    Button, Checkbox, Icon, Look, MediaPlaceholder, NoteTone, OptionList, OptionRow, PanelSide, PlacePicker,
+    ScreenNote, Segmented, SliderRow, Styling, Switch, Tabs, Tone, WindowBar, WindowFrame, WindowPanel, WindowStage,
 };
 use arrodes_common::mixer::face_picture;
 use arrodes_core::area::Area;
@@ -191,7 +191,7 @@ impl CameraScreen {
         let content: AnyElement = if matches!(self.page, Page::Camera | Page::Picture) {
             match shown {
                 Some(image) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
-                None => MediaPlaceholder(Icon::VideoCamera).into_any_element(),
+                None => MediaPlaceholder::new(Icon::VideoCamera).into_any_element(),
             }
         } else {
             let place = face_in(DESKTOP, &self.studio.read(cx).settings().face);
@@ -248,7 +248,7 @@ impl CameraScreen {
         let which: AnyElement = if names.is_empty() {
             hint(words.no_camera(), cx).into_any_element()
         } else {
-            ChipGroup::new("camera", names, at, pick).into_any_element()
+            Segmented::new("camera", names, at, pick).into_any_element()
         };
         let mut sizes: Vec<(u32, u32)> = self.modes.iter().map(|mode| (mode.width, mode.height)).collect();
         sizes.sort_unstable_by(|a, b| b.cmp(a));
@@ -290,12 +290,12 @@ impl CameraScreen {
             Self::section(words.webcam(), which, cx),
             Self::section(
                 words.resolution(),
-                ChipGroup::new("size", size_names, size_at.map_or(0, |at| at + 1), pick_size),
+                Segmented::new("size", size_names, size_at.map_or(0, |at| at + 1), pick_size),
                 cx,
             ),
             Self::section(
                 words.pictures_a_second(),
-                ChipGroup::new("rate", rate_names, rate_at.map_or(0, |at| at + 1), pick_rate),
+                Segmented::new("rate", rate_names, rate_at.map_or(0, |at| at + 1), pick_rate),
                 cx,
             ),
             hint(words.camera_offers(), cx).into_any_element(),
@@ -321,7 +321,7 @@ impl CameraScreen {
             screen.controls = screen.camera.controls();
             cx.notify();
         });
-        rows.push(Self::section(words.flicker(), ChipGroup::new("lamps", ["50 Hz", "60 Hz"], chosen, lamps), cx));
+        rows.push(Self::section(words.flicker(), Segmented::new("lamps", ["50 Hz", "60 Hz"], chosen, lamps), cx));
         rows.push(
             Button::new("reset", words.back_to_defaults())
                 .tone(Tone::Secondary)
@@ -351,7 +351,7 @@ impl CameraScreen {
         let flip = change(cx, move |screen: &mut Self, on: &bool, _, cx| {
             screen.set(range.control, (!*on).then_some(range.now), cx);
         });
-        row.automatic(Chip::new(format!("auto-{:?}", range.control), words.automatic(), automatic, flip))
+        row.automatic(Checkbox::new(format!("auto-{:?}", range.control), words.automatic(), automatic, flip))
     }
 
     fn set(&mut self, control: Control, value: Option<i32>, cx: &mut Context<'_, Self>) {
@@ -380,7 +380,7 @@ impl CameraScreen {
             screen.studio.update(cx, |studio, cx| studio.change_face(|face| face.look.shape = shape, cx));
         });
         let chosen = SHAPES.iter().position(|shape| *shape == face.look.shape).unwrap_or_default();
-        let shapes = ChipGroup::new("shape", [words.round(), words.square(), words.wide()], chosen, shape);
+        let shapes = Segmented::new("shape", [words.round(), words.square(), words.wide()], chosen, shape);
         #[allow(clippy::cast_precision_loss, reason = "a few hundred")]
         let (width, corners) = (face.width as f32, face.look.corners as f32);
         let size = change(cx, |screen: &mut Self, to: &f32, _, cx| {
@@ -464,7 +464,7 @@ impl Render for CameraScreen {
         let look = Look::of(cx).clone();
         let words = self.studio.read(cx).words();
         let close = act(cx, |_: &mut Self, _, cx| cx.emit(CameraClosed));
-        let tabs = Segmented::new(
+        let tabs = Tabs::new(
             "page",
             [words.webcam(), words.picture(), words.look(), words.place()],
             PAGES.iter().position(|page| *page == self.page).unwrap_or_default(),
@@ -473,8 +473,7 @@ impl Render for CameraScreen {
                 screen.gone.extend(screen.shown.take().map(|(_, old)| old));
                 cx.notify();
             }),
-        )
-        .fill();
+        );
         let rows = match self.page {
             Page::Camera => self.camera_page(words, cx),
             Page::Picture => self.picture_page(words, cx),

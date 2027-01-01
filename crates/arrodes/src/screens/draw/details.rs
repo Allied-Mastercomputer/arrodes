@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use allied_gpui::{
-    Button, Chip, FloatingCard, Icon, Look, Note, NoteTone, NumberField, OptionList, OptionRow, PanelSide, Segmented,
-    Select, SliderRow, Styling, Switch, Tone, WindowPanel,
+    Button, FloatingCard, Icon, Look, Note, NoteTone, NumberField, OptionList, OptionRow, PanelSide, Segmented, Select,
+    SliderRow, Styling, Switch, Tone, ToolButton, WindowPanel,
 };
 use arrodes_core::drawing::hand::Hand;
 use arrodes_core::drawing::join::Way;
@@ -212,14 +212,10 @@ impl DrawScreen {
             screen.restyle(|style| style.typeface.family = family, cx);
         });
         let chosen = place.flatten().map_or(0, |i| i + 1);
-        let bold = change(cx, |screen: &mut Self, on: &bool, _, cx| {
-            let on = *on;
-            screen.restyle(|style| style.typeface.bold = on, cx);
-        });
-        let italic = change(cx, |screen: &mut Self, on: &bool, _, cx| {
-            let on = *on;
-            screen.restyle(|style| style.typeface.italic = on, cx);
-        });
+        let (bolder, slanted) = (!face.bold, !face.italic);
+        let bold = act(cx, move |screen: &mut Self, _, cx| screen.restyle(|style| style.typeface.bold = bolder, cx));
+        let italic =
+            act(cx, move |screen: &mut Self, _, cx| screen.restyle(|style| style.typeface.italic = slanted, cx));
         let fonts = div()
             .flex()
             .flex_col()
@@ -229,8 +225,8 @@ impl DrawScreen {
                 div()
                     .flex()
                     .gap(look.density.inline_gap)
-                    .child(Chip::new("bold", words.bold(), face.bold, bold).icon(Icon::Bold))
-                    .child(Chip::new("italic", words.italic(), face.italic, italic).icon(Icon::Italic)),
+                    .child(ToolButton::new("bold", Icon::Bold, words.bold(), bold).pressed(face.bold))
+                    .child(ToolButton::new("italic", Icon::Italic, words.italic(), italic).pressed(face.italic)),
             );
         let mut rows = vec![section(words.typeface(), fonts, cx).into_any_element()];
         if let (Some(name), Some(None)) = (face.family, place) {

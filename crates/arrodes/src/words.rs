@@ -40,7 +40,7 @@ words! {
     redo: "Làm lại", "Redo";
     record_or_stop: "Quay, hoặc dừng", "Record, or stop";
     record_video: "Quay video", "Record video";
-    take_picture: "Chụp ảnh", "Take picture";
+    take_picture: "Chụp ảnh", "Take a picture";
     start_recording: "Bắt đầu quay", "Start recording";
     take_the_picture: "Chụp", "Take the picture";
     app: "Ứng dụng", "App";
@@ -484,6 +484,7 @@ words! {
     go_to_the_browser: "Sang trình duyệt", "Go to the browser";
     menus_may_be_missing: "Menu của app này có thể thiếu trên bản Windows này. Muốn có menu thì quay theo vùng", "Menus of this app may be missing on this Windows. To have them, record a region instead";
     save_to: "Lưu vào", "Save to";
+    ring_over_an_admin: "Bấm vào một ô, hoặc bấm ra ngoài để đóng", "Click one, or click outside to close";
     open_arrodes: "Mở Arrodes", "Open Arrodes";
     choose_an_app: "Chọn một ứng dụng", "Choose an app";
     moments_are_off: "Đang tắt. Mở trang của nó", "Off. Opens its page";
@@ -771,6 +772,10 @@ impl Words {
     }
 
     #[must_use]
+    pub fn next_at_a_rate(self, next: &str, rate: u32) -> String {
+        say!(self, "{next}, {rate} hình một giây", "{next}, {rate} a second")
+    }
+
     pub fn ring_hint(self, count: usize) -> String {
         say!(self, "Hất chuột, hoặc bấm 1 đến {count}", "Flick, or press 1 to {count}")
     }

@@ -98,6 +98,8 @@ pub enum RingKey {
 pub enum Beck {
     /// Its keys were pressed, with the pointer there at that moment.
     Called {
+        /// A program with more rights is in front, and no key reaches the ring from there.
+        beyond: bool,
         at: (i32, i32),
         since: Instant,
     },
