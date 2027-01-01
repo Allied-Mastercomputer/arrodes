@@ -327,7 +327,12 @@ impl EditorScreen {
             edit.backing = (to == 1).then(|| edit.backing.unwrap_or(new));
         };
         let chosen = Some(usize::from(edit.backing.is_some()));
-        let mut rows = vec![Self::choice("ground", words.background(), names, chosen, set, cx)];
+        // the head of the panel names it already
+        let pick = change(cx, move |screen: &mut Self, to: &usize, _, cx| {
+            let to = *to;
+            screen.change(|edit| set(edit, to), cx);
+        });
+        let mut rows = vec![Segmented::new("ground", names, chosen, pick).fill().into_any_element()];
         let Some(now) = edit.backing else {
             rows.push(hint(words.fills_the_video(), cx).into_any_element());
             return rows;

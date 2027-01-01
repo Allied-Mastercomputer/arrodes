@@ -624,8 +624,7 @@ impl EditorScreen {
             return panel.child(column.h(self.lanes_height(window, cx)).overflow_hidden());
         };
         let edit = &film.project.edit;
-        let mut rows =
-            vec![TimelineRow::new(Icon::Screen, words.monitor()).tall().children(self.clips(film, words, cx))];
+        let mut rows = vec![TimelineRow::new(Icon::Screen, words.video()).tall().children(self.clips(film, words, cx))];
         let mut order = vec![Icon::Screen];
         // a row with nothing on it would only take the room of the others
         let mut row = |icon, name: &'static str, blocks: Vec<TimelineBlock>| {
