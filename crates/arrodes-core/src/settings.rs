@@ -541,6 +541,8 @@ pub struct Settings {
     pub ink_fades: bool,
     /// The bar of a recording is shown small.
     pub small_bar: bool,
+    /// It stands upright at the side of the screen.
+    pub upright_bar: bool,
     /// Whether the person has seen the first start.
     pub welcomed: bool,
     pub microphone: bool,
@@ -646,6 +648,7 @@ impl Default for Settings {
             microphone_id: String::new(),
             ink_fades: false,
             small_bar: false,
+            upright_bar: false,
             welcomed: false,
             microphone: true,
             system_sound: true,

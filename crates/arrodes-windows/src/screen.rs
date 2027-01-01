@@ -10,18 +10,18 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC,
-    GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ, HMONITOR, MONITORINFO, SRCCOPY,
+    GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, EnumWindows, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo,
+    DrawIconEx, EnumWindows, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetIconInfo, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    SetForegroundWindow, ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, GWL_EXSTYLE, HICON, ICONINFO,
-    MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT, SW_RESTORE, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    SetForegroundWindow, ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON,
+    ICONINFO, MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT, SW_RESTORE, WINDOW_EX_STYLE, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use crate::window::{is_kept_out, OutOfThePicture};
@@ -66,7 +66,7 @@ impl Screen for Desktop {
         let _ = unsafe { EnumWindows(Some(collect_window), pointer_to(&mut handles)) };
         let about = |window: HWND| {
             let (area, title) = (visible_frame(window)?, title_of(window));
-            let is_app = !title.is_empty() && !is_tool(window);
+            let is_app = !title.is_empty() && !is_tool(window) && !is_part(window);
             is_app.then(|| Program { window: window.0 as u64, process: process_of(window), title, area })
         };
         handles.into_iter().filter_map(about).collect()
@@ -95,6 +95,22 @@ impl Screen for Desktop {
             }
             let _ = SetForegroundWindow(window);
         }
+    }
+
+    fn free(&self, monitor: &Monitor) -> Area {
+        let middle = POINT {
+            x: monitor.area.left + monitor.area.width.cast_signed() / 2,
+            y: monitor.area.top + monitor.area.height.cast_signed() / 2,
+        };
+        let size = u32::try_from(size_of::<MONITORINFO>()).unwrap_or_default();
+        let mut info = MONITORINFO { cbSize: size, ..MONITORINFO::default() };
+        // SAFETY: the pointer lives for the call, and the size in it is right.
+        let known = unsafe { GetMonitorInfoW(MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST), &raw mut info) };
+        if !known.as_bool() {
+            return monitor.area;
+        }
+        let work = info.rcWork;
+        Area::between((work.left, work.top), (work.right, work.bottom))
     }
 
     fn preview(&self, what: Seen, size: (u32, u32)) -> Option<Bitmap> {
@@ -128,6 +144,23 @@ impl Screen for Desktop {
         // SAFETY: the pointer is valid for the call; on failure the place stays at zero.
         let _ = unsafe { GetCursorPos(&raw mut place) };
         (place.x, place.y)
+    }
+}
+
+/// Whether a window only belongs to another one, such as a menu or the letters a program shows for its keys. Those have neither a
+/// title bar nor a life of their own.
+fn is_part(window: HWND) -> bool {
+    let mut class = [0_u16; 40];
+    // SAFETY: the calls only read.
+    unsafe {
+        let length = usize::try_from(GetClassNameW(window, &mut class)).unwrap_or_default();
+        if String::from_utf16_lossy(&class[..length]) == "Xaml_WindowedPopupClass" {
+            return true;
+        }
+        let owned = GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the style has 32 bits")]
+        let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+        owned && style & WS_CAPTION.0 != WS_CAPTION.0
     }
 }
 

@@ -33,6 +33,7 @@ mod play;
 mod preferences;
 mod ring;
 mod say;
+mod shape;
 mod shortcuts;
 mod stack;
 mod steps;

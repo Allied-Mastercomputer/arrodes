@@ -850,15 +850,13 @@ fn pull_the_region_of_a_video_before_it_starts(cx: &mut TestAppContext) {
     for switch in ["Microphone", "System sound", "Keys", "Clicks", "Camera"] {
         user.presses(Slot::Bar, switch);
     }
-    user.presses(Slot::Bar, "60 fps");
+    user.settings(|settings| settings.fps = 60);
     user.presses(Slot::Bar, "Start");
     user.got(&["record 500x300 microphone false 60 fps"]);
     user.presses(Slot::Bar, "Stop");
     user.calls(Call::Deed(Deed::Video));
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
-    user.presses(Slot::Bar, "24");
-    assert_eq!(settings(&mut user).fps, 24);
-    user.presses(Slot::Bar, "30");
+    user.presses(Slot::Bar, "Cancel");
 }
 
 /// The button goes up over the next monitor, outside of the window the drag began in.
@@ -2079,7 +2077,7 @@ fn the_bar_says_that_the_video_is_being_saved(cx: &mut TestAppContext) {
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     assert!(user.can_press(Slot::Bar, "Start"));
     user.presses(Slot::Bar, "Start");
-    assert!(!user.can_press(Slot::Bar, "30"), "it cannot be changed any more");
+    assert!(!user.can_press(Slot::Bar, "Start"), "it runs already");
     // the moment in between, before anything else may go on
     user.studio.update(user.cx, Studio::stop_recording);
     let bar = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Bar]);
@@ -2462,10 +2460,9 @@ fn draw_mark_and_make_the_bar_small_while_recording(cx: &mut TestAppContext) {
     user.got(&["draw nothing"]);
     user.presses(Slot::Bar, "Draw on the screen");
     user.sees(&["Bar", "Frame"]);
-    user.presses(Slot::Bar, "More choices");
-    user.presses(Slot::Bar, "Smaller bar");
+    user.presses(Slot::Bar, "Make it small");
     assert!(!user.can_press(Slot::Bar, "Microphone"));
-    user.presses(Slot::Bar, "More");
+    user.presses(Slot::Bar, "Show everything");
     assert!(user.can_press(Slot::Bar, "Microphone"));
 }
 
@@ -2475,6 +2472,7 @@ fn show_a_ring_around_the_pointer_while_recording(cx: &mut TestAppContext) {
     user.records();
     user.drags(PICK, (240.0, 160.0), (1040.0, 560.0));
     user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "More choices");
     user.presses(Slot::Bar, "Ring around the pointer");
     assert!(user.windows().contains("Halo"));
     user.presses(Slot::Bar, "Ring around the pointer");
@@ -3973,4 +3971,34 @@ fn the_ring_is_set_up(cx: &mut TestAppContext) {
     user.presses(Slot::Home, "Change");
     user.presses(Slot::Home, "As at first");
     assert_eq!(keys(&user), "alt+Backquote");
+}
+
+/// The bar stands upright or lies flat, whole or small, and as it was left the next time. A small one still stops.
+#[gpui_kit::test]
+fn the_bar_stands_as_it_was_left(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-bar-ways", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Stand it upright");
+    user.presses(Slot::Bar, "Make it small");
+    assert!(!user.can_press(Slot::Bar, "Microphone") && user.can_press(Slot::Bar, "400 × 300"));
+    user.presses(Slot::Bar, "Show everything");
+    user.presses(Slot::Frame, "The whole screen");
+    assert!(!user.can_press(Slot::Frame, "The whole screen"), "it stands under a region only");
+    user.presses(Slot::Bar, "Cancel");
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Make it small");
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Pause");
+    user.presses(Slot::Bar, "Go on");
+    user.presses(Slot::Bar, "Stop");
+    user.sees(&["Done", "Home"]);
+    user.calls(Call::Deed(Deed::Video));
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    assert!(user.can_press(Slot::Bar, "400 × 300"), "it is upright and small again");
+    user.presses(Slot::Bar, "Show everything");
+    user.presses(Slot::Bar, "Lay it flat");
+    let now = user.studio.read_with(user.cx, |studio, _| (studio.settings().small_bar, studio.settings().upright_bar));
+    assert_eq!(now, (false, false));
 }

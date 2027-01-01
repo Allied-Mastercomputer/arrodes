@@ -33,7 +33,7 @@ pub enum Layout {
 }
 
 /// Starts Media Foundation, once for the program.
-fn ready() -> Result<()> {
+pub fn ready() -> Result<()> {
     static STARTED: OnceLock<Result<()>> = OnceLock::new();
     // SAFETY: it may be called from any thread; it is never shut down, as the program needs it to its end.
     STARTED.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }).clone()

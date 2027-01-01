@@ -155,11 +155,6 @@ impl<'a> User<'a> {
 
     pub fn finds(&mut self, slot: Slot, label: &str) -> Option<Bounds<Pixels>> {
         let window = self.window(slot);
-        if slot == Slot::Bar && label == "Stop" {
-            // the button also says how long it records
-            let label = (0..600u64).find_map(|s| self.finds(slot, &format!("Stop {}:{:02}", s / 60, s % 60)));
-            return label;
-        }
         // the selectors of a test live as long as the test
         let label: &'static str = Box::leak(label.to_owned().into_boxed_str());
         VisualTestContext::from_window(window, self.cx).debug_bounds(label)

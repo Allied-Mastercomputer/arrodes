@@ -7,12 +7,12 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use arrodes_common::cutter::{compose, finished_size, Events, MadeFace, Seen};
-use arrodes_core::bitmap::{row_length, Bitmap};
+use arrodes_core::bitmap::{fit_into, row_length, Bitmap};
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::export::{ExportPlan, Format as Kind, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::paint::flip_rows;
-use arrodes_core::port::{PortError, PortResult};
+use arrodes_core::port::{Film, PortError, PortResult};
 use arrodes_core::project::{Edit, Project, CAMERA, MICROPHONE};
 use arrodes_core::stretch::Stretcher;
 use windows::core::{Error, Interface, Result, GUID, HSTRING};
@@ -20,9 +20,9 @@ use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFCreateSourceReaderFromURL, MFMediaType_Audio,
     MFMediaType_Video, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
@@ -115,10 +115,7 @@ impl Pictures {
             let kind = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0.cast_unsigned())?;
             kind.GetUINT64(&MF_MT_FRAME_SIZE)?
         };
-        // the width stands in the upper half
-        #[allow(clippy::cast_possible_truncation, reason = "each half is a number of its own")]
-        let size = ((size >> 32) as u32, size as u32);
-        Ok(Self { reader, size, now: None, next: None, ended: false })
+        Ok(Self { reader, size: halves(size), now: None, next: None, ended: false })
     }
 
     fn read(&mut self) -> Result<Option<(i64, Bitmap)>> {
@@ -147,6 +144,56 @@ impl Pictures {
                 return Ok(self.now.as_ref().map(|(at, picture)| (*at, picture)));
             }
         }
+    }
+}
+
+/// How long a video is, and how large. Only its head is read.
+pub fn about(path: &Path) -> Result<Film> {
+    let first = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0.cast_unsigned();
+    crate::media::ready()?;
+    // SAFETY: the pointers live for the calls.
+    let (length, size) = unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), None)?;
+        let whole = MF_SOURCE_READER_MEDIASOURCE.0.cast_unsigned();
+        let length = reader.GetPresentationAttribute(whole, &MF_PD_DURATION)?;
+        (u64::try_from(&length)?, reader.GetNativeMediaType(first, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?)
+    };
+    let (width, height) = halves(size);
+    Ok(Film { length: Duration::from_nanos(length * 100), width, height })
+}
+
+/// A width in the upper half of a number, and a height in the lower one.
+#[allow(clippy::cast_possible_truncation, reason = "each half is a number of its own")]
+const fn halves(size: u64) -> (u32, u32) {
+    ((size >> 32) as u32, size as u32)
+}
+
+/// Single pictures of a video, not larger than asked for. They are found quickest in the order of their time.
+pub struct Stills {
+    pictures: Pictures,
+    size: (u32, u32),
+}
+
+impl Stills {
+    pub fn open(path: &Path, height: u32) -> Result<Self> {
+        let pictures = Pictures::open(path)?;
+        let size = fit_into(pictures.size, (u32::MAX, height));
+        Ok(Self { pictures, size })
+    }
+
+    pub const fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// What is seen at a moment; after the end the last picture.
+    pub fn at(&mut self, moment: Duration) -> Result<Bitmap> {
+        let (width, height) = self.size;
+        let wanted = i64::try_from(moment.as_nanos() / 100).unwrap_or(i64::MAX);
+        let seen = self.pictures.at(wanted.saturating_add(AFTER))?;
+        Ok(seen.map_or_else(
+            || Bitmap::filled(width, height, [0, 0, 0, 255]),
+            |(_, picture)| picture.stretched(width, height),
+        ))
     }
 }
 

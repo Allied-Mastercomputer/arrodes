@@ -47,6 +47,8 @@ impl RingDeed {
 
 /// Half a ring, or the menu of the line, goes when the pointer has been away for so long.
 pub const AWAY: Duration = Duration::from_millis(350);
+/// A quick hand is done by then, and no pictures are made for it.
+pub const CURIOUS: Duration = Duration::from_millis(150);
 /// How often it is looked where the pointer is meanwhile.
 pub const NEAR: Duration = Duration::from_millis(50);
 /// The half ring is looked at for a moment before a lesson goes on.
@@ -274,6 +276,12 @@ impl Calling {
     #[must_use]
     pub const fn new(at: (i32, i32), since: Instant) -> Self {
         Self { at, since, held: true }
+    }
+
+    /// When it was called, which tells one call from the next.
+    #[must_use]
+    pub const fn since(&self) -> Instant {
+        self.since
     }
 
     #[must_use]

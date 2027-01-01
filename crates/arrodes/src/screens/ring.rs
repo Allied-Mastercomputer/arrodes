@@ -1,5 +1,6 @@
 //! The ring of actions around the pointer, in a window that is there already and only has to be seen.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use allied_gpui::{ActionRing, Icon, Look, RingAction, RingEdge, RingKey as Press};
@@ -7,8 +8,9 @@ use arrodes_core::area::Area;
 use arrodes_core::port::Monitor;
 use arrodes_core::ring::{at_edge, middle, Beck, Calling, EdgeLine, EdgeSide, Margins, Outcome, RingDeed, RingKey};
 use gpui_kit::{
-    div, point, prelude::FluentBuilder, size, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Size, Styled, Window,
+    div, img, point, prelude::FluentBuilder, size, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Size, Styled,
+    StyledImage, Window,
 };
 
 use super::place::{physical, way};
@@ -76,6 +78,8 @@ pub struct Ring {
     /// A recording runs, and the middle only closes the ring.
     pub live: bool,
     pub shown: Option<Shown>,
+    /// What each of them is about to take or to open, in the same order; seen in the middle.
+    pub faces: Vec<Option<Arc<RenderImage>>>,
 }
 
 /// Where it is, and what is pointed at.
@@ -127,13 +131,18 @@ impl Ring {
 
     /// Half of it opens at the line on the edge. Returns where its window goes, which has room for the words beside it, and the part
     /// of it the pointer may be on.
-    pub fn open_at_edge(&mut self, line: &EdgeLine, monitor: Monitor, now: Instant, look: &Look) -> [Area; 2] {
+    pub fn open_at_edge(
+        &mut self,
+        line: &EdgeLine,
+        (monitor, free): (Monitor, Area),
+        now: Instant,
+        look: &Look,
+    ) -> [Area; 2] {
         let (reach, gap) = (ActionRing::reach(Some(side_of(line.side)), look), look.density.region_gap);
         let words = if line.side.is_upright() { look.part.popover_width } else { look.density.control_lg * 2.0 };
         let (deep, long) = (physical(&monitor, reach + words), physical(&monitor, (reach + gap) * 2.0));
         let (wide, high) = if line.side.is_upright() { (deep, long) } else { (long, deep) };
-        let area =
-            at_edge(line.side, line.middle(monitor.area), (wide.unsigned_abs(), high.unsigned_abs()), monitor.area);
+        let area = at_edge(line.side, line.middle(free), (wide.unsigned_abs(), high.unsigned_abs()), free);
         let middle = match line.side {
             EdgeSide::Left => (area.left, area.top + high / 2),
             EdgeSide::Right => (area.left + wide, area.top + high / 2),
@@ -311,10 +320,16 @@ impl Render for RingScreen {
         if let Some(hint) = ring.hint.clone() {
             shown = shown.hint(hint);
         }
-        for offer in &ring.offers {
+        for (i, offer) in ring.offers.iter().enumerate() {
             let action = RingAction::new(offer.icon, offer.label.clone());
             let action = if offer.detail.is_empty() { action } else { action.detail(offer.detail.clone()) };
             let action = if offer.danger { action.danger() } else { action };
+            let action = match ring.faces.get(i).cloned().flatten() {
+                Some(face) => action.media(move |round| {
+                    img(face).size_full().object_fit(ObjectFit::Cover).rounded(round).into_any_element()
+                }),
+                None => action,
+            };
             shown = shown.action(action.disabled(offer.off));
         }
         let gap = look.density.region_gap;

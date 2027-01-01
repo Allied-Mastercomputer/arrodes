@@ -107,6 +107,10 @@ pub enum Seen {
 pub trait Screen: Send + Sync {
     /// The monitors from left to right.
     fn monitors(&self) -> Vec<Monitor>;
+    /// The part of a monitor that is not taken by a bar of the system.
+    fn free(&self, monitor: &Monitor) -> Area {
+        monitor.area
+    }
     /// The windows a person can see, the front one first.
     fn windows(&self) -> Vec<Area>;
     /// The same windows with what is known of them.

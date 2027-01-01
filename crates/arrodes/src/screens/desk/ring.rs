@@ -3,20 +3,25 @@
 use std::time::Instant;
 
 use allied_gpui::{Icon, Look};
+use arrodes_core::area::Area;
+use arrodes_core::bitmap::Bitmap;
 use arrodes_core::library::Kind;
-use arrodes_core::port::Monitor;
-use arrodes_core::ring::{Beck, Calling, Outcome, RingDeed, TOLD};
+use arrodes_core::port::{Monitor, Seen};
+use arrodes_core::ring::{Beck, Calling, Outcome, RingDeed, CURIOUS, TOLD};
 use arrodes_core::settings::{hotkey_text, Deed, Source};
 use gpui_kit::{AppContext, Bounds, Context};
 
 use super::super::done::clock;
 use super::super::home::Place as At;
 use super::super::ring::{deed_face, room, Chosen, Offer, Pressed, RingAct, RingScreen};
-use super::super::support::{floating, number, stand};
+use super::super::support::{floating, number, stand, to_image};
 use super::{Choice, Desk, Slot, Start};
 
 /// The windows are made when the app has come to rest, so that its start does not wait for them.
 const LATER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How large the picture in the middle of the ring is made, in pixels of the screen.
+const FACE: (u32, u32) = (320, 320);
 
 impl Desk {
     /// Makes the windows of the ring a moment later.
@@ -121,6 +126,7 @@ impl Desk {
         };
         let Ok(Some(number)) = cx.update_window(window, |_, window, _| number(window)) else { return };
         self.follow_edge(cx);
+        self.show_faces(since, cx);
         let ring = self.ring.clone();
         // the system tells the interface at once that the window moves, and it has to be free to hear that
         cx.spawn(async move |_, cx| {
@@ -131,6 +137,63 @@ impl Desk {
             system.own_windows.show_quietly(number, area);
             system.own_windows.veil(number, false);
             tracing::info!("the ring is seen {} ms after its keys", since.elapsed().as_millis());
+        })
+        .detach();
+    }
+
+    /// The middle shows what is about to be taken, once it is clear that somebody looks.
+    pub(super) fn show_faces(&self, since: Instant, cx: &mut Context<'_, Self>) {
+        let ring = self.ring.clone();
+        cx.spawn(async move |desk, cx| {
+            cx.background_executor().timer(CURIOUS).await;
+            let wanted = desk.update(cx, |desk, cx| {
+                let ring = desk.ring.read(cx);
+                let shown = ring.shown.filter(|_| !ring.live)?;
+                let acts: Vec<RingAct> = ring.offers.iter().map(|offer| offer.act).collect();
+                let studio = desk.studio.read(cx);
+                let newest = |kind: Option<Kind>| {
+                    let entries = studio.entries().iter().filter(|entry| kind.is_none_or(|kind| entry.kind == kind));
+                    entries.max_by_key(|entry| entry.changed).cloned()
+                };
+                let files = [newest(None), newest(Some(Kind::Picture)), newest(Some(Kind::Video))];
+                let region = studio.settings().last_recorded.map(Area::from);
+                let system = studio.system().clone();
+                desk.thumbs.update(cx, |thumbs, cx| thumbs.read(files.iter().flatten().cloned(), cx));
+                let thumbs = desk.thumbs.read(cx);
+                let files = files.map(|entry| entry.and_then(|entry| thumbs.get(&entry)?.image.clone()));
+                Some((shown.monitor, acts, files, region, system))
+            });
+            let Ok(Some((monitor, acts, [any, picture, video], region, system))) = wanted else { return };
+            let seen = cx.background_executor().spawn(async move {
+                let screen = system.screen.capture(monitor.area).ok().map(|shot| shot.picture);
+                let front = system.screen.programs().into_iter().next();
+                let window = front.and_then(|front| system.screen.preview(Seen::Window(front.window), FACE));
+                let part = region.zip(screen.as_ref()).and_then(|(region, screen)| {
+                    let part = region.within(monitor.area)?;
+                    let (left, top) = (part.left - monitor.area.left, part.top - monitor.area.top);
+                    screen.crop(Area { left, top, ..part })
+                });
+                let small = |picture: Option<Bitmap>| picture.map(|whole| to_image(&whole.fitted(FACE.0, FACE.1)));
+                [small(screen), window.as_ref().map(to_image), small(part)]
+            });
+            let [screen, window, part] = seen.await;
+            let faces = acts.into_iter().map(|act| match act {
+                RingAct::Deed(RingDeed::Picture | RingDeed::Steps) => window.clone().or(screen.clone()),
+                RingAct::Deed(RingDeed::Video | RingDeed::Moments | RingDeed::WholeScreen) => screen.clone(),
+                RingAct::Deed(RingDeed::Again) => part.clone(),
+                RingAct::Deed(RingDeed::Library) => any.clone(),
+                RingAct::Deed(RingDeed::EditPicture) => picture.clone(),
+                RingAct::Deed(RingDeed::EditVideo) => video.clone(),
+                _ => None,
+            });
+            let faces: Vec<_> = faces.collect();
+            ring.update(cx, |ring, cx| {
+                // it may have been put away, and called again, in the meantime
+                if ring.shown.is_some_and(|shown| shown.calling.since() == since) {
+                    ring.faces = faces;
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -232,6 +295,7 @@ impl Desk {
         let home = if live { words.close() } else { words.open_arrodes() };
         self.ring.update(cx, |ring, cx| {
             (ring.offers, ring.hint, ring.home, ring.live) = (offers, hint, home.into(), live);
+            ring.faces.clear();
             cx.notify();
         });
     }

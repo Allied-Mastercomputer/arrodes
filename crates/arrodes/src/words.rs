@@ -556,8 +556,6 @@ words! {
     halo: "Vòng vàng quanh chuột", "Ring around the pointer";
     halo_hint: "Luôn đi theo chuột trong video", "It goes along with the pointer all the time";
     more_choices: "Thêm lựa chọn", "More choices";
-    no_microphone_wanted: "Không dùng micro", "No microphone";
-    no_camera_wanted: "Không dùng webcam", "No camera";
     start_again: "Quay lại từ đầu", "Start again";
     start_again_now: "Quay lại từ đầu?", "Start again?";
     start_again_detail: "Phần đã quay sẽ vào thùng rác", "What was recorded so far goes to the bin";
@@ -632,10 +630,9 @@ words! {
     open_privacy: "Mở cài đặt quyền", "Open the settings";
     they_go_to_the_bin: "Các mục này vào thùng rác", "They go to the bin";
     keys_show_here: "Phím bấm hiện ở đây", "Pressed keys show here";
-    more: "Thêm", "More";
-    also_in_the_video: "Cũng có trong video", "Also in the video";
     mark_this_moment: "Đánh dấu lúc này", "Mark this moment";
-    smaller_bar: "Thu gọn thanh", "Smaller bar";
+    make_it_small: "Thu nhỏ", "Make it small";
+    show_everything: "Hiện tất cả", "Show everything";
     throw_it_away: "Bỏ video này?", "Throw this recording away?";
     choose_tab_in_browser: "Chọn tab trong trình duyệt", "Choose the tab in the browser";
     too_slow_hint: "Thiếu một số hình. Tắt bớt app khác", "Some frames are missing. Close other apps";

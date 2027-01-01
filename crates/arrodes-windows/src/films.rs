@@ -15,16 +15,12 @@ use arrodes_core::port::{Film, Films, PortError, PortResult};
 use arrodes_core::project::Project;
 use windows::core::{Result, HSTRING};
 use windows::Foundation::TimeSpan;
-use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat};
-use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference, VideoFramePrecision};
+use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference};
 use windows::Media::MediaProperties::{MediaEncodingProfile, VideoEncodingQuality};
 use windows::Media::Transcoding::{MediaTranscoder, TranscodeFailureReason};
 use windows::Storage::{CreationCollisionOption, StorageFile, StorageFolder};
 
-use windows_collections::IIterable;
-
-use crate::cameras::to_bitmap;
-use crate::edited;
+use crate::edited::{self, Stills};
 use crate::media::hardware_may;
 
 /// A GIF with a larger picture gets too large to send.
@@ -44,7 +40,7 @@ impl Films for MediaFoundation {
     }
 
     fn open(&self, path: &Path) -> PortResult<Film> {
-        clip(path).and_then(|clip| film(&clip)).map_err(failed)
+        edited::about(path).map_err(failed)
     }
 
     fn rate(&self, path: &Path) -> Option<u32> {
@@ -55,8 +51,8 @@ impl Films for MediaFoundation {
     }
 
     fn pictures(&self, path: &Path, moments: &[Duration], height: u32) -> PortResult<Vec<Bitmap>> {
-        let reader = Reader::open(path, height).map_err(failed)?;
-        reader.pictures(moments).map_err(failed)
+        let mut stills = Stills::open(path, height).map_err(failed)?;
+        moments.iter().map(|moment| stills.at(*moment).map_err(failed)).collect()
     }
 
     fn copy(&self, parts: &[&Path], to: &Path) -> PortResult<Duration> {
@@ -114,12 +110,6 @@ fn clip(path: &Path) -> Result<MediaClip> {
     MediaClip::CreateFromFileAsync(&file)?.join()
 }
 
-fn film(clip: &MediaClip) -> Result<Film> {
-    let picture = clip.GetVideoEncodingProperties()?;
-    let length = Duration::from_nanos(clip.OriginalDuration()?.Duration.unsigned_abs() * 100);
-    Ok(Film { length, width: picture.Width()?, height: picture.Height()? })
-}
-
 /// A new, empty file for Windows to write into; an old one of that name is replaced.
 pub fn target(path: &Path) -> Result<StorageFile> {
     let folder = path.parent().unwrap_or(Path::new("."));
@@ -130,50 +120,9 @@ pub fn target(path: &Path) -> Result<StorageFile> {
         .join()
 }
 
-/// Reads single pictures of a video.
-struct Reader {
-    film: MediaComposition,
-    size: (u32, u32),
-    length: Duration,
-}
-
-impl Reader {
-    fn open(path: &Path, height: u32) -> Result<Self> {
-        let clip = clip(path)?;
-        let about = film(&clip)?;
-        let film = MediaComposition::new()?;
-        film.Clips()?.Append(&clip)?;
-        Ok(Self { film, size: fit_into((about.width, about.height), (u32::MAX, height)), length: about.length })
-    }
-
-    fn pictures(&self, moments: &[Duration]) -> Result<Vec<Bitmap>> {
-        // there is no picture at the very end
-        let last = self.length.saturating_sub(Duration::from_millis(1));
-        let moments: Vec<TimeSpan> = moments.iter().map(|moment| span((*moment).min(last))).collect();
-        let (width, height) = (self.size.0.cast_signed(), self.size.1.cast_signed());
-        let all = self.film.GetThumbnailsAsync(
-            &IIterable::<TimeSpan>::from(moments),
-            width,
-            height,
-            VideoFramePrecision::NearestFrame,
-        )?;
-        let empty = || Bitmap::filled(self.size.0, self.size.1, [0, 0, 0, 255]);
-        all.join()?
-            .into_iter()
-            .map(|stream| {
-                let picture = BitmapDecoder::CreateAsync(&stream)?
-                    .join()?
-                    .GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied)?
-                    .join()?;
-                Ok(to_bitmap(&picture)?.unwrap_or_else(empty))
-            })
-            .collect()
-    }
-}
-
 /// A reason when Windows says beforehand that it cannot do it.
 fn write_mp4(from: &Path, cut: Cut, quality: Quality, to: &Path) -> Result<Option<TranscodeFailureReason>> {
-    let about = film(&clip(from)?)?;
+    let about = edited::about(from)?;
     let (width, height) = fit_into((about.width, about.height), (u32::MAX, quality.max_height));
     let profile = MediaEncodingProfile::CreateMp4(VideoEncodingQuality::HD1080p)?;
     let video = profile.Video()?;
@@ -203,25 +152,17 @@ fn write_mp4(from: &Path, cut: Cut, quality: Quality, to: &Path) -> Result<Optio
     Ok(None)
 }
 
-/// Pictures that are asked for together: one after the other takes many times as long.
-const AT_ONCE: usize = 12;
-
 fn write_gif(from: &Path, cut: Cut, quality: Quality, to: &Path) -> PortResult<()> {
     let bad = |e: gif::EncodingError| PortError::failed("gif", e);
-    let reader = Reader::open(from, quality.max_height.min(GIF_HEIGHT)).map_err(failed)?;
+    let mut stills = Stills::open(from, quality.max_height.min(GIF_HEIGHT)).map_err(failed)?;
     let pause = Duration::from_secs(1) / quality.fps.clamp(1, GIF_FPS);
     let file = File::create(to).map_err(|e| PortError::failed("gif", e))?;
-    let mut gif = GifFile::new(BufWriter::new(file), reader.size).map_err(bad)?;
-    let mut moments = std::iter::successors(Some(cut.from), |last| Some(*last + pause)).take_while(|m| *m < cut.to);
-    loop {
-        let some: Vec<Duration> = moments.by_ref().take(AT_ONCE).collect();
-        if some.is_empty() {
-            return gif.finish().map_err(bad);
-        }
-        for picture in reader.pictures(&some).map_err(failed)? {
-            gif.add(&picture, pause).map_err(bad)?;
-        }
+    let mut gif = GifFile::new(BufWriter::new(file), stills.size()).map_err(bad)?;
+    let moments = std::iter::successors(Some(cut.from), |last| Some(*last + pause)).take_while(|m| *m < cut.to);
+    for moment in moments {
+        gif.add(&stills.at(moment).map_err(failed)?, pause).map_err(bad)?;
     }
+    gif.finish().map_err(bad)
 }
 
 /// Puts videos of the same format one after the other, without the first `skip`.

@@ -325,6 +325,8 @@ pub fn with_frame(content: Size<Pixels>, window: &Window) -> Size<Pixels> {
 pub struct Floating {
     own_windows: Arc<dyn OwnWindows>,
     monitor: Monitor,
+    /// Where no bar of the system is.
+    free: Area,
     /// Its place among the cards in the corner, as long as it was not dragged away from there.
     seat: Cell<Option<usize>>,
     placed: Cell<Option<Area>>,
@@ -338,6 +340,7 @@ impl Floating {
         Rc::new(Self {
             own_windows,
             monitor,
+            free: system.screen.free(&monitor),
             seat: Cell::default(),
             placed: Cell::default(),
             pressed: Cell::default(),
@@ -364,7 +367,7 @@ impl Floating {
 
     /// Like [`Self::hold`], in the corner of the monitor.
     pub fn hold_in_corner(self: &Rc<Self>, content: Div, gap: i32) -> impl IntoElement {
-        let (this, monitor) = (self.clone(), self.monitor.area);
+        let (this, monitor) = (self.clone(), self.free);
         self.hold(content, move |content, cx| {
             let height = content.height.cast_signed() + gap;
             let lift = this.seat.get().map_or(0, |key| {
@@ -380,6 +383,11 @@ impl Floating {
             let bottom = monitor.top.saturating_add_unsigned(monitor.height) - height - lift;
             Area { left: right, top: bottom.max(monitor.top), ..content }
         })
+    }
+
+    /// The part of its monitor where no bar of the system is.
+    pub const fn free(&self) -> Area {
+        self.free
     }
 
     /// Whether the person dragged it away from where it was put.

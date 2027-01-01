@@ -151,6 +151,10 @@ impl PreferencesScreen {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<'_, Self>) {
+        if self.typing.is_some() {
+            // the system would do with them what it always does, such as closing the window
+            cx.stop_propagation();
+        }
         let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         // a digit with Shift may come as the sign it writes, and then without the Shift
         let shift = held.shift || window.modifiers().shift;

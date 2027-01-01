@@ -107,10 +107,13 @@ impl Desk {
         let Ok(Some(number)) = cx.update_window(window, |_, window, _| number(window)) else { return };
         self.follow_offers(cx);
         let (look, line) = (Look::of(cx), self.studio.read(cx).settings().ring.edge.clone());
+        let free = self.studio.read(cx).system().screen.free(&monitor);
+        let now = Instant::now();
         let [area, near] = self.ring.update(cx, |ring, cx| {
             cx.notify();
-            ring.open_at_edge(&line, monitor, Instant::now(), &look)
+            ring.open_at_edge(&line, (monitor, free), now, &look)
         });
+        self.show_faces(now, cx);
         self.follow_edge(cx);
         let system = self.studio.read(cx).system().clone();
         cx.spawn(async move |_, _| {

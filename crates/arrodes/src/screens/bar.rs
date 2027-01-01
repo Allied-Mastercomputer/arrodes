@@ -5,31 +5,33 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use allied_gpui::{
-    Button, Countdown, Field, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone, Question, ScreenNote,
-    Segmented, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarSeparator, ToolbarStatus,
+    Around, Button, ButtonSize, Countdown, Icon, Look, Menu, MenuItem, MenuSeparator, MenuTitle, NoteTone, Question,
+    ScreenNote, SelectionFrame, Tone, ToolButton, Toolbar, ToolbarGrip, ToolbarNote, ToolbarRule, ToolbarSeparator,
+    ToolbarStatus, ToolbarTime,
 };
 use arrodes_core::area::Area;
 use arrodes_core::camera::CameraState;
 use arrodes_core::export::RATES;
 use arrodes_core::gesture::Grip;
-use arrodes_core::port::{Monitor, RecordPlan, POLL};
+use arrodes_core::port::{Monitor, POLL};
 use arrodes_core::session::Session;
 use arrodes_core::settings::{Settings, Source};
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    div, prelude::FluentBuilder, AppContext, Context, CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement,
+    div, prelude::FluentBuilder, AnyElement, AppContext, Context, CursorStyle, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
     Styled, Task, Window,
 };
 
 use super::place::{physical, round, View};
-use super::support::{act, beyond, change, grip_cursor, keep_out, number, Floating};
-use crate::studio::{Studio, StudioEvent, Warning};
+use super::shape::ShapeBar;
+use super::support::{act, beyond, grip_cursor, keep_out, number, Floating};
+use crate::studio::{Studio, Warning};
 use crate::words::Words;
 
 /// The frame around the area, over the whole monitor.
 pub struct RecordFrame {
     studio: Entity<Studio>,
+    shape: Entity<ShapeBar>,
     monitor: Monitor,
     view: View,
     pull: Option<(Grip, (i32, i32), Area)>,
@@ -40,12 +42,14 @@ pub struct RecordFrame {
 }
 
 impl RecordFrame {
-    pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         cx.observe(&studio, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
         let system = studio.read(cx).system().clone();
         keep_out(window, &system);
-        Self { studio, monitor, view: View::of_monitor(&monitor, (0, 0)), pull: None, near: None, through: None }
+        let shape = cx.new(|cx| ShapeBar::new(studio.clone(), window, cx));
+        let view = View::of_monitor(&monitor, (0, 0));
+        Self { studio, shape, monitor, view, pull: None, near: None, through: None }
     }
 
     fn follow_clicks(&mut self, through: bool, window: &Window, cx: &Context<'_, Self>) {
@@ -107,6 +111,8 @@ impl Render for RecordFrame {
         } else {
             Some(words.size(area.width, area.height))
         };
+        let upright = speaks && studio.settings().upright_bar && ShapeBar::is_wanted(studio);
+        let shape = upright.then(|| self.shape.clone());
         let above = bounds.origin.y - look.density.control_sm - look.density.inset;
         let runs = session.recorded(now).is_some() && !session.is_paused();
         let mut frame = SelectionFrame::new(bounds).live(runs || count.is_some()).handles(idle);
@@ -136,6 +142,7 @@ impl Render for RecordFrame {
                     .child(beyond(cx.listener(Self::moved), cx.listener(Self::released)))
             })
             .child(frame)
+            .children(shape.map(|shape| Around::new(here).below(shape)))
             .children(note.map(|note| {
                 div()
                     .absolute()
@@ -165,15 +172,69 @@ const TOLD: Duration = Duration::from_secs(2);
 /// A setting that is on or off.
 type Flag = fn(&mut Settings) -> &mut bool;
 
+/// How the bar stands.
+#[derive(Clone, Copy)]
+struct Way {
+    up: bool,
+    small: bool,
+}
+
+impl Way {
+    /// Without a grip, for the moment of a count.
+    fn bare(self) -> Toolbar {
+        let bar = Toolbar::new().framed();
+        if self.up {
+            bar.upright()
+        } else {
+            bar
+        }
+    }
+
+    fn bar(self) -> Toolbar {
+        let bar = self.bare();
+        // the whole bar can be dragged; the grip says so
+        let grip = ToolbarGrip::new(|_, _, _| {});
+        if self.up {
+            bar.child(grip.upright())
+        } else {
+            bar.child(grip)
+        }
+    }
+
+    /// Between two groups.
+    fn rule(self) -> AnyElement {
+        if self.up {
+            ToolbarRule.into_any_element()
+        } else {
+            ToolbarSeparator.into_any_element()
+        }
+    }
+
+    /// The one thing the bar is for. Without room for words it is as large as the tools.
+    fn main(self, id: &'static str, name: &'static str, icon: Icon) -> Button {
+        let button = Button::new(id, name).tone(Tone::Danger);
+        if self.up || self.small {
+            button.icon_only(icon).size(ButtonSize::Large)
+        } else {
+            button.icon(icon)
+        }
+    }
+
+    fn time(self, live: bool, time: String, detail: &'static str) -> AnyElement {
+        if self.up {
+            ToolbarTime { live, value: time.into() }.into_any_element()
+        } else {
+            ToolbarStatus { live, value: time.into(), detail: detail.into() }.into_any_element()
+        }
+    }
+}
+
 /// What takes a recording away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ask {
     Throw,
     Again,
 }
-
-/// The shapes offered for a region, as width and height.
-const SHAPES: [(&str, u32, u32); 3] = [("16:9", 16, 9), ("4:3", 4, 3), ("1:1", 1, 1)];
 
 /// The bar. It stands on a monitor that is not recorded when a whole one is.
 pub struct RecordBar {
@@ -187,8 +248,7 @@ pub struct RecordBar {
     /// The microphones and cameras of that menu, each with its name in the system and the one a person reads.
     microphones: Vec<(String, String)>,
     cameras: Vec<(String, String)>,
-    /// The size of the region, to be typed.
-    size: [Entity<InputState>; 2],
+    shape: Entity<ShapeBar>,
     /// How many moments were marked when it was looked at last; while a new one is told, the time it is told.
     marks: u32,
     marked: Option<Task<()>>,
@@ -210,17 +270,16 @@ fn clock(seconds: u64) -> String {
 
 impl RecordBar {
     pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
-        let size = [(); 2].map(|()| cx.new(|cx| InputState::new(window, cx)));
-        for field in &size {
-            cx.subscribe(field, |bar: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    bar.take_size(cx);
-                }
-            })
-            .detach();
-        }
-        cx.observe_in(&studio, window, |bar, _, window, cx| bar.show_size(window, cx)).detach();
-        cx.subscribe_in(&studio, window, |bar, _, _: &StudioEvent, window, cx| bar.show_size(window, cx)).detach();
+        let shape = cx.new(|cx| ShapeBar::new(studio.clone(), window, cx));
+        cx.observe(&studio, |_, _, cx| cx.notify()).detach();
+        // a press in another window is meant for that
+        cx.observe_window_activation(window, |bar, window, cx| {
+            if bar.menu && !window.is_window_active() {
+                bar.menu = false;
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe(&studio, |bar: &mut Self, studio, _, cx| {
             let marks = studio.read(cx).marks();
             if marks > bar.marks {
@@ -260,7 +319,7 @@ impl RecordBar {
             })
             .detach();
         }
-        let mut bar = Self {
+        Self {
             studio,
             monitor,
             floating,
@@ -268,101 +327,13 @@ impl RecordBar {
             menu: false,
             microphones: Vec::new(),
             cameras: Vec::new(),
-            size,
+            shape,
             marks: 0,
             marked: None,
             voice_lost: false,
             voice_back: None,
             focus,
-        };
-        bar.show_size(window, cx);
-        bar
-    }
-
-    /// The fields say how large the region is, unless one of them is being typed in.
-    fn show_size(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(area) = self.studio.read(cx).plan().map(|plan| plan.area) else { return };
-        for (field, now) in self.size.iter().zip([area.width, area.height]) {
-            let now = now.to_string();
-            if field.read(cx).value() != now && !field.focus_handle(cx).is_focused(window) {
-                field.update(cx, |field, cx| field.set_value(now, window, cx));
-            }
         }
-    }
-
-    fn take_size(&mut self, cx: &mut Context<'_, Self>) {
-        let [width, height] = self.size.each_ref().map(|field| field.read(cx).value().trim().parse::<u32>().ok());
-        if let (Some(width), Some(height)) = (width.filter(|n| *n > 1), height.filter(|n| *n > 1)) {
-            self.reshape(|area| Area { width, height, ..area }, cx);
-        }
-    }
-
-    /// Another region around the same middle, inside of what can be recorded.
-    fn reshape(&mut self, change: impl FnOnce(Area) -> Area, cx: &mut Context<'_, Self>) {
-        self.studio.update(cx, |studio, cx| {
-            let Some((before, room)) = studio.plan().map(|plan| plan.area).zip(studio.recording_room()) else { return };
-            let now = change(before);
-            let (width, height) = (now.width.min(room.width), now.height.min(room.height));
-            let stand = |at: i32, long: u32, now: u32, start: i32, whole: u32| {
-                let middle = at + long.cast_signed() / 2 - now.cast_signed() / 2;
-                middle.clamp(start, start + whole.cast_signed() - now.cast_signed())
-            };
-            let left = stand(before.left, before.width, width, room.left, room.width);
-            let top = stand(before.top, before.height, height, room.top, room.height);
-            studio.reframe_recording(Area { left, top, width, height }, cx);
-        });
-    }
-
-    /// The size and shape of a region that is not recorded yet.
-    fn shape(&self, words: Words, cx: &Context<'_, Self>) -> Toolbar {
-        let look = Look::of(cx);
-        let area = self.studio.read(cx).plan().map_or_default(|plan| plan.area);
-        let is = |width: u32, height: u32| area.width * height == area.height * width;
-        let chosen = SHAPES.iter().position(|(_, width, height)| is(*width, *height)).map_or(0, |i| i + 1);
-        let names = std::iter::once(words.free()).chain(SHAPES.iter().map(|(name, ..)| *name));
-        let shapes = Segmented::new(
-            "shape",
-            names,
-            chosen,
-            change(cx, |bar: &mut Self, chosen: &usize, _, cx| {
-                let Some((_, width, height)) = chosen.checked_sub(1).and_then(|i| SHAPES.get(i)) else { return };
-                bar.reshape(
-                    |area| {
-                        // as large as it was, and never larger: it still holds only what was drawn around
-                        let long = (area.width / width).min(area.height / height).max(1);
-                        Area { width: long * width, height: long * height, ..area }
-                    },
-                    cx,
-                );
-            }),
-        );
-        let whole = act(cx, |bar: &mut Self, _, cx| {
-            let room = bar.studio.read(cx).plan().map(|plan| plan.monitor.area);
-            bar.studio.update(cx, |studio, cx| {
-                if let Some(room) = room {
-                    studio.reframe_recording(room, cx);
-                }
-            });
-        });
-        let last = self.studio.read(cx).settings().last_region.map(Area::from);
-        let same = last.map(|last| {
-            let same = act(cx, move |bar: &mut Self, _, cx| {
-                bar.studio.update(cx, |studio, cx| studio.reframe_recording(last, cx));
-            });
-            ToolButton::new("same", Icon::RotateCcw, words.same_as_last_time(), same)
-        });
-        let [width, height] = &self.size;
-        let field = |state: &Entity<InputState>, name: &'static str| {
-            div().w(look.part.camera_small).child(Field::new(state, name))
-        };
-        Toolbar::new()
-            .framed()
-            .child(field(width, words.width()))
-            .child(field(height, words.height()))
-            .child(shapes)
-            .child(ToolbarSeparator)
-            .child(ToolButton::new("whole", Icon::Maximize, words.whole_screen(), whole))
-            .children(same)
     }
 
     /// What is about to be recorded, and the way to something else.
@@ -403,21 +374,56 @@ impl RecordBar {
             .child(ToolbarGrip::new(|_, _, _| {}))
     }
 
-    fn rates(now: u32, cx: &Context<'_, Self>) -> Segmented {
-        let [slow, middle, fast] = RATES;
-        let names = [slow.to_string(), middle.to_string(), format!("{fast} fps")];
-        let chosen = RATES.iter().position(|rate| *rate == now);
-        let choose = change(cx, |bar: &mut Self, chosen: &usize, _, cx| bar.set_rate(RATES[*chosen], cx));
-        Segmented::new("fps", names, chosen, choose)
+    fn counts(&self, cx: &Context<'_, Self>) -> bool {
+        self.studio.read(cx).session().countdown(Instant::now()).is_some()
     }
 
     fn set_rate(&self, fps: u32, cx: &mut Context<'_, Self>) {
         self.studio.update(cx, |studio, cx| studio.change_settings(|s| s.fps = fps, cx));
     }
 
-    fn set_small(&mut self, small: bool, cx: &mut Context<'_, Self>) {
+    /// Another way to stand, which is kept for the next recording too. It goes where that belongs, wherever it was dragged.
+    fn stand(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<'_, Self>) {
         self.menu = false;
-        self.studio.update(cx, |studio, cx| studio.change_settings(|s| s.small_bar = small, cx));
+        self.floating.settle();
+        self.studio.update(cx, |studio, cx| studio.change_settings(change, cx));
+    }
+
+    /// Turns the bar, and makes it small or whole again. A small one can only be made whole.
+    fn ways(way: Way, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let (name, icon) =
+            if way.small { (words.show_everything(), Icon::Maximize2) } else { (words.make_it_small(), Icon::Shrink) };
+        let fold = act(cx, move |bar: &mut Self, _, cx| bar.stand(|settings| settings.small_bar = !way.small, cx));
+        let fold = ToolButton::new("fold", icon, name, fold).into_any_element();
+        if way.small {
+            return vec![fold];
+        }
+        let name = if way.up { words.lay_it_flat() } else { words.stand_it_upright() };
+        let turn = act(cx, move |bar: &mut Self, _, cx| bar.stand(|settings| settings.upright_bar = !way.up, cx));
+        vec![ToolButton::new("turn", Icon::RotateCw, name, turn).into_any_element(), fold]
+    }
+
+    /// What is about to be recorded, for a bar that has no room for the other kinds.
+    fn what(&self, way: Way, words: Words, cx: &Context<'_, Self>) -> AnyElement {
+        let studio = self.studio.read(cx);
+        let Some(plan) = studio.plan() else { return div().into_any_element() };
+        let monitors = studio.system().screen.monitors();
+        let screen = monitors.iter().position(|monitor| monitor.id == plan.monitor.id).unwrap_or(0) + 1;
+        let (icon, name, source) = if let Some(app) = &plan.app {
+            let title = studio.system().screen.programs().into_iter().find(|program| program.window == app.window);
+            (Icon::Window, title.map_or_else(|| words.app().to_owned(), |program| program.title), Source::Window)
+        } else if plan.area == plan.monitor.area {
+            (Icon::Screen, words.screen_number(screen), Source::Monitor)
+        } else {
+            (Icon::Region, words.size(plan.area.width, plan.area.height), Source::Region)
+        };
+        if !way.up {
+            return ToolbarNote::new(name).into_any_element();
+        }
+        let choose = act(cx, move |bar: &mut Self, _, cx| {
+            bar.studio.update(cx, |studio, cx| studio.pick_another(source, cx));
+        });
+        ToolButton::new("what", icon, name, choose).into_any_element()
     }
 
     /// Opens the menu, and looks what is plugged in now.
@@ -463,17 +469,8 @@ impl RecordBar {
                     MenuItem::new(("microphone", i), name, choose).icon(Icon::Microphone).checked(checked)
                 }),
             );
-            let silent = act(cx, |bar: &mut Self, _, cx| {
-                bar.menu = false;
-                bar.studio.update(cx, |studio, cx| studio.change_settings(|s| s.microphone = false, cx));
-            });
-            menu = menu
-                .child(
-                    MenuItem::new("no-microphone", words.no_microphone_wanted(), silent).checked(!settings.microphone),
-                )
-                .child(MenuSeparator)
-                .child(MenuTitle(words.camera_short().into()))
-                .children(self.cameras.iter().cloned().enumerate().map(|(i, (id, name))| {
+            menu = menu.child(MenuSeparator).child(MenuTitle(words.camera_short().into())).children(
+                self.cameras.iter().cloned().enumerate().map(|(i, (id, name))| {
                     let used = if settings.camera.is_empty() { i == 0 } else { settings.camera == id };
                     let choose = act(cx, move |bar: &mut Self, _, cx| {
                         let id = id.clone();
@@ -484,55 +481,46 @@ impl RecordBar {
                         });
                     });
                     MenuItem::new(("camera", i), name, choose).icon(Icon::VideoCamera).checked(settings.webcam && used)
-                }));
-            let unseen = act(cx, |bar: &mut Self, _, cx| {
-                bar.menu = false;
-                bar.studio.update(cx, |studio, cx| studio.change_settings(|s| s.webcam = false, cx));
-            });
-            menu = menu
-                .child(MenuItem::new("no-camera", words.no_camera_wanted(), unseen).checked(!settings.webcam))
-                .child(MenuSeparator);
+                }),
+            );
+            menu = menu.child(MenuSeparator);
         }
-        let mut extras: Vec<(&'static str, Icon, &'static str, bool, Flag)> =
-            vec![("sound-item", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound)];
+        if !studio.records_tab() {
+            menu = menu.child(MenuTitle(words.frames_per_second().into())).children(RATES.map(|rate| {
+                let choose = act(cx, move |bar: &mut Self, _, cx| {
+                    bar.menu = false;
+                    bar.set_rate(rate, cx);
+                });
+                MenuItem::new(("rate", rate as usize), format!("{rate} fps"), choose).checked(settings.fps == rate)
+            }));
+            menu = menu.child(MenuSeparator);
+        }
+        let mut extras: Vec<(&'static str, Icon, &'static str, bool, Flag)> = Vec::new();
         if !studio.records_tab() && studio.can_click() {
             extras.push(("clicks-item", Icon::Click, words.clicks_short(), settings.clicks, |s| &mut s.clicks));
         }
-        menu = menu.child(MenuTitle(words.also_in_the_video().into())).children(extras.into_iter().map(
-            |(id, icon, label, on, field)| {
-                let flip = act(cx, move |bar: &mut Self, _, cx| {
-                    bar.studio.update(cx, |studio, cx| {
-                        studio.change_settings(|settings| *field(settings) = !*field(settings), cx);
-                    });
-                });
-                MenuItem::new(id, label, flip).icon(icon).checked(on)
-            },
-        ));
-        if !studio.records_tab() {
-            menu = menu.child(MenuSeparator).child(MenuTitle(words.frames_per_second().into())).children(RATES.map(
-                |rate| {
-                    let choose = act(cx, move |bar: &mut Self, _, cx| {
-                        bar.menu = false;
-                        bar.set_rate(rate, cx);
-                    });
-                    MenuItem::new(("rate", rate as usize), format!("{rate} fps"), choose).checked(settings.fps == rate)
-                },
-            ));
+        if !studio.records_tab() && studio.can_halo() {
+            extras.push(("halo-item", Icon::Round, words.halo(), settings.halo, |s| &mut s.halo));
         }
-        let smaller = act(cx, |bar: &mut Self, _, cx| bar.set_small(true, cx));
-        let smaller = MenuItem::new("smaller", words.smaller_bar(), smaller).icon(Icon::Shrink);
+        let any = !extras.is_empty();
+        menu = menu.children(extras.into_iter().map(|(id, icon, label, on, field)| {
+            let flip = act(cx, move |bar: &mut Self, _, cx| {
+                bar.studio.update(cx, |studio, cx| {
+                    studio.change_settings(|settings| *field(settings) = !*field(settings), cx);
+                });
+            });
+            MenuItem::new(id, label, flip).icon(icon).checked(on)
+        }));
+        if any {
+            menu = menu.child(MenuSeparator);
+        }
         let ask = |ask: Ask| {
             act(cx, move |bar: &mut Self, _, cx| {
                 (bar.menu, bar.asked) = (false, Some(ask));
                 cx.notify();
             })
         };
-        menu.child(MenuSeparator)
-            .child(smaller)
-            .child(MenuItem::new("again", words.start_again(), ask(Ask::Again)).icon(Icon::RotateCcw))
-            .child(
-                MenuItem::new("throw-item", words.throw_away_recording(), ask(Ask::Throw)).icon(Icon::Trash).danger(),
-            )
+        menu.child(MenuItem::new("again", words.start_again(), ask(Ask::Again)).icon(Icon::RotateCcw))
     }
 
     /// Asked once more: a whole recording is gone with it.
@@ -620,6 +608,14 @@ impl RecordBar {
     }
 }
 
+/// Where a bar that stands upright goes: to the right side, half way up.
+fn upright(bar: Area, monitor: Area, gap: i32) -> Area {
+    let (width, height) = (bar.width.cast_signed(), bar.height.cast_signed());
+    let left = monitor.left.saturating_add_unsigned(monitor.width) - gap - width;
+    let top = monitor.top + (monitor.height.cast_signed() - height) / 2;
+    Area { left: left.max(monitor.left), top: top.max(monitor.top), ..bar }
+}
+
 /// Where the bar goes: under the area, else above it, else at the lower edge of its monitor. The pressed keys stay free, so that both
 /// can be reached.
 fn beside(area: Area, bar: Area, monitor: Area, gap: i32, keys: Option<Area>) -> Area {
@@ -663,22 +659,20 @@ impl Render for RecordBar {
             "webcam" => !tab || laid,
             "sound" => !runs,
             "clicks" => !runs && !tab && studio.can_click(),
-            "halo" => runs && !tab && studio.can_halo(),
             _ => !tab,
         };
-        let mut switches: [(&'static str, Icon, &'static str, bool, Flag); 6] = [
+        let mut switches: [(&'static str, Icon, &'static str, bool, Flag); 5] = [
             ("webcam", Icon::VideoCamera, words.webcam(), settings.webcam, |s| &mut s.webcam),
             ("microphone", Icon::Microphone, words.microphone(), settings.microphone, |s| &mut s.microphone),
             ("sound", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound),
             ("keys", Icon::Keys, words.keys_short(), settings.keys, |s| &mut s.keys),
             ("clicks", Icon::Click, words.clicks_short(), settings.clicks, |s| &mut s.clicks),
-            ("halo", Icon::Round, words.halo(), settings.halo, |s| &mut s.halo),
         ];
         if runs {
             // the voice is what is switched most while it runs
             switches.swap(0, 1);
         }
-        let small = settings.small_bar && runs;
+        let way = Way { up: settings.upright_bar, small: settings.small_bar };
         let switches: Vec<ToolButton> = switches
             .into_iter()
             .filter(|(id, ..)| shown(id))
@@ -699,65 +693,39 @@ impl Render for RecordBar {
         let draw = studio
             .can_draw()
             .then(|| ToolButton::new("draw", Icon::Pen, words.draw_on_the_screen(), draw).pressed(draws));
-        // the whole bar can be dragged; the grip says so
-        let grip = ToolbarGrip::new(|_, _, _| {});
         let bar = if tab && runs && studio.waits_for_tab() {
             Self::waits_for_tab(words, cx)
         } else if let Some(recorded) = recorded {
-            let time = clock(recorded.as_secs());
+            let paused = session.is_paused();
             let pause = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::toggle_pause));
-            let choices = act(cx, |bar: &mut Self, _, cx| bar.open_menu(cx));
-            let choices = ToolButton::new("choices", Icon::Ellipsis, words.more_choices(), choices).pressed(self.menu);
-            let throw = act(cx, |bar: &mut Self, _, cx| {
-                (bar.menu, bar.asked) = (false, Some(Ask::Throw));
-                cx.notify();
-            });
-            let throw =
-                ToolButton::new("throw", Icon::Trash, words.discard(), throw).pressed(self.asked == Some(Ask::Throw));
-            let label = match (session.is_paused(), small) {
-                (true, _) => words.stop().to_owned(),
-                (false, true) => time.clone(),
-                (false, false) => format!("{} {time}", words.stop()),
-            };
-            let stop = Button::new("stop", label).icon(Icon::Stop).tone(Tone::Danger).on_click(stop);
-            if session.is_paused() {
-                // what is recorded stands still, and that is what counts now
-                let status = ToolbarStatus { live: false, value: time.into(), detail: words.paused().into() };
-                let resume = Button::new("pause", words.go_on()).icon(Icon::Record).tone(Tone::Accent);
-                Toolbar::new()
-                    .framed()
-                    .child(status)
-                    .child(resume.on_click(pause))
-                    .child(stop)
-                    .child(ToolbarSeparator)
-                    .children(switches)
-                    .child(ToolbarSeparator)
-                    .child(throw)
-                    .child(choices)
-                    .child(grip)
-            } else if small {
-                let larger = act(cx, |bar: &mut Self, _, cx| bar.set_small(false, cx));
-                Toolbar::new()
-                    .framed()
-                    .child(stop)
-                    .child(ToolButton::new("pause", Icon::Pause, words.pause(), pause))
-                    .children(draw)
-                    .child(ToolButton::new("more", Icon::Gear, words.more(), larger))
-                    .child(grip)
+            let (icon, name) = if paused { (Icon::Play, words.go_on()) } else { (Icon::Pause, words.pause()) };
+            let bar = way
+                .bar()
+                .child(way.time(!paused, clock(recorded.as_secs()), if paused { words.paused() } else { "" }))
+                .child(way.main("stop", words.stop(), Icon::Stop).on_click(stop))
+                .child(ToolButton::new("pause", icon, name, pause))
+                .child(way.rule());
+            if way.small {
+                bar.children(Self::ways(way, words, cx))
             } else {
+                let choices = act(cx, |bar: &mut Self, _, cx| bar.open_menu(cx));
+                let choices =
+                    ToolButton::new("choices", Icon::Ellipsis, words.more_choices(), choices).pressed(self.menu);
+                let throw = act(cx, |bar: &mut Self, _, cx| {
+                    (bar.menu, bar.asked) = (false, Some(Ask::Throw));
+                    cx.notify();
+                });
+                let throw = ToolButton::new("throw", Icon::Trash, words.discard(), throw)
+                    .pressed(self.asked == Some(Ask::Throw));
                 let mark = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::mark_moment));
-                Toolbar::new()
-                    .framed()
-                    .child(stop)
-                    .child(ToolButton::new("pause", Icon::Pause, words.pause(), pause))
-                    .child(ToolbarSeparator)
-                    .children(switches)
+                bar.children(switches)
                     .children(draw)
                     .child(ToolButton::new("mark", Icon::Flag, words.mark_this_moment(), mark))
-                    .child(ToolbarSeparator)
-                    .child(throw)
+                    .child(way.rule())
                     .child(choices)
-                    .child(grip)
+                    .child(throw)
+                    .child(way.rule())
+                    .children(Self::ways(way, words, cx))
             }
         } else if session == Session::Closing {
             // the file is being completed; the choices for the next recording have no place here
@@ -768,33 +736,39 @@ impl Render for RecordBar {
             }))
         } else if counting {
             let hurry = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::start_recording));
-            Toolbar::new()
-                .framed()
-                .child(Button::new("now", words.start_now()).icon(Icon::Record).tone(Tone::Danger).on_click(hurry))
-                .child(ToolButton::new("give-up", Icon::Close, words.stop_countdown(), stop))
+            way.bar().child(way.main("now", words.start_now(), Icon::Record).on_click(hurry)).child(ToolButton::new(
+                "give-up",
+                Icon::Close,
+                words.stop_countdown(),
+                stop,
+            ))
         } else {
             let start = act(cx, |bar: &mut Self, _, cx| bar.studio.update(cx, Studio::start_recording));
-            let kinds = (!tab).then(|| self.kinds(words, cx));
-            Toolbar::new()
-                .framed()
-                .children(kinds.into_iter().flatten())
-                .children((!tab).then_some(ToolbarSeparator))
-                .children(switches)
-                .child(ToolbarSeparator)
-                .children((!tab).then(|| Self::rates(settings.fps, cx)))
-                .children((!tab).then_some(ToolbarSeparator))
-                .child(Button::new("start", words.begin()).icon(Icon::Record).tone(Tone::Danger).on_click(start))
-                .child(ToolButton::new("cancel", Icon::Close, words.cancel(), stop))
+            let start = way.main("start", words.begin(), Icon::Record).on_click(start);
+            let cancel = ToolButton::new("cancel", Icon::Close, words.cancel(), stop);
+            if way.small {
+                way.bar()
+                    .child(self.what(way, words, cx))
+                    .child(start)
+                    .child(way.rule())
+                    .children(Self::ways(way, words, cx))
+            } else {
+                let kinds = (!tab).then(|| self.kinds(words, cx));
+                way.bar()
+                    .children(kinds.into_iter().flatten())
+                    .children((!tab).then(|| way.rule()))
+                    .children(switches)
+                    .child(way.rule())
+                    .child(start)
+                    .child(cancel)
+                    .child(way.rule())
+                    .children(Self::ways(way, words, cx))
+            }
         };
-        let extra = match self.asked.filter(|_| recorded.is_some()) {
-            Some(ask) => Some(self.question(ask, words, cx).into_any_element()),
-            None if self.menu && recorded.is_some() => Some(self.menu(words, cx).into_any_element()),
-            None => None,
-        };
-        // a region can still be given an exact size; a whole screen, an app or a tab has its own
-        let own = |plan: &RecordPlan| plan.app.is_some() || plan.area == plan.monitor.area;
-        let region = session.is_idle() && !tab && studio.plan().is_some_and(|plan| !own(plan));
-        let shape = region.then(|| self.shape(words, cx));
+        let question = self.asked.filter(|_| recorded.is_some()).map(|ask| self.question(ask, words, cx));
+        let menu = (self.menu && recorded.is_some() && question.is_none()).then(|| self.menu(words, cx));
+        // under the region itself when this one stands upright
+        let shape = (ShapeBar::is_wanted(studio) && !way.up).then(|| self.shape.clone());
         let (monitor, gap) = (self.monitor, physical(&self.monitor, look.density.region_gap));
         // the window ends where the bar ends: only the line around the bar needs room
         let content = div()
@@ -804,21 +778,37 @@ impl Render for RecordBar {
                 if event.keystroke.key == "escape" && (bar.menu || bar.asked.is_some()) {
                     (bar.menu, bar.asked) = (false, None);
                     cx.notify();
-                } else if idle && event.keystroke.key == "escape" {
+                } else if (idle || bar.counts(cx)) && event.keystroke.key == "escape" {
                     bar.studio.update(cx, Studio::stop_recording);
+                } else if bar.counts(cx) && event.keystroke.key == "enter" {
+                    bar.studio.update(cx, Studio::start_recording);
                 }
             }))
             .flex()
-            .flex_col()
             .items_center()
             .gap(look.density.row_gap)
-            .p(look.border.default)
-            .children(self.notes(words, cx))
-            .children(extra)
-            .children(shape)
-            .child(bar);
+            .p(look.border.default);
+        let rest = self.notes(words, cx).into_iter().map(IntoElement::into_any_element);
+        let rest = rest.chain(question.map(IntoElement::into_any_element));
+        let rest: Vec<AnyElement> = rest.chain(shape.map(IntoElement::into_any_element)).collect();
+        // what is said for a moment lies flat, and stands where the upright bar stood
+        let upright_now = way.up && !(tab && runs && studio.waits_for_tab()) && session != Session::Closing;
+        let content = if upright_now {
+            // what is said stands beside it, towards the middle of the screen
+            let rest = (!rest.is_empty())
+                .then(|| div().flex().flex_col().items_end().gap(look.density.row_gap).children(rest));
+            content.children(rest).children(menu.map(|menu| div().self_end().child(menu))).child(bar)
+        } else {
+            content.flex_col().children(rest).children(menu.map(|menu| div().self_end().child(menu))).child(bar)
+        };
         let keys = studio.shows_keys().then(|| super::keys::room_of(area, &monitor, settings.keys_style()));
-        self.floating.hold(content, move |content, _| beside(area, content, monitor.area, gap, keys))
+        self.floating.hold(content, move |content, _| {
+            if way.up {
+                upright(content, monitor.area, gap)
+            } else {
+                beside(area, content, monitor.area, gap, keys)
+            }
+        })
     }
 }
 
@@ -850,6 +840,13 @@ mod tests {
         assert_eq!(top(Area { left: 100, top: 100, width: 800, height: 400 }), 516);
         assert_eq!(top(Area { left: 100, top: 300, width: 800, height: 760 }), 204);
         assert_eq!(top(MONITOR), 1080 - 16 - 80);
+    }
+
+    #[test]
+    fn an_upright_bar_stands_at_the_right() {
+        let bar = Area { left: 0, top: 0, width: 80, height: 600 };
+        assert_eq!(upright(bar, MONITOR, 20), Area { left: 1820, top: 240, ..bar });
+        assert_eq!(upright(Area { height: 2000, ..bar }, MONITOR, 20).top, 0);
     }
 
     #[test]

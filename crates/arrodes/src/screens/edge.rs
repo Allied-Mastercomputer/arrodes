@@ -80,7 +80,7 @@ impl EdgeScreen {
             return;
         }
         press.drags = true;
-        let area = self.monitor.area;
+        let area = self.floating.free();
         let share = |at: i32, from: i32, length: u32| f64::from(at - from) / f64::from(length.max(1));
         self.line.drag_to((share(x, area.left, area.width), share(y, area.top, area.height)));
         cx.notify();
@@ -176,7 +176,7 @@ impl Render for EdgeScreen {
                 }
             }))
             .child(over(cx, Self::is_near));
-        let (area, line) = (self.monitor.area, self.line.clone());
+        let (area, line) = (self.floating.free(), self.line.clone());
         // with its menu it begins where it began before, and does not jump under the pointer
         let half = physical(&self.monitor, look.part.edge_tab_length) / 2;
         let place = move |content: Area, _: &mut gpui_kit::App| {
@@ -272,7 +272,7 @@ impl Render for GoneCard {
             .child(over(cx, |card: &mut Self, over, cx| card.stay(over, cx)))
             .p(look.border.default)
             .child(card);
-        let (area, gap) = (self.monitor.area, physical(&self.monitor, look.density.card_padding));
+        let (area, gap) = (self.floating.free(), physical(&self.monitor, look.density.card_padding));
         self.floating.hold(div().child(content), move |content, _| Area {
             left: area.left + gap,
             top: area.top + area.height.cast_signed() - gap - content.height.cast_signed(),
