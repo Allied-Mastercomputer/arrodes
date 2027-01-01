@@ -198,6 +198,8 @@ pub struct Desk {
     taking: bool,
     /// Another video is recorded from the window of the last one, which waits unseen until it is there.
     another: bool,
+    /// The video in the window of a finished one.
+    done: Option<PathBuf>,
     /// The next picture belongs to this drawing.
     adding: Option<u64>,
     /// Counts the windows that can stand beside each other.
@@ -261,6 +263,7 @@ impl Desk {
             unopened: Vec::new(),
             taking: false,
             another: false,
+            done: None,
             adding: None,
             count: 0,
             say: None,
@@ -1126,7 +1129,9 @@ impl Desk {
         let Some((of, path)) = self.studio.read(cx).exported() else { return };
         let files = self.files.as_ref().and_then(WeakEntity::upgrade);
         let open = files.is_some_and(|files| files.read(cx).shows_video(&of, cx));
-        if !open && !self.windows.contains_key(&Slot::Done) {
+        // the window of another video tells nothing of this one
+        let seen = self.windows.contains_key(&Slot::Done) && self.done.as_ref() == Some(&of);
+        if !open && !seen {
             self.studio.update(cx, Studio::forget_export);
             self.open_replay(path, Made::Recorded, cx);
         }
@@ -1256,6 +1261,7 @@ impl Desk {
             return;
         }
         self.close(Slot::Done, cx);
+        self.done = Some(path.clone());
         let (studio, desk) = (self.studio.clone(), cx.weak_entity());
         self.open_titled(Slot::Done, Self::page(cx), cx, move |window, cx| {
             let screen = cx.new(|cx| DoneScreen::new(studio, path, window, cx));

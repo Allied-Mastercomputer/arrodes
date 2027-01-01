@@ -89,6 +89,9 @@ impl Cut {
     }
 }
 
+/// With less than this nothing can be read any more, however still the screen is.
+const LEAST_VIDEO_BPS: u64 = 150_000;
+
 /// Encoder settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quality {
@@ -252,6 +255,12 @@ impl Choice {
         whole.size().is_some_and(|size| size > self.limit)
     }
 
+    /// Nothing about the pictures is changed, whatever is cut.
+    fn is_as_recorded(&self) -> bool {
+        let rate = self.most_fps.is_none_or(|most| self.fps >= most);
+        self.fineness == Fineness::Recorded && self.max_height >= self.size.1 && rate
+    }
+
     /// The limit decides now.
     #[must_use]
     pub fn is_fitted(&self) -> bool {
@@ -301,7 +310,15 @@ impl Choice {
         }
         let size = fit_into(self.size, (u32::MAX, self.max_height));
         let quality = Quality::by_hand(size, self.fps, self.format == Format::Mp4);
-        let video_bps = quality.video_bps * self.fineness.percent() / 100;
+        let most = quality.video_bps * self.fineness.percent() / 100;
+        // a still screen needs far less than it may have, so a part of that would still be all it needs: what is asked for is a part
+        // of what the recording really took
+        let length = u64::try_from(self.length.as_millis()).unwrap_or(u64::MAX).max(1);
+        let share = self.weight.filter(|_| !self.is_as_recorded()).map(|weight| {
+            let whole = Self { cut: Cut { from: Duration::ZERO, to: self.length }, ..*self };
+            (whole.share_of(weight, quality).saturating_mul(8000) / length).saturating_sub(quality.audio_bps)
+        });
+        let video_bps = share.map_or(most, |share| share.clamp(LEAST_VIDEO_BPS, most.max(LEAST_VIDEO_BPS)));
         Some(Quality { max_height: self.max_height, video_bps, ..quality })
     }
 

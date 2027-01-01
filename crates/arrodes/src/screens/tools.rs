@@ -9,7 +9,7 @@ use allied_gpui::{
 };
 use am_tokens::window::PENS as INKS;
 use arrodes_core::drawing::align::{Axis, Edge};
-use arrodes_core::drawing::hand::{Hand, PenTool, ShapeTool, SignTool, Tool};
+use arrodes_core::drawing::hand::{Hand, PenTool, ShapeTool, SignTool, Tool, EXAMPLE};
 use arrodes_core::drawing::mark::{
     ArrowLook, Colour, HideLook, Kind, PictureLook, ShapeLook, Sign, StressLook, Style, TextLook, LINES, LINE_ROOM,
     WORDS, WORDS_ROOM,
@@ -259,7 +259,7 @@ impl About {
                             *sign = match SIGNS[to] {
                                 SignTool::Numbers => Sign::Number(number),
                                 SignTool::Letters => Sign::Letter(number),
-                                SignTool::Bubble => Sign::Bubble("!".to_owned()),
+                                SignTool::Bubble => Sign::Bubble(EXAMPLE.to_owned()),
                                 SignTool::Emoji => Sign::Emoji(emoji.clone()),
                             };
                         }

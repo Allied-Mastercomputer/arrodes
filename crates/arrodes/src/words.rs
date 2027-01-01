@@ -850,6 +850,10 @@ impl Words {
         say!(self, "GIF, {length}", "GIF, {length}")
     }
 
+    pub fn making_the_gif(self, part: f32) -> String {
+        say!(self, "Đang tạo GIF, {part:.0} %", "Making the GIF, {part:.0} %")
+    }
+
     pub fn gif_facts(self, fps: u32) -> String {
         say!(self, "{fps} hình/giây, không có tiếng", "{fps} frames a second, no sound")
     }

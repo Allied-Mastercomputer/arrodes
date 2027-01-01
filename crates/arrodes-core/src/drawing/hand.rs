@@ -62,6 +62,9 @@ pub enum SignTool {
     Emoji,
 }
 
+/// What stands in a new bubble, until something is written there.
+pub const EXAMPLE: &str = "!";
+
 /// The look each tool used last, which it draws next.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Looks {
@@ -427,7 +430,7 @@ impl Hand {
         let sign = match self.looks.sign {
             SignTool::Numbers => Sign::Number(count(|sign| matches!(sign, Sign::Number(_)))),
             SignTool::Letters => Sign::Letter(count(|sign| matches!(sign, Sign::Letter(_)))),
-            SignTool::Bubble => Sign::Bubble("!".to_owned()),
+            SignTool::Bubble => Sign::Bubble(EXAMPLE.to_owned()),
             SignTool::Emoji => Sign::Emoji(self.looks.emoji.clone()),
         };
         let size = sign_size(self.style.words);

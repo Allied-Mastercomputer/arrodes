@@ -76,6 +76,9 @@ impl Studio {
             Choice::Monitor(monitor) => Some(self.plan_for(monitor, monitor.area, 0)),
             Choice::App { program, part, hide } => {
                 self.recording.hide = hide;
+                // what is pressed and typed from now on is meant for it, and the video is named after it
+                self.system.screen.bring_forward(program.window);
+                self.front = Some(program.title.clone()).filter(|title| !title.is_empty());
                 let seen = |m: &&Monitor| program.area.within(m.area).map_or(0, |part| part.width * part.height);
                 let monitor = monitors.iter().max_by_key(seen).copied().or(main);
                 let area = part.unwrap_or(program.area);

@@ -80,13 +80,17 @@ const VERSION: u32 = 1;
 pub struct Work {
     base: Base,
     size: Size,
-    /// The part that is kept.
-    frame: Rect,
     pub hand: Hand,
 }
 
 fn rect_of(area: Area) -> Rect {
     Rect::from_origin_size((f64::from(area.left), f64::from(area.top)), (f64::from(area.width), f64::from(area.height)))
+}
+
+/// The same rectangle on whole pixels, as it is cut.
+#[must_use]
+pub fn whole_pixels(rect: Rect) -> Rect {
+    rect_of(area_of(rect))
 }
 
 /// Whole pixels, at least one of them.
@@ -105,7 +109,9 @@ impl Work {
         let bounds = shot.picture.bounds();
         let frame = rect_of(local.within(bounds)?);
         let base = Base::Picture { shot, pointer, taken: true };
-        Some(Self { base, size: rect_of(bounds).size(), frame, hand: Hand::default() })
+        let mut work = Self { base, size: rect_of(bounds).size(), hand: Hand::default() };
+        work.hand.sheet.set_cut(Some(frame));
+        Some(work)
     }
 
     /// A picture from a file, whole.
@@ -114,14 +120,14 @@ impl Work {
         let bounds = picture.bounds();
         let shot = Arc::new(Shot { area: bounds, picture, pointer: None });
         let base = Base::Picture { shot, pointer: false, taken: false };
-        Self { base, size: rect_of(bounds).size(), frame: rect_of(bounds), hand: Hand::default() }
+        Self { base, size: rect_of(bounds).size(), hand: Hand::default() }
     }
 
     /// An empty sheet to put pictures on.
     #[must_use]
     pub fn sheet() -> Self {
         let base = Base::Sheet { ground: Ground::default(), order: Order::default(), numbered: true };
-        Self { base, size: SHEET, frame: SHEET.to_rect(), hand: Hand::default() }
+        Self { base, size: SHEET, hand: Hand::default() }
     }
 
     /// The drawing as text, and the pictures it speaks of. Everything can be moved again later, and what is hidden is still there.
@@ -145,7 +151,7 @@ impl Work {
             StoredMark { mark: item.mark.clone(), picture: picture.map(&mut number) }
         });
         let marks = marks.collect();
-        let stored = Stored { version: VERSION, base, size: self.size, frame: self.frame, marks };
+        let stored = Stored { version: VERSION, base, size: self.size, frame: self.frame(), marks };
         (serde_json::to_string(&stored).unwrap_or_default(), pictures)
     }
 
@@ -162,7 +168,6 @@ impl Work {
         if work.is_sheet() {
             work.size = stored.size;
         }
-        work.frame = work.whole();
         work.reframe(stored.frame);
         for StoredMark { mut mark, picture: number } in stored.marks {
             if let Kind::Picture { picture, .. } = &mut mark.kind {
@@ -203,20 +208,28 @@ impl Work {
     /// The part that is kept.
     #[must_use]
     pub fn frame(&self) -> Rect {
-        self.frame
+        self.hand.sheet.cut().unwrap_or_else(|| self.whole())
     }
 
     /// Keeps another part. One that lies outside changes nothing.
     pub fn reframe(&mut self, frame: Rect) {
         let inside = frame.intersect(self.whole());
         if inside.width() >= 1.0 && inside.height() >= 1.0 {
-            self.frame = rect_of(area_of(inside));
+            self.hand.sheet.set_cut(Some(whole_pixels(inside)));
+        }
+    }
+
+    /// The same as a step that can be taken back.
+    pub fn crop(&mut self, frame: Rect) {
+        let inside = frame.intersect(self.whole());
+        if inside.width() >= 1.0 && inside.height() >= 1.0 {
+            self.hand.sheet.cut_to(Some(whole_pixels(inside)));
         }
     }
 
     #[must_use]
     pub fn is_cut(&self) -> bool {
-        self.frame != self.whole()
+        self.frame() != self.whole()
     }
 
     #[must_use]
@@ -238,9 +251,9 @@ impl Work {
     /// Makes a sheet of a picture that was drawn on, with the picture as the lowest thing on it.
     pub fn to_sheet(&mut self) {
         let Base::Picture { .. } = &self.base else { return };
-        let (ground, frame) = (self.ground_picture(), area_of(self.frame));
+        let (ground, frame) = (self.ground_picture(), area_of(self.frame()));
         let picture = ground.crop(frame).unwrap_or(ground);
-        let shift = -self.frame.origin().to_vec2();
+        let shift = -self.frame().origin().to_vec2();
         let mut hand = self.hand.fresh();
         hand.sheet.add(picture_mark(Arc::new(picture), Point::ZERO));
         for item in self.hand.sheet.items() {
@@ -256,10 +269,10 @@ impl Work {
     pub fn add_picture(&mut self, picture: Bitmap) {
         self.to_sheet();
         let place = if self.order().way == Way::Free {
-            self.frame.origin() + Vec2::new(80.0, 120.0)
+            self.frame().origin() + Vec2::new(80.0, 120.0)
         } else {
             // beside everything: what is drawn on another picture would else be taken for its own when they are arranged
-            Point::new(self.frame.x1 + 80.0, self.frame.y0)
+            Point::new(self.frame().x1 + 80.0, self.frame().y0)
         };
         self.hand.sheet.begin();
         let pictures = |items: &[Item]| items.iter().rposition(|item| matches!(item.mark.kind, Kind::Picture { .. }));
@@ -358,7 +371,7 @@ impl Work {
     pub fn arrange(&mut self) {
         let Base::Sheet { order, .. } = self.base else { return };
         self.size = self.hand.sheet.rearrange(|items| arrange(items, order));
-        self.frame = self.size.to_rect();
+        self.hand.sheet.uncut();
     }
 
     /// One step back.
@@ -384,7 +397,7 @@ impl Work {
         let size = sheet_of(self.hand.sheet.items(), least);
         if size != self.size && self.pictures() > 0 {
             self.size = size;
-            self.frame = size.to_rect();
+            self.hand.sheet.uncut();
         }
     }
 
@@ -446,7 +459,7 @@ impl Work {
     fn settle(&mut self) {
         let Base::Sheet { order, .. } = self.base else { return };
         self.size = self.hand.sheet.amend(|items| arrange(items, order));
-        self.frame = self.size.to_rect();
+        self.hand.sheet.uncut();
     }
 
     /// The picture that would change places with this one if it were let go now.
@@ -512,7 +525,7 @@ impl Work {
     /// The part that is kept, in whole pixels.
     #[must_use]
     pub fn kept(&self) -> Area {
-        area_of(self.frame)
+        area_of(self.frame())
     }
 
     /// The colour at a place of the ground, for the pipette.
@@ -708,6 +721,22 @@ mod tests {
         work.set_order(Order { way: Way::Grid, ..Order::default() });
         let after = work.hand.sheet.get(first).unwrap().bounds();
         assert!(after.height() > after.width() && after.contains(work.hand.sheet.get(note).unwrap().bounds().center()));
+    }
+
+    #[test]
+    fn a_crop_is_taken_back_and_done_again() {
+        let mut work = Work::of_picture(picture(300, 200));
+        let part = Rect::new(10.0, 20.0, 110.0, 70.0);
+        work.crop(part);
+        assert!(work.frame() == part && work.hand.sheet.can_undo());
+        work.undo();
+        assert!(!work.is_cut());
+        work.redo();
+        assert_eq!(work.frame(), part);
+        // the part that was taken from the screen is put right without a step
+        let mut work = Work::of_picture(picture(300, 200));
+        work.reframe(part);
+        assert!(work.frame() == part && !work.hand.sheet.can_undo());
     }
 
     #[test]

@@ -14,13 +14,13 @@ use std::sync::Arc;
 
 use allied_gpui::Look;
 use arrodes_core::bitmap::Bitmap;
-use arrodes_core::drawing::hand::{Asked, Hand, Handle, Held, Tool};
+use arrodes_core::drawing::hand::{Asked, Hand, Handle, Held, Tool, EXAMPLE};
 use arrodes_core::drawing::mark::{Kind, Mark, LINE_ROOM, WORDS_ROOM};
 use arrodes_core::drawing::scene::Writer;
 use arrodes_core::drawing::sheet::Id;
-use arrodes_core::drawing::work::Work;
+use arrodes_core::drawing::work::{whole_pixels, Work};
 use arrodes_core::port::Monitor;
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, SelectAll, TextareaState};
 use gpui_kit::{
     AppContext, Bounds, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, Subscription,
@@ -610,7 +610,8 @@ impl DrawScreen {
                 let room = self.frame_room(before).filter(|_| moved).unwrap_or(whole);
                 let frame = pull_frame(before, side, to - from, self.ratio, room);
                 if self.crop.is_some() {
-                    self.crop = Some(frame);
+                    // on whole pixels, so that its size is told as it will be
+                    self.crop = Some(whole_pixels(frame));
                 } else {
                     self.work.reframe(frame);
                 }
@@ -620,7 +621,7 @@ impl DrawScreen {
                 let to = self.at(event.position);
                 let (ratio, whole) = (bars::RATIOS[self.ratio], self.work.whole());
                 if self.crop.is_some() {
-                    self.crop = new_frame(from, to, ratio, whole).or(self.crop);
+                    self.crop = new_frame(from, to, ratio, whole).map(whole_pixels).or(self.crop);
                 } else if let Some(frame) =
                     new_frame(from, to, None, self.frame_room(self.work.frame()).unwrap_or(whole))
                 {
@@ -669,6 +670,10 @@ impl DrawScreen {
     /// Puts a field over the mark, in which its words are typed with every key of the keyboard and any language.
     fn type_words(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(typing) = self.work.hand.typing().cloned() else { return };
+        if typing.text == EXAMPLE {
+            // what stands in a new bubble is only an example, so the first letter takes its place
+            cx.on_next_frame(window, |_, window, cx| window.dispatch_action(Box::new(SelectAll), cx));
+        }
         let state = cx.new(|cx| TextareaState::new(window, cx).default_value(typing.text));
         let follow = cx.subscribe_in(&state, window, |screen, state, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -739,7 +744,7 @@ impl DrawScreen {
 
     fn agree_crop(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(frame) = self.crop.take() {
-            self.work.reframe(frame);
+            self.work.crop(frame);
             self.take(self.work.hand.waiting(), cx);
             self.fit(cx);
             self.touched(cx);

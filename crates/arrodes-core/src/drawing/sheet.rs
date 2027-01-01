@@ -30,10 +30,19 @@ pub struct Sheet {
     items: Vec<Item>,
     chosen: Vec<Id>,
     next: u64,
-    past: VecDeque<Vec<Item>>,
-    ahead: Vec<Vec<Item>>,
+    /// The part of the picture that is kept; all of it when nothing was cut.
+    cut: Option<Rect>,
+    past: VecDeque<State>,
+    ahead: Vec<State>,
     /// How it was before the change that is going on, such as a drag. It becomes one step.
-    before: Option<Vec<Item>>,
+    before: Option<State>,
+}
+
+/// What a step leads back to.
+#[derive(Debug, Clone, PartialEq)]
+struct State {
+    items: Vec<Item>,
+    cut: Option<Rect>,
 }
 
 impl Sheet {
@@ -102,12 +111,39 @@ impl Sheet {
 
     /// Begins a change that goes on for a while, such as a drag. All of it is one step.
     pub fn begin(&mut self) {
-        self.before.get_or_insert_with(|| self.items.clone());
+        self.before.get_or_insert_with(|| State { items: self.items.clone(), cut: self.cut });
+    }
+
+    fn is(&self, state: &State) -> bool {
+        state.cut == self.cut && state.items == self.items
+    }
+
+    #[must_use]
+    pub fn cut(&self) -> Option<Rect> {
+        self.cut
+    }
+
+    /// Another part is kept, which is a step of its own.
+    pub fn cut_to(&mut self, part: Option<Rect>) {
+        self.step(|sheet| sheet.cut = part);
+    }
+
+    /// The sheet has another size, so nothing is cut from it any more.
+    pub fn uncut(&mut self) {
+        self.cut = None;
+    }
+
+    /// Another part is kept, and was from the beginning: no step leads back from it.
+    pub fn set_cut(&mut self, part: Option<Rect>) {
+        self.cut = part;
+        for state in self.past.iter_mut().chain(&mut self.ahead).chain(&mut self.before) {
+            state.cut = part;
+        }
     }
 
     /// Ends the change. One that left everything as it was is no step.
     pub fn end(&mut self) {
-        if let Some(before) = self.before.take().filter(|before| *before != self.items) {
+        if let Some(before) = self.before.take().filter(|before| !self.is(before)) {
             self.past.push_back(before);
             if self.past.len() > STEPS {
                 self.past.pop_front();
@@ -119,7 +155,7 @@ impl Sheet {
     /// Whether the change that is going on has changed anything yet. Choosing and looking around is no change.
     #[must_use]
     pub fn is_changing(&self) -> bool {
-        self.before.as_ref().is_some_and(|before| *before != self.items)
+        self.before.as_ref().is_some_and(|before| !self.is(before))
     }
 
     /// Gives up the change that is going on.
@@ -129,8 +165,11 @@ impl Sheet {
         }
     }
 
-    fn restore(&mut self, items: Vec<Item>) -> Vec<Item> {
-        let now = std::mem::replace(&mut self.items, items);
+    fn restore(&mut self, state: State) -> State {
+        let now = State {
+            items: std::mem::replace(&mut self.items, state.items),
+            cut: std::mem::replace(&mut self.cut, state.cut),
+        };
         let chosen = std::mem::take(&mut self.chosen);
         self.choose(chosen);
         now
@@ -220,7 +259,7 @@ impl Sheet {
     /// Changes the marks as a part of the last step, so that both are taken back at once. A step that is undone by it is none.
     pub fn amend<T>(&mut self, change: impl FnOnce(&mut Vec<Item>) -> T) -> T {
         let result = change(&mut self.items);
-        if self.before.is_none() && self.past.back() == Some(&self.items) {
+        if self.before.is_none() && self.past.back().is_some_and(|past| self.is(past)) {
             self.past.pop_back();
         }
         result
@@ -245,7 +284,7 @@ impl Sheet {
     /// The marks as they were before the last step.
     #[must_use]
     pub fn before_the_last_step(&self) -> Option<&[Item]> {
-        self.past.back().map(Vec::as_slice)
+        self.past.back().map(|past| past.items.as_slice())
     }
 
     pub fn restyle_chosen(&mut self, change: impl Fn(&mut Style)) {

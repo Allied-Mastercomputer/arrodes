@@ -5,7 +5,7 @@ use allied_gpui::{
     ToolbarSeparator, WindowBar,
 };
 use arrodes_core::drawing::hand::{Catching, PenTool, Tool};
-use arrodes_core::drawing::work::Work;
+use arrodes_core::drawing::work::{whole_pixels, Work};
 use gpui_kit::{div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled};
 
 use super::{DrawEvent, DrawScreen, Place};
@@ -138,7 +138,7 @@ impl DrawScreen {
             change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
                 screen.ratio = *chosen;
                 if let (Some(ratio), Some(frame)) = (RATIOS[*chosen], screen.crop) {
-                    screen.crop = Some(super::stage::in_ratio(frame, ratio, screen.work.whole()));
+                    screen.crop = Some(whole_pixels(super::stage::in_ratio(frame, ratio, screen.work.whole())));
                 }
                 cx.notify();
             }),

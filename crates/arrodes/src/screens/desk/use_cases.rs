@@ -3349,6 +3349,24 @@ fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
     }
 }
 
+/// Cropping is a step like every other one, and the picture is as large as the crop said.
+#[gpui_kit::test]
+fn a_crop_is_undone(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-uncrop", cx, nothing_wrong);
+    user.has_a_picture();
+    let path = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    user.presses(Slot::Card, "Close the card");
+    user.studio.update(user.cx, |studio, cx| studio.open_picture(path, cx));
+    user.settle();
+    let drawing = Slot::Drawing(1);
+    user.types(drawing, "c");
+    user.drags(drawing, (400.0, 300.0), (500.0, 380.0));
+    user.types(drawing, "enter");
+    user.types(drawing, "ctrl-z ctrl-w");
+    user.sees(&["Drawing(1)", "Home"]);
+    assert!(user.can_press(drawing, "Do not save"), "something was done, so it asks");
+}
+
 /// Looking around in a picture is no change of it, and one Escape too many closes nothing.
 #[gpui_kit::test]
 fn a_picture_that_is_only_looked_at_is_not_changed(cx: &mut TestAppContext) {

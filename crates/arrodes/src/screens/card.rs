@@ -24,7 +24,7 @@ use super::place::physical;
 use super::stack::Stack;
 use super::support::{act, change, everywhere, keep_out, over, to_image, Floating};
 use super::thumbs::DRAGGED;
-use crate::studio::{Studio, StudioEvent};
+use crate::studio::{Export, Studio, StudioEvent};
 use crate::words::Words;
 
 /// Pixels of the picture on a card: enough for a monitor at 200%.
@@ -431,6 +431,12 @@ impl ReplayCard {
         let system = studio.read(cx).system().clone();
         let floating = Floating::in_corner(&system, monitor, cx);
         follow_stack(cx);
+        cx.subscribe(&studio, |_, _, event: &StudioEvent, cx| {
+            if matches!(event, StudioEvent::ExportChanged) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self { studio, monitor, floating, made: Made::Recorded, saved: None, held: None }
     }
 
@@ -438,6 +444,10 @@ impl ReplayCard {
         self.made = made;
         self.saved =
             Some(Saved { path: path.clone(), picture: None, small: None, length: String::new(), seconds: None });
+        if is_gif(&path) {
+            self.show_gif(path, cx);
+            return;
+        }
         let card = cx.weak_entity();
         // a recording that can still be edited is a folder, and its picture is in the file of the screen
         let film = if path.extension().is_some() { path.clone() } else { path.join(SCREEN) };
@@ -453,6 +463,23 @@ impl ReplayCard {
                 });
             });
         });
+    }
+
+    /// A GIF is a picture to everything but the eye.
+    fn show_gif(&self, path: PathBuf, cx: &Context<'_, Self>) {
+        let (files, file) = (self.studio.read(cx).system().files.clone(), path.clone());
+        let reading = cx.background_executor().spawn(async move { files.load_picture(&file) });
+        cx.spawn(async move |card, cx| {
+            let Ok(picture) = reading.await else { return };
+            let small = Arc::new(picture.fitted(DRAGGED.0, DRAGGED.1));
+            let height = HEIGHT.min(picture.height());
+            let picture = Some(to_image(&picture.fitted(u32::MAX, height)));
+            let _ = card.update(cx, |card, cx| {
+                card.saved = Some(Saved { path, picture, small: Some(small), length: "GIF".to_owned(), seconds: None });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn pull_video(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
@@ -518,11 +545,18 @@ impl Render for ReplayCard {
         let room = (look.part.popover_width, look.part.shell_header);
         let saved = self.saved.as_ref().map(|saved| {
             let (title, detail) = match self.made {
-                Made::Recorded => (words.video_saved().to_owned(), words.drag_or_paste()),
-                Made::Moments => {
-                    (words.saved_moments(saved.seconds.unwrap_or(seconds).min(seconds)), words.drag_or_paste())
+                Made::Recorded => {
+                    let detail = match studio.exporting(&saved.path) {
+                        Some(Export::Running { part, .. }) => words.making_the_gif(part * 100.0),
+                        _ => words.drag_or_paste().to_owned(),
+                    };
+                    (words.video_saved().to_owned(), detail)
                 }
-                Made::Rescued => (words.recording_rescued().to_owned(), words.recording_rescued_detail()),
+                Made::Moments => (
+                    words.saved_moments(saved.seconds.unwrap_or(seconds).min(seconds)),
+                    words.drag_or_paste().to_owned(),
+                ),
+                Made::Rescued => (words.recording_rescued().to_owned(), words.recording_rescued_detail().to_owned()),
             };
             let mut card = FloatingCard::new(title, detail)
                 .framed()
