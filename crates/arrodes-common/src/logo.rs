@@ -11,7 +11,7 @@ pub const LARGE_FROM: f32 = 40.0;
 mod tests {
     use std::path::Path;
 
-    /// Every picture of the logo is made from four drawings: nobody puts another one beside them that would stay behind.
+    /// Every picture of the logo is made from five drawings: nobody puts another one beside them that would stay behind.
     #[test]
     fn the_logo_has_one_home() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -28,7 +28,7 @@ mod tests {
             }
         }
         found.sort();
-        let home = ["logo-small.svg", "logo.svg", "tray-recording.svg", "tray.svg"];
+        let home = ["logo-small.svg", "logo.svg", "tray-keeping.svg", "tray-recording.svg", "tray.svg"];
         assert_eq!(found, home.map(|name| format!("arrodes-common/assets/logo/{name}")));
     }
 }

@@ -13,8 +13,8 @@ use arrodes_core::project::{millis, time, Project, Stretch};
 use arrodes_core::timeline::{catch, Caught};
 use gpui_kit::{
     canvas, div, img, prelude::FluentBuilder, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, Pixels, Render, RenderImage, Styled,
-    StyledImage, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels,
+    Render, RenderImage, Styled, StyledImage, Window,
 };
 
 use super::file_side::{file_side, making, Makes};
@@ -171,7 +171,7 @@ impl DoneScreen {
             return;
         }
         // after a press with the mouse the space bar plays, as in every player; whoever goes by Tab presses what is marked with it
-        let plays = key == "space" && self.by_mouse && !is_typing(window);
+        let plays = matches!(key, "space" | "k") && self.by_mouse && !is_typing(window);
         if !plays && !self.focus.is_focused(window) {
             return;
         }
@@ -180,7 +180,7 @@ impl DoneScreen {
         }
         let (fps, pictures) = (self.fps, if keys.shift { 10 } else { 1 });
         self.player.update(cx, |player, cx| match key {
-            "space" => player.toggle(cx),
+            "space" | "k" => player.toggle(cx),
             "left" => player.step(-pictures, fps, cx),
             "right" => player.step(pictures, fps, cx),
             "home" => player.seek(0, cx),
@@ -257,6 +257,28 @@ impl DoneScreen {
         self.guide = Some(held);
     }
 
+    /// A press on the pictures shows that moment. The bars at the ends are for pulling.
+    fn go_to(&mut self, place: Pixels, cx: &mut Context<'_, Self>) {
+        let Some(choice) = self.choice else { return };
+        let bar = Look::of(cx).density.inset_wide;
+        let (from, frames) = (self.lane.left() + bar, self.lane.size.width - bar * 2.0);
+        let (share, length) = (f32::from(place - from) / f32::from(frames).max(1.0), millis(choice.length));
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "milliseconds of a video"
+        )]
+        let (at, reach) = (
+            (share * length as f32) as u64,
+            (f32::from(bar * 1.5) / f32::from(frames).max(1.0) * length as f32) as u64,
+        );
+        let ends = [millis(choice.cut().from), millis(choice.cut().to)];
+        if (0.0..=1.0).contains(&share) && ends.iter().all(|end| end.abs_diff(at) > reach) {
+            self.player.update(cx, |player, cx| player.seek(at, cx));
+        }
+    }
+
     fn strip(&self, choice: &Choice, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let d = &look.density;
@@ -309,6 +331,10 @@ impl DoneScreen {
                     .relative()
                     .flex_none()
                     .w_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|screen, event: &MouseDownEvent, _, cx| screen.go_to(event.position.x, cx)),
+                    )
                     .child(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full())
                     .child(strip),
             )
@@ -445,7 +471,7 @@ impl Render for DoneScreen {
             cx.listener(|screen: &mut Self, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
                 "tab" => screen.by_mouse = false,
                 // before the button that was pressed last takes it for itself
-                "space" if screen.by_mouse && !screen.focus.is_focused(window) => screen.key(event, window, cx),
+                "space" | "k" if screen.by_mouse && !screen.focus.is_focused(window) => screen.key(event, window, cx),
                 _ => {}
             });
         div()

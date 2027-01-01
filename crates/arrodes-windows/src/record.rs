@@ -406,7 +406,7 @@ impl Pipeline {
 
     /// The pointer and its place in the picture of a recorded app, while it is over that app.
     fn arrow_over_app(&mut self) -> Option<(isize, Arc<Sprite>, (i32, i32))> {
-        let app = self.plan.app?;
+        let app = self.plan.app.filter(|_| self.extras.pointer)?;
         let mut place = POINT::default();
         // SAFETY: the calls only read, and the pointer lives for its call. A menu is a window of its own, so the process is asked for.
         let over = unsafe { GetCursorPos(&raw mut place).is_ok() && process_of(WindowFromPoint(place)) == app.process };
@@ -975,7 +975,12 @@ impl Capture {
                 let Some(pipeline) = held.upgrade().filter(|pipeline| !lock(pipeline).broken) else {
                     return Err(PortError::failed("video file", "it cannot be written any more"));
                 };
-                connect(app, Flags { pipeline, ground: ground.clone(), piece }, asked.load(Ordering::Relaxed))
+                connect(
+                    app,
+                    Flags { pipeline, ground: ground.clone(), piece },
+                    asked.load(Ordering::Relaxed),
+                    extras.pointer,
+                )
             };
             let control = connect().inspect_err(|_| end(&lines, &problems))?;
             let line = Arc::new(Mutex::new(Line { control: Some(control), cut: false, over: false }));
@@ -1103,7 +1108,7 @@ fn end(lines: &[Arc<Mutex<Line>>], problems: &Problems) {
 }
 
 /// Asks Windows for the pictures of the app, or of the monitor that is named.
-fn connect(app: Option<Host>, flags: Flags, fps: u32) -> PortResult<Control> {
+fn connect(app: Option<Host>, flags: Flags, fps: u32, pointer: bool) -> PortResult<Control> {
     if let Some(app) = app {
         let window = windows_capture::window::Window::from_raw_hwnd(handle(app).0);
         let refresh = window.monitor().map_or(0, |monitor| monitor.refresh_rate().unwrap_or(0));
@@ -1112,7 +1117,8 @@ fn connect(app: Option<Host>, flags: Flags, fps: u32) -> PortResult<Control> {
     let Some((_, piece)) = flags.piece else { return Err(PortError::EmptyArea) };
     let monitor = windows_capture::monitor::Monitor::from_raw_hmonitor(piece.monitor.id as *mut _);
     let refresh = monitor.refresh_rate().unwrap_or(0);
-    begin(monitor, (fps, refresh), (SecondaryWindowSettings::Default, CursorCaptureSettings::WithCursor), flags)
+    let pointer = if pointer { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
+    begin(monitor, (fps, refresh), (SecondaryWindowSettings::Default, pointer), flags)
 }
 
 fn begin<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
@@ -1366,7 +1372,14 @@ impl Take for WindowsTake {
     }
 
     fn switch(&mut self, extras: Extras) {
-        lock(&self.capture.pipeline).extras = extras;
+        {
+            let mut pipeline = lock(&self.capture.pipeline);
+            pipeline.extras = extras;
+            let begun = pipeline.tracks.as_mut().map(|tracks| tracks.hear(extras.microphone, extras.system_sound));
+            if let Some(Err(error)) = begun {
+                self.capture.problems.note(format!("sound file: {error}"));
+            }
+        }
         self.capture.follow_input();
         if let Some(sound) = &self.capture.sound {
             sound.switch(extras.microphone, extras.system_sound);

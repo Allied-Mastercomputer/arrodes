@@ -101,8 +101,15 @@ mod windows_check {
     }
 
     fn plan(monitor: Monitor, area: Area, path: &Path) -> RecordPlan {
-        let extras =
-            Extras { microphone: true, system_sound: true, keys: true, clicks: true, webcam: false, halo: false };
+        let extras = Extras {
+            microphone: true,
+            system_sound: true,
+            keys: true,
+            clicks: true,
+            webcam: false,
+            halo: false,
+            pointer: true,
+        };
         RecordPlan {
             app: None,
             monitor,

@@ -85,6 +85,8 @@ pub enum Pick {
     Dragging {
         from: Place,
         to: Place,
+        /// Both sides are as long as the shorter one.
+        square: bool,
     },
 }
 
@@ -98,7 +100,7 @@ pub enum Picked {
 
 impl Pick {
     pub fn press(&mut self, place: Place) {
-        *self = Self::Dragging { from: place, to: place };
+        *self = Self::Dragging { from: place, to: place, square: false };
     }
 
     pub fn move_to(&mut self, place: Place) {
@@ -107,10 +109,35 @@ impl Pick {
         }
     }
 
+    /// The whole area goes along with the pointer, and keeps its size.
+    pub fn carry_to(&mut self, place: Place) {
+        if let Self::Dragging { from, to, .. } = self {
+            *from = (from.0 + place.0 - to.0, from.1 + place.1 - to.1);
+            *to = place;
+        }
+    }
+
+    pub fn hold_square(&mut self, on: bool) {
+        if let Self::Dragging { square, .. } = self {
+            *square = on;
+        }
+    }
+
+    /// Whether the button is held.
+    #[must_use]
+    pub const fn is_dragging(&self) -> bool {
+        matches!(self, Self::Dragging { .. })
+    }
+
     /// The area so far, once it is more than a click.
     #[must_use]
     pub fn area(&self) -> Option<Area> {
-        let Self::Dragging { from, to } = *self else { return None };
+        let Self::Dragging { from, mut to, square } = *self else { return None };
+        if square {
+            let (across, down) = (to.0 - from.0, to.1 - from.1);
+            let side = across.abs().min(down.abs());
+            to = (from.0 + side * across.signum(), from.1 + side * down.signum());
+        }
         let area = Area::between(from, to);
         (area.width > CLICK && area.height > CLICK).then_some(area)
     }
@@ -165,5 +192,18 @@ mod tests {
         pick.press((40, 30));
         assert_eq!(pick.release((10, 10)), Some(Picked::Area(Area { left: 10, top: 10, width: 30, height: 20 })));
         assert_eq!(pick, Pick::Aiming);
+    }
+
+    #[test]
+    fn a_region_is_held_square_and_carried_while_it_is_drawn() {
+        let mut pick = Pick::default();
+        pick.press((100, 100));
+        pick.move_to((40, 400));
+        pick.hold_square(true);
+        assert_eq!(pick.area(), Some(Area { left: 40, top: 100, width: 60, height: 60 }));
+        pick.hold_square(false);
+        pick.carry_to((50, 420));
+        assert_eq!(pick.area(), Some(Area { left: 50, top: 120, width: 60, height: 300 }));
+        assert_eq!(pick.release((50, 420)), Some(Picked::Area(Area { left: 50, top: 120, width: 60, height: 300 })));
     }
 }

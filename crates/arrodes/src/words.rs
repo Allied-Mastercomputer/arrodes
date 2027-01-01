@@ -105,6 +105,7 @@ words! {
     system_short: "Máy", "System";
     too_long: "Dài quá để còn đọc được chữ. Hãy cắt bớt", "Too long to stay readable. Trim it first";
     show_folder: "Mở thư mục", "Open the folder";
+    folder_is_gone: "Thư mục này không còn nữa", "The folder is not there any more";
     show_logs: "Mở thư mục log", "Open the log folder";
     record_another: "Quay video khác", "Record another";
     keep_recording_steps: "Ghi thêm", "Record more";
@@ -714,6 +715,8 @@ words! {
     remove_this_zoom: "Bỏ lần phóng to này", "Remove this zoom";
     zoom_at_clicks: "Phóng to ở mọi cú bấm", "Zoom at every click";
     zoom: "Phóng to", "Zoom";
+    nobody_clicked: "Video này không có cú bấm nào", "Nobody clicked in this video";
+    press_zoom: "Bấm Phóng to để lại gần tại vạch đỏ", "Press Zoom to come closer at the red line";
     sound: "Âm thanh", "Sound";
     hide: "Che", "Hide";
     hidden: "Chỗ che", "Hidden";

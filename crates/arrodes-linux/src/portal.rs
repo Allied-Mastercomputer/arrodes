@@ -94,12 +94,16 @@ fn token_file(several: bool) -> PathBuf {
 }
 
 /// Asks for a screen cast of a monitor or a window, or of `several` monitors at once. The first time the desktop shows its
-/// dialog and this waits for the person.
-pub fn cast(several: bool) -> PortResult<Cast> {
+/// dialog and this waits for the person. `arrow`: the pointer is in the picture where its place is not told apart.
+pub fn cast(several: bool, arrow: bool) -> PortResult<Cast> {
     let failed = |e: ashpd::Error| PortError::failed("screen capture", e);
     let token_file = token_file(several);
     let kept = std::fs::read_to_string(&token_file).ok();
-    let pointer = if tells_pointer() { CursorMode::METADATA } else { CursorMode::EMBEDDED };
+    let pointer = match (tells_pointer(), arrow) {
+        (true, _) => CursorMode::METADATA,
+        (false, true) => CursorMode::EMBEDDED,
+        (false, false) => CursorMode::HIDDEN,
+    };
     let kinds = if several { SourceType::MONITOR } else { SourceType::MONITOR | SourceType::WINDOW };
     let (session, remote, shared, token) = pollster::block_on(async {
         let proxy = Screencast::new().await?;

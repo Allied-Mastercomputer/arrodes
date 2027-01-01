@@ -11,6 +11,12 @@ part gets its number and its date.
 Known faults: #9
 
 ### Added
+- The right button on a mark opens a menu: copy it, double it, bring it to the front or the back, hold it fast, remove it
+- [ and ] make a line thinner and thicker, and words smaller and larger
+- The sound of the machine is switched in the bar while it records
+- The folders of videos and pictures are opened from the settings
+- While a region is drawn, Shift holds a square and Space moves it
+- In a finished video K plays and stops, and a press on its pictures goes to that moment
 - The parts of a video change places: drag one over the others, or move it with Alt and an arrow key. Texts, zooms and what is hidden go along
 - Several marks are turned and resized together by the frame around them
 - "Save as" offers PNG and JPEG
@@ -32,6 +38,10 @@ Known faults: #9
 - "Shortcuts" in the main window and in the tray opens the sheet with all keys, as F1 does ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Changed
+- Pictures are taken without the pointer. It has a switch of its own there, apart from that of videos
+- The panel of the video editor has the whole height of the window, and the rows of the timeline always take the same room
+- The main window comes back where it was left
+- The picture in the tray is red while something is recorded
 - The settings tell the whole path of a folder, and not its last two names
 - The buttons of a recording bar tell their names beside the bar, and no longer over its other buttons
 - The video editor finds a picture of the video faster
@@ -49,6 +59,12 @@ Known faults: #9
 - Pictures and videos remember apart what is captured. A picture begins with dragging a part ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Fixed
+- What is drawn and not saved is still there after a crash or a power cut: it waits in the library
+- A recording of the screen leaves the pointer out when that is wanted
+- "Edit first" begins with the clicks, the ring around the pointer and the keys as they were set
+- The right button that leaves the choosing of a region no longer opens a menu of what lies below
+- The small card of a recorded tab shows that tab, also when another one is in front, and its video is named after it
+- "Zoom at every click" takes no zoom away where nobody clicked
 - "Good" and "Smaller file" make the file about as large as it was told: what was told as 4.5 MB had been 10.2 MB
 - While an app is recorded, the pointer over another window is no longer drawn into the video of the app
 - Arrodes could end by itself a few seconds after its start, while it read the pictures of videos ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))

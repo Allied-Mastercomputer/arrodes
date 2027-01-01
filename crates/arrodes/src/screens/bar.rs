@@ -702,22 +702,23 @@ impl Render for RecordBar {
         let runs = recorded.is_some();
         // while it runs, what is seldom changed stands in the menu
         let shown = |id: &str| match id {
-            "microphone" => true,
+            "microphone" | "sound" => true,
             "webcam" => !tab || laid,
-            "sound" => !runs,
             "clicks" => !runs && !tab && studio.can_click(),
             _ => !tab,
         };
+        // an app is recorded without any sound when that was chosen for it
+        let quiet = studio.is_app_quiet();
         let mut switches: [(&'static str, Icon, &'static str, bool, Flag); 5] = [
             ("webcam", Icon::VideoCamera, words.webcam(), settings.webcam, |s| &mut s.webcam),
             ("microphone", Icon::Microphone, words.microphone(), settings.microphone, |s| &mut s.microphone),
-            ("sound", Icon::Sound, words.system_sound(), settings.system_sound, |s| &mut s.system_sound),
+            ("sound", Icon::Sound, words.system_sound(), settings.system_sound && !quiet, |s| &mut s.system_sound),
             ("keys", Icon::Keys, words.keys_short(), settings.keys, |s| &mut s.keys),
             ("clicks", Icon::Click, words.clicks_short(), settings.clicks, |s| &mut s.clicks),
         ];
         if runs {
             // the voice is what is switched most while it runs
-            switches.swap(0, 1);
+            switches[..3].rotate_left(1);
         }
         let way = Way { up: settings.upright_bar, small: settings.small_bar };
         let switches: Vec<ToolButton> = switches
@@ -726,6 +727,10 @@ impl Render for RecordBar {
             .map(|(id, icon, label, on, field)| {
                 let flip = act(cx, move |bar: &mut Self, _, cx| {
                     bar.studio.update(cx, |studio, cx| {
+                        if quiet && id == "sound" {
+                            studio.hear_app(cx);
+                            return;
+                        }
                         studio.change_settings(|settings| *field(settings) = !*field(settings), cx);
                     });
                 });

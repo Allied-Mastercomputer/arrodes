@@ -166,6 +166,17 @@ impl DrawScreen {
                 }
             });
         };
+        // the same for the other button: a mark that is chosen has a handle in the middle of each side
+        let desk = cx.weak_entity();
+        let other_on_handles = move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+            if event.button == MouseButton::Right {
+                let _ = desk.update(cx, |screen, cx| {
+                    if screen.is_on_handle(event.position, cx) {
+                        screen.press_other(event, cx);
+                    }
+                });
+            }
+        };
         // over the desktop the whole of what was taken is seen, also beside the part that is kept: windows of the app are not in it,
         // and would show there and nowhere else
         let around = (self.place != Place::Window).then(|| {
@@ -185,6 +196,7 @@ impl DrawScreen {
             .on_mouse_down(MouseButton::Right, other)
             .on_scroll(wheel)
             .child(everywhere(wheel_on_handles))
+            .child(everywhere(other_on_handles))
             .child(ground)
             .child(inks)
             .children(self.handles(cx))
@@ -525,6 +537,7 @@ impl Render for DrawScreen {
                 let _ = ends.update(cx, |screen, cx| screen.release(event, cx));
             }))
             .child(content)
+            .children(self.mark_menu(words, cx))
     }
 }
 

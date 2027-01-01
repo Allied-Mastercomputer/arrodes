@@ -83,7 +83,7 @@ impl Studio {
                 let monitor = monitors.iter().max_by_key(seen).copied().or(main);
                 let area = part.unwrap_or(program.area);
                 monitor.zip(Part::new(area, program.area)).map(|(monitor, part)| {
-                    let own_sound = self.settings.app_sound == AppSound::ThisApp;
+                    let own_sound = self.settings.app_sound != AppSound::Everything;
                     let host =
                         Host { window: program.window, process: program.process, frame: program.area, part, own_sound };
                     RecordPlan { app: Some(host), ..self.plan_for(monitor, area, 0) }
@@ -92,6 +92,8 @@ impl Studio {
             Choice::Tab(browser) => {
                 tracing::info!("record a tab of {}, {} windows open", browser.name, browser.windows.len());
                 self.recording.browser = Some(browser);
+                // the video is named after the tab, once it is known
+                self.front = None;
                 main.map(|monitor| self.plan_for(monitor, monitor.area, 0))
             }
         };
@@ -124,6 +126,22 @@ impl Studio {
         self.check_microphone(cx);
         cx.emit(StudioEvent::RecordingChanged);
         self.count_down(self.settings.delay, cx);
+    }
+
+    /// Whether an app is recorded without what it plays, as was chosen for it.
+    #[must_use]
+    pub fn is_app_quiet(&self) -> bool {
+        self.settings.app_sound == AppSound::Off && self.recording.plan.as_ref().is_some_and(|plan| plan.app.is_some())
+    }
+
+    /// What the app plays is wanted after all.
+    pub fn hear_app(&mut self, cx: &mut Context<'_, Self>) {
+        let before = self.settings.extras();
+        self.change_settings(|settings| (settings.app_sound, settings.system_sound) = (AppSound::ThisApp, true), cx);
+        // the switch may have stood on before, and then nothing seems to have changed
+        if before.system_sound {
+            self.tell_extras(cx);
+        }
     }
 
     /// Whether the tab of a browser is recorded, which has no frame on the screen.
@@ -216,6 +234,22 @@ impl Studio {
         let browser = self.recording.browser.as_ref().filter(|_| !self.chooses_tab())?;
         self.recording.take.as_ref()?;
         self.window_of(browser)
+    }
+
+    /// What the tab shows now, and which one it is, when the browser sends it.
+    #[must_use]
+    pub fn tab_look(&self) -> Option<(u64, Arc<Bitmap>)> {
+        self.recording.take.as_ref()?.look()
+    }
+
+    /// The name of the tab that is recorded. The window of the browser is called after the tab in front, so its name is taken once: right
+    /// after the choice, when the chosen one is in front.
+    pub fn name_tab(&mut self) -> Option<String> {
+        let number = self.tab_look().map_or(0, |(number, _)| number);
+        if self.recording.tab.as_ref().is_none_or(|(known, _)| *known != number) {
+            self.recording.tab = self.tab_window().map(|window| (number, window.title));
+        }
+        self.recording.tab.as_ref().map(|(_, title)| title.clone())
     }
 
     /// Whether nothing of the tab is recorded yet: the browser is still opening, or the person looks for the tab in it.

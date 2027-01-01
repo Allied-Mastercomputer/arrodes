@@ -5,7 +5,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use arrodes_common::tray::{picture, Bar};
+use arrodes_common::tray::{picture, Bar, SIDES};
 use arrodes_core::port::{Call, PortError, PortResult, Shell, TrayLine, TrayMenus, TrayState, IN_TRAY};
 use arrodes_core::settings::{Deed, Hotkeys};
 use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
@@ -127,7 +127,8 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        icon(self.state != TrayState::Waiting).into_iter().collect()
+        // the bar takes the one that fits
+        SIDES.iter().filter_map(|side| icon(self.state, *side)).collect()
     }
 
     fn activate(&mut self, _: i32, _: i32) {
@@ -172,8 +173,8 @@ impl ksni::Tray for Tray {
 
 /// The picture in the bar, whose pixels are alpha, red, green, blue. The bar of the desktop this app is made for is dark in both
 /// of its appearances.
-fn icon(recording: bool) -> Option<Icon> {
-    let picture = picture(recording, Bar::Dark).ok()?;
+fn icon(state: TrayState, side: u32) -> Option<Icon> {
+    let picture = picture(state, Bar::Dark, side).ok()?;
     let (width, height) = (picture.width().cast_signed(), picture.height().cast_signed());
     let data = picture.pixels().flat_map(|pixel| {
         let [red, green, blue, alpha] = pixel.0;

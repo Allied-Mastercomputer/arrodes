@@ -426,7 +426,7 @@ impl Drawer {
             if still && (self.folder.is_none() || lock(&self.shared.face).is_none()) {
                 continue;
             }
-            let Some((mut frame, pointer)) = self.source.picture() else { continue };
+            let Some((mut frame, pointer)) = self.source.picture(extras.pointer) else { continue };
             *lock(&self.shared.pointer) = pointer;
             {
                 let mut mixer = lock(&self.shared.mixer);
@@ -553,7 +553,7 @@ impl Capture {
     fn start(plan: &RecordPlan, writer: Arc<dyn Writer>, target: &Target<'_>) -> PortResult<Self> {
         let failed = |e: Fault| PortError::failed("screen capture", e);
         let problems = Problems::default();
-        let cast = portal::cast(is_wide(plan))?;
+        let cast = portal::cast(is_wide(plan), plan.extras.pointer)?;
         let source = Source::open(cast, plan, |problem| problems.note(problem)).map_err(failed)?;
         let size = source.size;
         let shared = Arc::new(Shared {

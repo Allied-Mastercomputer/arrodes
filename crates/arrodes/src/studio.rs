@@ -2,6 +2,7 @@
 
 mod export;
 mod live;
+pub mod safety;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,7 +27,7 @@ use arrodes_core::port::{
 use arrodes_core::project::{Event, Happening, Project, CAMERA, EVENTS, MICROPHONE, SCREEN, SYSTEM};
 use arrodes_core::ring::{Beck, RingEar};
 use arrodes_core::session::{Effect, Session};
-use arrodes_core::settings::{hotkey_text, AfterPicture, AppSound, Deed, Held, Hotkeys, Naming, Settings, Source};
+use arrodes_core::settings::{hotkey_text, AfterPicture, Deed, Held, Hotkeys, Naming, Settings, Source};
 use arrodes_core::steps::{Action, Steps};
 use arrodes_core::turns::Turns;
 use gpui_kit::{Context, EventEmitter, Task};
@@ -118,6 +119,8 @@ impl Picking {
 pub enum Notice {
     Done(Answer),
     Failed(String),
+    /// What was asked for is not there; it is said in the window in which it was asked for.
+    Gone(String),
     /// A picture did not get to the disk; another folder may help.
     NotSaved(String),
 }
@@ -280,6 +283,8 @@ struct Recording {
     warning: Option<Warning>,
     /// The browser whose tab is recorded.
     browser: Option<Browser>,
+    /// What the chosen tab is called, and which of the tabs it is: another one can be shared on the way.
+    tab: Option<(u64, String)>,
     /// The app goes out of sight at the start, and whether it is.
     hide: bool,
     hidden: bool,
@@ -356,6 +361,8 @@ pub struct Studio {
     dragging: bool,
     /// Whether the last picture did not get to the disk.
     unsaved: bool,
+    /// The app ends: what is open now is not let go by the person.
+    ends: bool,
     /// The seconds of the countdown and of the recording the screens know of.
     told: (Option<u64>, Option<u64>),
     /// Since when the last moments are being kept without a break, and the seconds the card was told of.
@@ -425,6 +432,7 @@ impl Studio {
             copies: Turns::default(),
             dragging: false,
             unsaved: false,
+            ends: false,
             told: (None, None),
             kept_since: None,
             told_kept: None,
@@ -451,6 +459,7 @@ impl Studio {
         // nobody listens yet
         studio.early = problem.into_iter().chain(words.err().map(|error| error.to_string())).collect();
         studio.rescue_cut_off(cx);
+        studio.rescue_drawings(cx);
         studio
     }
 
@@ -908,7 +917,7 @@ impl Studio {
     }
 
     fn keep_picture(&mut self, shot: &Arc<Shot>, area: Area, cx: &mut Context<'_, Self>) {
-        let Some(work) = Work::of_shot(shot.clone(), area, self.settings.pointer) else {
+        let Some(work) = Work::of_shot(shot.clone(), area, self.settings.picture_pointer) else {
             Self::report::<()>(Err(PortError::EmptyArea), cx);
             return;
         };
@@ -1236,11 +1245,8 @@ impl Studio {
         self.settings.last_recorded = region.then(|| plan.area.into());
         self.save_settings(cx);
         // both can be changed in the bar until the start
-        (plan.extras, plan.fps) = (self.settings.extras(), self.settings.fps);
+        (plan.extras, plan.fps) = (self.wanted_extras(), self.settings.fps);
         plan.video_bps = health::bits_per_second(plan.area.width, plan.area.height, plan.fps);
-        if plan.app.is_some() && self.settings.app_sound == AppSound::Off {
-            plan.extras.system_sound = false;
-        }
         let (browser, tabs) = (self.recording.browser.clone(), self.system.tabs.clone());
         // a tab comes from the browser as one video
         let edit = self.settings.edit_first && browser.is_none();
@@ -1307,6 +1313,11 @@ impl Studio {
         // still opening: `open_take` closes it as soon as it is there
         let Some(take) = self.recording.take.take() else { return };
         let (speaker, thrown, files) = (self.speaker(), self.recording.thrown, self.system.files.clone());
+        let (library, settings) = (self.system.library.clone(), self.settings.clone());
+        let tab = self.recording.tab.as_ref().filter(|_| settings.naming == Naming::WindowAndTime).map(|(_, title)| {
+            let time = self.recording.plan.as_ref().and_then(|plan| plan.path.file_stem()).unwrap_or_default();
+            format!("{} {}", title.chars().take(LONGEST_TITLE).collect::<String>(), time.to_string_lossy())
+        });
         let job = move || {
             let report = take.finish()?;
             if thrown {
@@ -1315,6 +1326,18 @@ impl Studio {
             }
             if let Some(speaker) = speaker {
                 speaker.play(Cue::Stop, false);
+            }
+            let mut report = report;
+            if let Some(name) = tab {
+                // a name that cannot be had is no reason to lose the video
+                report.path = library.rename(&report.path, &name).unwrap_or(report.path);
+            }
+            if report.path.is_dir() {
+                let file = Project::file(&report.path);
+                if let Some(mut project) = library.read_text(&file).ok().and_then(|text| Project::from_text(&text)) {
+                    project.show_as(&settings);
+                    library.save_text(&file, &project.to_text())?;
+                }
             }
             Ok(Some(report))
         };
@@ -1821,6 +1844,38 @@ impl Studio {
         });
     }
 
+    /// What was drawn and not saved when the app was cut off waits in the library.
+    fn rescue_drawings(&self, cx: &mut Context<'_, Self>) {
+        let (system, folder) = (self.system.clone(), self.places.aside.clone());
+        let job = move || safety::rescue(&system, &folder);
+        Self::work(cx, job, |studio, count, cx| {
+            if count > 0 {
+                Self::answer(studio.words().last_is_in_the_library(), Next::Nothing, cx);
+                studio.refresh_library(cx);
+            }
+        });
+    }
+
+    /// For a drawing that is opened now.
+    #[must_use]
+    pub fn safety(&self) -> safety::Safety {
+        safety::Safety::new(self.system.clone(), &self.places.aside)
+    }
+
+    #[must_use]
+    pub const fn ends(&self) -> bool {
+        self.ends
+    }
+
+    /// Where the main window was left, in pixels of the desktop.
+    pub fn keep_home(&mut self, area: Area, cx: &mut Context<'_, Self>) {
+        let now = Some(area.into());
+        if self.settings.home_at != now {
+            self.settings.home_at = now;
+            self.save_settings(cx);
+        }
+    }
+
     /// Moves the files of the app that are older than the settings allow to the bin.
     fn throw_away_outdated(&mut self, cx: &mut Context<'_, Self>) {
         let (days, system, folders) = (self.settings.keep_days, self.system.clone(), self.folders());
@@ -1949,6 +2004,7 @@ impl Studio {
 
     /// The app ends: what waits to go to the bin goes now.
     pub fn finish_leaving(&mut self) {
+        self.ends = true;
         let files = self.system.files.clone();
         let paths: Vec<PathBuf> = self.leaving.drain(..).flat_map(|(paths, _)| paths).collect();
         // on a thread of its own: the system talks to the windows of the thread that asks, and those are busy now
@@ -1966,6 +2022,19 @@ impl Studio {
                 Self::report(shown, cx);
             },
         );
+    }
+
+    /// Opens a folder of the app, which is made when nothing was ever put into it.
+    pub fn open_folder(&mut self, folder: &Path, cx: &mut Context<'_, Self>) {
+        let (system, folder) = (self.system.clone(), folder.to_owned());
+        let job = move || system.library.make_folder(&folder).map(|()| system.files.show(&folder));
+        Self::work(cx, job, |studio, opened, cx| match opened {
+            Ok(shown) => drop(Self::report(shown, cx)),
+            Err(error) => {
+                tracing::warn!("the folder cannot be opened: {error}");
+                cx.emit(StudioEvent::Notice(Notice::Gone(studio.words().folder_is_gone().to_owned())));
+            }
+        });
     }
 
     /// Opens a file with its program, or a folder.
@@ -2025,15 +2094,25 @@ impl Studio {
         cx.emit(StudioEvent::SettingsChanged);
     }
 
+    /// The recording that runs hears what is wanted now.
+    fn tell_extras(&mut self, cx: &mut Context<'_, Self>) {
+        let extras = self.wanted_extras();
+        if let Some(take) = self.recording.take.as_mut() {
+            take.switch(extras);
+            cx.emit(StudioEvent::RecordingChanged);
+        }
+    }
+
+    fn wanted_extras(&self) -> Extras {
+        let extras = self.settings.extras();
+        Extras { system_sound: extras.system_sound && !self.is_app_quiet(), ..extras }
+    }
+
     /// A switch on the main window also acts on the recording that runs.
     fn switch_extras(&mut self, before: Extras, cx: &mut Context<'_, Self>) {
-        let now = self.settings.extras();
-        if now != before {
-            if let Some(take) = self.recording.take.as_mut() {
-                take.switch(now);
-                cx.emit(StudioEvent::RecordingChanged);
-            }
-            if now.webcam != before.webcam {
+        if self.settings.extras() != before {
+            self.tell_extras(cx);
+            if self.settings.webcam != before.webcam {
                 self.follow_face(cx);
             }
         }

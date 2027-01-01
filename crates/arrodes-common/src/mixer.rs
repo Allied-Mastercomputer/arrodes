@@ -483,8 +483,15 @@ mod tests {
         }
     }
 
-    const ALL: Extras =
-        Extras { microphone: false, system_sound: false, keys: true, clicks: true, webcam: true, halo: false };
+    const ALL: Extras = Extras {
+        microphone: false,
+        system_sound: false,
+        keys: true,
+        clicks: true,
+        webcam: true,
+        halo: false,
+        pointer: true,
+    };
 
     fn mixer() -> Mixer {
         Mixer::new(Arc::new(Mute), 1.0, KeysPlace::Center, KeysLook::Filled)

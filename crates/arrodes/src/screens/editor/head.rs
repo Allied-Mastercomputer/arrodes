@@ -3,7 +3,9 @@
 use allied_gpui::{Button, Icon, Look, Menu, MenuItem, MenuSeparator, Slider, Styling, Tone, WindowBar};
 use arrodes_core::library::Kind;
 use arrodes_core::timeline::CLOSEST;
-use gpui_kit::{deferred, div, prelude::FluentBuilder, Context, ParentElement, PathPromptOptions, Styled, Window};
+use gpui_kit::{
+    deferred, div, prelude::FluentBuilder, Context, ParentElement, PathPromptOptions, Pixels, Styled, Window,
+};
 
 use super::{time, EditorEvent, EditorScreen};
 use crate::screens::support::{act, change, hint};
@@ -13,7 +15,7 @@ use crate::words::Words;
 /// How many recordings that were made last the menu of the file offers.
 const RECENT: usize = 5;
 /// Below so many widths of a popover the tools of the lower bar have no room for their names.
-const ROOMY: f32 = 4.0;
+const ROOMY: f32 = 3.125;
 
 type Act = fn(&mut EditorScreen, &mut Context<'_, EditorScreen>);
 
@@ -123,7 +125,9 @@ impl EditorScreen {
     pub(super) fn tools(&self, words: Words, window: &Window, cx: &Context<'_, Self>) -> WindowBar {
         let look = Look::of(cx);
         let reading = self.film.is_none();
-        let roomy = window.viewport_size().width >= look.part.popover_width * ROOMY;
+        let wide = self.column.size.width;
+        let wide = if wide > Pixels::ZERO { wide } else { window.viewport_size().width - look.part.panel_min };
+        let roomy = wide >= look.part.popover_width * ROOMY;
         let tool = |id: &'static str, icon, name: &'static str, run: Act| {
             let run = act(cx, move |screen: &mut Self, _, cx| run(screen, cx));
             let button = Button::new(id, name).tone(Tone::Ghost).disabled(reading).on_click(run);

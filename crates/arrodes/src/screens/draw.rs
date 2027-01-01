@@ -4,6 +4,7 @@
 mod bars;
 mod details;
 mod file;
+mod menu;
 mod panel;
 mod stage;
 
@@ -24,7 +25,7 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AppContext, Bounds, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, Subscription,
-    Window,
+    Task, Window,
 };
 use kurbo::{Rect, Vec2};
 
@@ -32,6 +33,7 @@ use super::ink::Inks;
 use super::place::View;
 use super::support::{is_typing, keep_out, to_image};
 use super::tools::{Drawn, Open};
+use crate::studio::safety::{Safety, SOON};
 use crate::studio::Studio;
 
 /// How far the view goes: a quarter of the real size up to four times of it.
@@ -118,6 +120,8 @@ pub struct DrawScreen {
     drag: Option<Drag>,
     words: Option<Words>,
     open: Option<Open>,
+    /// Where the right button was pressed on a mark: its menu stands there.
+    asked_at: Option<Point<Pixels>>,
     /// The frame that is being pulled before it is agreed to, and its fixed shape.
     crop: Option<Rect>,
     /// The picture of a sheet that is cropped, and not the sheet.
@@ -144,6 +148,9 @@ pub struct DrawScreen {
     /// Something was changed since it was saved, or handed over from the desktop, and whether the person was told.
     changed: bool,
     warned: bool,
+    /// Keeps a copy for the case that the app is cut off.
+    safety: Safety,
+    keeping: Option<Task<()>>,
     focus: FocusHandle,
 }
 
@@ -191,6 +198,7 @@ impl Drawn for DrawScreen {
     fn touched(&mut self, cx: &mut Context<'_, Self>) {
         (self.changed, self.warned) = (true, false);
         self.file.changes += 1;
+        self.keep_safe(cx);
         self.keep_hand(cx);
         self.follow();
         cx.notify();
@@ -243,6 +251,14 @@ impl DrawScreen {
         }
         cx.observe_window_activation(window, |screen, window, _| screen.was_away |= !window.is_window_active())
             .detach();
+        let safety = studio.read(cx).safety();
+        cx.on_release(|screen, cx| {
+            let safety = screen.safety.clone();
+            if !screen.studio.read(cx).ends() {
+                cx.background_executor().spawn(async move { safety.forget(true) }).detach();
+            }
+        })
+        .detach();
         let ground = work.ground_picture();
         let mut screen = Self {
             studio,
@@ -263,6 +279,7 @@ impl DrawScreen {
             drag: None,
             words: None,
             open: None,
+            asked_at: None,
             crop: None,
             crop_of: None,
             ratio: 0,
@@ -281,11 +298,45 @@ impl DrawScreen {
             file: file::FileOf::default(),
             changed: false,
             warned: false,
+            safety,
+            keeping: None,
             focus,
             work,
         };
         screen.follow();
         screen
+    }
+
+    /// A copy is made soon, and again for as long as something changes meanwhile.
+    fn keep_safe(&mut self, cx: &mut Context<'_, Self>) {
+        if self.keeping.is_some() {
+            return;
+        }
+        self.keeping = Some(cx.spawn(async move |screen, cx| loop {
+            cx.background_executor().timer(SOON).await;
+            let now = screen.update(cx, |screen: &mut Self, _| {
+                let wanted = screen.changed.then(|| (screen.safety.clone(), screen.work.clone(), screen.file.changes));
+                if wanted.is_none() {
+                    screen.keeping = None;
+                }
+                wanted
+            });
+            let Ok(Some((safety, work, changes))) = now else { return };
+            let kept = cx.background_executor().spawn(async move { safety.keep(&work) }).await;
+            if let Err(error) = kept {
+                tracing::warn!("no copy of the drawing is kept: {error}");
+            }
+            let again = screen.update(cx, |screen: &mut Self, _| {
+                let again = screen.file.changes != changes;
+                if !again {
+                    screen.keeping = None;
+                }
+                again
+            });
+            if !matches!(again, Ok(true)) {
+                return;
+            }
+        }));
     }
 
     /// The next picture is drawn on in the same way.
@@ -478,7 +529,7 @@ impl DrawScreen {
         cx.notify();
     }
 
-    /// Over the desktop there is nothing to scroll, so the wheel makes the line thicker or thinner, and words larger or smaller.
+    /// The brackets do it everywhere. Over the desktop there is nothing to scroll, so the wheel makes the line thicker or thinner, and words larger or smaller.
     fn thicken(&mut self, by: f64, cx: &mut Context<'_, Self>) {
         let hand = &self.work.hand;
         let worded = match hand.sheet.only_chosen() {
@@ -501,7 +552,7 @@ impl DrawScreen {
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         // the panel about a mark stays for the next one; what is open below the bar goes
         self.open = self.open.filter(|open| *open == Open::More && self.has_file());
-        self.file.menu = false;
+        (self.file.menu, self.asked_at) = (false, None);
         window.focus(&self.focus, cx);
         self.words = None;
         let at = self.at(event.position);
@@ -582,7 +633,7 @@ impl DrawScreen {
             if !self.work.hand.sheet.chosen().contains(&id) {
                 self.work.hand.sheet.choose([id]);
             }
-            self.open = Some(Open::More);
+            self.asked_at = Some(event.position);
             cx.notify();
         }
     }
@@ -835,6 +886,10 @@ impl DrawScreen {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.asked_at.take().is_some() {
+            cx.notify();
+            return;
+        }
         let writer = self.writer.clone();
         if self.file.is_asking() {
             self.give_question_up(window, cx);
@@ -929,6 +984,8 @@ impl DrawScreen {
             (true, "=" | "+") => self.zoom_by(0.25, cx),
             (true, "-") => self.zoom_by(-0.25, cx),
             (false, "f11") if self.place == Place::Window => window.toggle_fullscreen(),
+            (false, "[") => self.thicken(-1.0, cx),
+            (false, "]") => self.thicken(1.0, cx),
             (false, "space") => self.space = true,
             (false, "delete" | "backspace") => self.change_sheet(|work| work.hand.sheet.remove_chosen(), cx),
             (false, "enter") if self.crop.is_some() => self.agree_crop(cx),

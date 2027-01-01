@@ -14,7 +14,7 @@ use arrodes_core::project::{Event, Happening, CAMERA, EVENTS, MICROPHONE, SYSTEM
 use arrodes_core::typed::{Press, Typed};
 use windows::core::Result;
 
-use crate::encoder::{SoundFile, VideoWriter};
+use crate::encoder::{SoundFile, VideoWriter, BYTES_PER_SECOND};
 use crate::media::Layout;
 use crate::record::{Format, TICKS_PER_SECOND};
 
@@ -55,6 +55,8 @@ pub struct Tracks {
     now: Arc<AtomicI64>,
     folder: PathBuf,
     pointer: Option<(i32, i32)>,
+    /// How many bytes of sound the recording has so far, heard or not.
+    sounded: u64,
 }
 
 impl Tracks {
@@ -70,6 +72,7 @@ impl Tracks {
             now: Arc::new(AtomicI64::new(-1)),
             folder: folder.to_owned(),
             pointer: None,
+            sounded: 0,
         })
     }
 
@@ -78,12 +81,32 @@ impl Tracks {
         self.now.store(now.unwrap_or(-1), Ordering::Relaxed);
     }
 
+    /// What is switched on now has a part from here on, with silence until now.
+    pub fn hear(&mut self, microphone: bool, system: bool) -> Result<()> {
+        for (wanted, file, name) in [(microphone, &mut self.microphone, MICROPHONE), (system, &mut self.system, SYSTEM)]
+        {
+            if !wanted || file.is_some() {
+                continue;
+            }
+            let mut begun = SoundFile::new(&self.folder.join(name))?;
+            let (silence, mut left) = (vec![0; usize::try_from(BYTES_PER_SECOND).unwrap_or_default()], self.sounded);
+            while left > 0 {
+                let piece = left.min(BYTES_PER_SECOND);
+                begun.write(&silence[..usize::try_from(piece).unwrap_or_default()])?;
+                left -= piece;
+            }
+            *file = Some(begun);
+        }
+        Ok(())
+    }
+
     pub fn sound(&mut self, microphone: &[u8], system: &[u8]) -> Result<()> {
         for (file, bytes) in [(&mut self.microphone, microphone), (&mut self.system, system)] {
             if let Some(file) = file {
                 file.write(bytes)?;
             }
         }
+        self.sounded += u64::try_from(system.len()).unwrap_or_default();
         Ok(())
     }
 

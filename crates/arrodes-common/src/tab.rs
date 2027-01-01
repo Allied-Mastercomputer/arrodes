@@ -42,6 +42,9 @@ const ABOUT: u64 = 1024;
 /// More than one piece of video ever has.
 const LARGEST: u64 = 256 * 1024 * 1024;
 
+/// The same for the small picture.
+const LARGEST_LOOK: u64 = 4 * 1024 * 1024;
+
 /// How long the browser may take to send the end of a video.
 const TAB_END: Duration = Duration::from_secs(15);
 
@@ -215,6 +218,11 @@ impl Take for TabTake {
         self.tab.draw(drawing);
     }
 
+    fn look(&self) -> Option<(u64, Arc<Bitmap>)> {
+        let state = self.tab.shared.state();
+        state.look.clone().map(|look| (state.tabs, look))
+    }
+
     fn show_face(&mut self, face: Option<Face>) {
         self.tab.shared.change(|state| state.face = face);
     }
@@ -303,6 +311,10 @@ struct State {
     /// Laid over the pictures by the page too; its place is one in a video as large as `area`.
     face: Option<Face>,
     area: (u32, u32),
+    /// What the tab shows now, made small.
+    look: Option<Arc<Bitmap>>,
+    /// Counts the tabs that were shared one after the other.
+    tabs: u64,
 }
 
 #[derive(Default)]
@@ -447,6 +459,21 @@ impl Desk {
                 self.shared.change(|state| state.size = size);
                 text("", 200)
             }
+            (Method::Post, Some("look")) => {
+                let mut file = Vec::new();
+                let _ = request.as_reader().take(LARGEST_LOOK).read_to_end(&mut file);
+                // it is no news for the page
+                if let Some(look) = read_png(&file) {
+                    self.shared.state().look = Some(Arc::new(look));
+                }
+                text("", 200)
+            }
+            (Method::Post, Some("another")) => {
+                let mut state = self.shared.state();
+                (state.tabs, state.look) = (state.tabs + 1, None);
+                drop(state);
+                text("", 200)
+            }
             (Method::Post, Some("piece")) => match write(&mut request, file) {
                 Ok(()) => text("", 200),
                 Err(error) => {
@@ -559,6 +586,11 @@ fn png(drawing: &Bitmap) -> Option<Vec<u8>> {
     Some(file)
 }
 
+fn read_png(file: &[u8]) -> Option<Bitmap> {
+    let picture = image::load_from_memory_with_format(file, image::ImageFormat::Png).ok()?.into_rgba8();
+    Bitmap::from_rgba(picture.width(), picture.height(), picture.into_raw())
+}
+
 fn picture(file: Vec<u8>) -> Answer {
     let kind = Header::from_bytes("Content-Type", "image/png").ok();
     kind.into_iter().fold(Response::from_data(file), Response::with_header)
@@ -655,6 +687,23 @@ mod tests {
             assert_eq!(tab.finish(Duration::from_secs(10)), None);
             assert!(heard.join().unwrap().ends_with("stop"));
         });
+    }
+
+    #[test]
+    fn a_small_picture_of_the_tab_comes_and_goes_with_it() {
+        let (tab, _) = opened("look");
+        let file = png(&Bitmap::filled(4, 2, [1, 2, 3, 255])).unwrap();
+        let read = read_png(&file).unwrap();
+        assert_eq!((read.width(), read.height(), read.rgba()[..4].to_vec()), (4, 2, vec![3, 2, 1, 255]));
+        assert!(read_png(b"no picture").is_none());
+        ask(&tab, "POST", &at("look"), "no picture");
+        assert!(tab.shared.state().look.is_none());
+        tab.shared.state().look = Some(Arc::new(read));
+        ask(&tab, "POST", &at("another"), "");
+        let state = tab.shared.state();
+        assert_eq!((state.look.is_none(), state.tabs), (true, 1));
+        // the tab asks for it too when it goes
+        drop(state);
     }
 
     #[test]

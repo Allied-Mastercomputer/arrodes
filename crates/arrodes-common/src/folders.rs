@@ -88,6 +88,10 @@ impl LibraryRepository for Folders {
         path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text)).map_err(failed)
     }
 
+    fn make_folder(&self, folder: &Path) -> PortResult<()> {
+        std::fs::create_dir_all(folder).map_err(failed)
+    }
+
     fn read_text(&self, path: &Path) -> PortResult<String> {
         std::fs::read_to_string(path).map_err(failed)
     }

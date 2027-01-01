@@ -7,6 +7,7 @@ mod head;
 mod lanes;
 mod side;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,9 +22,9 @@ use arrodes_core::project::{
 use arrodes_core::timeline::{Caught, Grip, Sight};
 use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use gpui_kit::{
-    div, App, AppContext, AsyncApp, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Styled,
-    Subscription, Task, WeakEntity, Window,
+    canvas, div, App, AppContext, AsyncApp, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    RenderImage, ScrollHandle, Styled, Subscription, Task, WeakEntity, Window,
 };
 use kurbo::Rect;
 
@@ -175,6 +176,11 @@ pub struct EditorScreen {
     /// Where the picture and the timeline are in the window.
     room: Bounds<Pixels>,
     lanes: Bounds<Pixels>,
+    /// The picture, the tools and the rows, left of the panel.
+    column: Bounds<Pixels>,
+    /// How far the rows are scrolled, and the row that has just got something.
+    rows: ScrollHandle,
+    added: Cell<Option<Icon>>,
     /// The piece of the video the timeline shows.
     sight: Sight,
     /// The timeline shows all of the video, however long that becomes.
@@ -245,6 +251,9 @@ impl EditorScreen {
             ratio: 0,
             room: Bounds::default(),
             lanes: Bounds::default(),
+            column: Bounds::default(),
+            rows: ScrollHandle::new(),
+            added: Cell::default(),
             exporting: None,
             into: None,
             sent: false,
@@ -841,6 +850,34 @@ impl Titled for EditorScreen {
     }
 }
 
+impl EditorScreen {
+    /// What is worked on. The panel beside it has the whole height, whatever is on the rows.
+    fn left_column(&self, words: Words, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
+        let screen = cx.weak_entity();
+        let measure = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            let _ = screen.update(cx, |screen: &mut Self, cx| {
+                if screen.column.size != bounds.size {
+                    // the tools and the rows go by it
+                    let screen = cx.weak_entity();
+                    cx.defer(move |cx| drop(screen.update(cx, |_, cx| cx.notify())));
+                }
+                screen.column = bounds;
+            });
+        };
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full())
+            .child(div().flex().flex_1().min_h_0().child(self.stage(cx)))
+            .child(self.tools(words, window, cx))
+            .child(self.timeline(words, window, cx))
+    }
+}
+
 impl Render for EditorScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         for old in self.gone.drain(..) {
@@ -863,9 +900,7 @@ impl Render for EditorScreen {
             let panel = self.side_panel(words, cx);
             frame
                 .child(self.head(words, cx))
-                .child(div().flex().flex_1().min_h_0().child(self.stage(cx)).child(panel))
-                .child(self.tools(words, window, cx))
-                .child(self.timeline(words, window, cx))
+                .child(div().flex().flex_1().min_h_0().child(self.left_column(words, window, cx)).child(panel))
         };
         let screen = cx.weak_entity();
         let (moves, ends) = (screen.clone(), screen);

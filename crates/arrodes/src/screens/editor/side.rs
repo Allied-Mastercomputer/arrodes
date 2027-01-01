@@ -312,9 +312,11 @@ impl EditorScreen {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "some hundred milliseconds")]
         let set = move |edit: &mut Edit, to: f32| edit.zooms[i].way = unslid(to, ways).round() as u64;
         rows.push(Self::slider("way", words.smoothness(), format!("{seconds:.1} s"), slid(way, ways), set, cx));
-        if follows {
-            rows.push(Self::press("zoom-clicks", Icon::Click, words.zoom_at_clicks(), Self::zoom_at_clicks, cx));
-        }
+        let (pressed, make) = (self.knows_presses(), act(cx, |screen: &mut Self, _, cx| screen.zoom_at_clicks(cx)));
+        let all = Button::new("zoom-clicks", words.zoom_at_clicks()).tone(Tone::Secondary).icon(Icon::Click);
+        let all = all.disabled(!pressed).on_click(make);
+        let column = div().flex().flex_col().gap(Look::of(cx).density.inline_gap).child(all);
+        rows.push(column.children((!pressed).then(|| hint(words.nobody_clicked(), cx))).into_any_element());
         rows
     }
 
@@ -525,6 +527,7 @@ impl EditorScreen {
     }
 
     pub(super) fn add_zoom(&mut self, cx: &mut Context<'_, Self>) {
+        self.added.set(Some(Icon::Zoom));
         let Some(film) = &self.film else { return };
         let others: Vec<Stretch> = film.project.edit.zooms.iter().map(|zoom| zoom.when).collect();
         let chosen = match self.room_for(&others) {
@@ -539,6 +542,7 @@ impl EditorScreen {
 
     /// In the middle of the picture, to be dragged to where it is needed.
     pub(super) fn add_veil(&mut self, cx: &mut Context<'_, Self>) {
+        self.added.set(Some(Icon::Blur));
         let Ok(when) = self.room_for(&[]) else { return };
         let name = self.studio.read(cx).words().hidden_place().to_owned();
         let veil = Veil { name, when, look: VeilLook::default(), left: 0.35, top: 0.4, width: 0.3, height: 0.2 };
@@ -548,6 +552,7 @@ impl EditorScreen {
     }
 
     pub(super) fn add_text(&mut self, cx: &mut Context<'_, Self>) {
+        self.added.set(Some(Icon::Text));
         let Ok(when) = self.room_for(&[]) else { return };
         let text = self.studio.read(cx).words().text().to_owned();
         let caption = Caption { when, text, middle: (0.5, 0.15), size: Caption::SIZES[1], colour: colours()[0].0 };
@@ -561,6 +566,10 @@ impl EditorScreen {
         let Some(film) = &self.film else { return };
         let presses = film.events.iter().filter(|e| matches!(e.what, Happening::Press { .. })).map(|event| event.at);
         let zooms = at_every_click(presses, film.project.length);
+        // those that are there stay when nothing was pressed
+        if zooms.is_empty() {
+            return;
+        }
         self.change(|edit| edit.zooms = zooms, cx);
         self.choose_none(cx);
     }

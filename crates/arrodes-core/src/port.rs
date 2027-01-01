@@ -152,6 +152,8 @@ pub struct Extras {
     pub webcam: bool,
     /// A ring around the pointer, all the time.
     pub halo: bool,
+    /// The pointer itself. Where the system draws it, it stays as it was when the recording began.
+    pub pointer: bool,
 }
 
 /// What to record.
@@ -215,6 +217,10 @@ pub trait Take: Send {
     fn change_microphone(&mut self, _: Option<String>) {}
     /// Goes on with so many pictures a second.
     fn change_rate(&mut self, _: u32) {}
+    /// A small picture of what is recorded now, when it is not seen on the screen, and the number of the source it comes from.
+    fn look(&self) -> Option<(u64, Arc<Bitmap>)> {
+        None
+    }
     /// How it is doing. It is asked often and answers at once.
     fn health(&self) -> Health;
     fn finish(self: Box<Self>) -> PortResult<Report>;

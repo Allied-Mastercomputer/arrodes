@@ -7,8 +7,8 @@ use allied_gpui::{
 use arrodes_core::project::{Edit, Happening, Stretch};
 use arrodes_core::timeline::{catch, drag, parting, stacks, step, Caught, Grip, Room, CLOSEST};
 use gpui_kit::{
-    canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Pixels, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage, Window,
+    canvas, div, img, prelude::FluentBuilder, AnyElement, App, Bounds, Context, Div, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Pixels, Point, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 
 use super::{Carried, Chosen, EditorScreen, Group, Hold};
@@ -17,12 +17,12 @@ use crate::words::Words;
 
 /// So long keys and clicks are shown on the timeline, in milliseconds.
 const SHOWN: u64 = 1200;
-/// So many rows under the recording have room without scrolling.
-const ROWS: f32 = 4.0;
 /// So many small pictures stand along the recording.
 const PICTURES: u64 = 12;
-/// The timeline never takes more of the window than this.
-const MOST: f32 = 0.45;
+/// The timeline never takes more of what is below the head than this.
+const MOST: f32 = 0.46;
+/// So many rows under the recording have room without scrolling: as many as a usual recording has.
+const ROWS: f32 = 5.0;
 /// The steps between two times over the rows, in milliseconds; the first that leaves room for the words is taken.
 const TICKS: [u64; 14] =
     [100, 200, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000];
@@ -565,13 +565,47 @@ impl EditorScreen {
         }
     }
 
-    /// As high as the recording and some rows, whatever is on them: what is added finds its place without moving the picture and the
-    /// tools away from the hand.
-    fn lanes_height(window: &Window, cx: &App) -> Pixels {
+    /// The same whatever is on the rows: what is added finds its place without moving the picture and the tools away from the hand.
+    fn lanes_height(&self, window: &Window, cx: &App) -> Pixels {
         let look = Look::of(cx);
         let (d, part) = (&look.density, &look.part);
+        let below = if self.column.size.height > Pixels::ZERO {
+            self.column.size.height
+        } else {
+            window.viewport_size().height
+        };
         let rows = d.control_lg + part.timeline_clip + part.timeline_row * ROWS + d.inline_gap * (ROWS + 1.0);
-        rows.min(window.viewport_size().height * MOST)
+        rows.min(below * MOST - d.panel_padding * 2.0)
+    }
+
+    /// Scrolls to the row in which something was just put, when it is not seen.
+    fn show_row(&self, rows: &[Icon], window: &Window, cx: &App) {
+        let Some(wanted) = self.added.take() else { return };
+        // the first one is that of the recording, which is higher
+        let Some(index) = rows.iter().position(|icon| *icon == wanted).filter(|index| *index > 0) else { return };
+        let look = Look::of(cx);
+        let (gap, row) = (look.density.inline_gap, look.part.timeline_row);
+        #[allow(clippy::cast_precision_loss, reason = "a few rows")]
+        let above = (index - 1) as f32;
+        let top = look.density.control_lg + look.part.timeline_clip + gap * 2.0 + (row + gap) * above;
+        let (height, at) = (self.lanes_height(window, cx), self.rows.offset());
+        if top + row > height - at.y {
+            self.rows.set_offset(Point::new(at.x, height - top - row));
+        } else if top < -at.y {
+            self.rows.set_offset(Point::new(at.x, -top));
+        }
+    }
+
+    /// What stands on the row of the zooms while there is none. Where the clicks are known, all of them can be made at once.
+    fn zoom_offer(&self, words: Words, cx: &Context<'_, Self>) -> Div {
+        let gap = Look::of(cx).density.row_gap;
+        let offer = div().absolute().size_full().flex().items_center().justify_center().gap(gap);
+        if !self.knows_presses() {
+            return offer.child(hint(words.press_zoom(), cx));
+        }
+        let make = act(cx, |screen: &mut Self, _, cx| screen.zoom_at_clicks(cx));
+        let all = Button::new("zoom-clicks", words.zoom_at_clicks()).icon(Icon::Click).tone(Tone::Ghost);
+        offer.child(hint(words.closer_at_clicks(), cx)).child(all.on_click(make))
     }
 
     pub(super) fn timeline(&self, words: Words, window: &Window, cx: &Context<'_, Self>) -> WindowPanel {
@@ -584,15 +618,19 @@ impl EditorScreen {
                 (Icon::VideoCamera, words.webcam()),
                 (Icon::Microphone, words.microphone()),
             ];
-            return panel
-                .children(rows.map(|(icon, name)| TimelineRow::new(icon, name).child(Skeleton::new().calm(calm))));
+            let rows = rows.map(|(icon, name)| TimelineRow::new(icon, name).child(Skeleton::new().calm(calm)));
+            let column = div().flex().flex_col().gap(Look::of(cx).density.section_gap).children(rows);
+            // as high as it will be, so that nothing jumps when the video is read
+            return panel.child(column.h(self.lanes_height(window, cx)).overflow_hidden());
         };
         let edit = &film.project.edit;
         let mut rows =
             vec![TimelineRow::new(Icon::Screen, words.monitor()).tall().children(self.clips(film, words, cx))];
-        // a row with nothing on it would only take the room of the picture
+        let mut order = vec![Icon::Screen];
+        // a row with nothing on it would only take the room of the others
         let mut row = |icon, name: &'static str, blocks: Vec<TimelineBlock>| {
             if !blocks.is_empty() {
+                order.push(icon);
                 rows.push(TimelineRow::new(icon, name).children(blocks));
             }
         };
@@ -611,25 +649,11 @@ impl EditorScreen {
         row(Icon::Blur, words.hidden(), self.blocks(edit, (Icon::Blur, NoteTone::Danger), veils, cx));
         let texts = edit.texts.iter().enumerate().map(|(i, text)| (text.when, text.text.clone(), Chosen::Text(i)));
         row(Icon::Text, words.text(), self.blocks(edit, (Icon::Text, NoteTone::Info), texts, cx));
-        if edit.zooms.is_empty() && film.events.iter().any(|event| matches!(event.what, Happening::Press { .. })) {
-            // the clicks are known, so all zooms can be made at once
-            let make = act(cx, |screen: &mut Self, _, cx| screen.zoom_at_clicks(cx));
-            let offer = div()
-                .absolute()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(Look::of(cx).density.row_gap)
-                .child(hint(words.closer_at_clicks(), cx))
-                .child(
-                    Button::new("zoom-clicks", words.zoom_at_clicks())
-                        .icon(Icon::Click)
-                        .tone(Tone::Ghost)
-                        .on_click(make),
-                );
-            rows.insert(1, TimelineRow::new(Icon::Zoom, words.zoom()).child(offer));
+        if edit.zooms.is_empty() {
+            order.insert(1, Icon::Zoom);
+            rows.insert(1, TimelineRow::new(Icon::Zoom, words.zoom()).child(self.zoom_offer(words, cx)));
         }
+        self.show_row(&order, window, cx);
         let plain = film.project.source.is_some();
         let system = if plain { words.sound() } else { words.system_short() };
         for (icon, name, levels, volume) in [
@@ -664,7 +688,8 @@ impl EditorScreen {
             div()
                 .id("lanes")
                 .on_scroll(cx.listener(|screen: &mut Self, event, window, cx| screen.wheel(event, window, cx)))
-                .h(Self::lanes_height(window, cx))
+                .track_scroll(&self.rows)
+                .h(self.lanes_height(window, cx))
                 .overflow_y_scroll()
                 .pr(Look::of(cx).density.inset)
                 .child(content),

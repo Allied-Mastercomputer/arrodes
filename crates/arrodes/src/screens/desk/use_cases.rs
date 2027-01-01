@@ -8,7 +8,7 @@ use arrodes_core::port::Call;
 use arrodes_core::ring::{Beck, RingDeed, RingKey};
 use arrodes_core::settings::{AfterPicture, Held, Source};
 use arrodes_core::steps::Action;
-use gpui_kit::TestAppContext;
+use gpui_kit::{Modifiers, TestAppContext};
 
 use super::user::User;
 use super::*;
@@ -2907,7 +2907,6 @@ fn the_tools_of_a_video_stand_still(cx: &mut TestAppContext) {
         assert_eq!(user.finds(Slot::Editor, "Split").unwrap(), before, "after {tool}");
     }
 }
-
 /// The keys stand in the middle of the region, also after its edge was pulled.
 #[gpui_kit::test]
 fn the_pressed_keys_follow_the_region(cx: &mut TestAppContext) {
@@ -2927,7 +2926,7 @@ fn the_pressed_keys_follow_the_region(cx: &mut TestAppContext) {
     let frame = user.desk.read_with(user.cx, |desk, _| desk.windows[&Slot::Frame]);
     let view = crate::screens::place::View::of_monitor(&MONITOR, (0, 0));
     let (from, to) = (view.to_window((1200.0, 400.0)), view.to_window((800.0, 400.0)));
-    let (left, none) = (gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+    let (left, none) = (gpui_kit::MouseButton::Left, Modifiers::default());
     let mut window = gpui_kit::VisualTestContext::from_window(frame, user.cx);
     window.simulate_mouse_down(from, left, none);
     window.simulate_mouse_move(to, left, none);
@@ -3131,7 +3130,7 @@ fn files_are_chosen_as_in_a_folder(cx: &mut TestAppContext) {
     assert_eq!(chosen(&mut user), ["two"]);
     user.presses(Slot::Home, "two");
     assert_eq!(chosen(&mut user), ["two"], "a second press does not let go of it");
-    user.presses_with(Slot::Home, "one", gpui_kit::Modifiers::control());
+    user.presses_with(Slot::Home, "one", Modifiers::control());
     assert_eq!(chosen(&mut user).len(), 2);
     user.types(Slot::Home, "home");
     let first = chosen(&mut user);
@@ -3140,7 +3139,7 @@ fn files_are_chosen_as_in_a_folder(cx: &mut TestAppContext) {
     assert!(first.len() == 1 && second.len() == 1 && first != second);
     user.types(Slot::Home, "home");
     let last = ["one", "two", "three"].into_iter().find(|name| ![&first[0], &second[0]].contains(&&(*name).to_owned()));
-    user.presses_with(Slot::Home, last.unwrap(), gpui_kit::Modifiers::shift());
+    user.presses_with(Slot::Home, last.unwrap(), Modifiers::shift());
     assert_eq!(chosen(&mut user).len(), 3);
     // what went to the bin comes back with the usual keys
     user.types(Slot::Home, "home");
@@ -4053,4 +4052,154 @@ fn the_parts_of_a_video_change_places(cx: &mut TestAppContext) {
     assert_ne!(begins(&mut user), short_first, "the two have changed places");
     user.presses(Slot::Editor, "Undo");
     assert_eq!(begins(&mut user), short_first);
+}
+
+/// Shift holds a square, and with Space the region that is drawn goes along with the pointer.
+#[gpui_kit::test]
+fn a_region_is_held_square_and_moved_while_it_is_drawn(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-pick-held", cx, nothing_wrong);
+    user.takes_a_picture();
+    user.draws_with(PICK, (300.0, 200.0), (700.0, 300.0), Modifiers::shift(), None);
+    user.types(Slot::Edit, "enter");
+    user.got(&["copy picture 100x100"]);
+    user.waits(4);
+    user.calls(Call::Deed(Deed::Picture));
+    user.draws_with(PICK, (300.0, 200.0), (700.0, 300.0), Modifiers::default(), Some((720.0, 400.0)));
+    user.types(Slot::Edit, "enter");
+    user.got(&["copy picture 400x100"]);
+}
+
+/// The pointer covers what the picture is about, so it is only in it when that is wanted.
+#[gpui_kit::test]
+fn a_picture_is_without_the_pointer_until_it_is_wanted(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-no-pointer", cx, nothing_wrong);
+    let kept = |user: &mut User<'_>| {
+        let now = settings(user);
+        (now.pointer, now.picture_pointer)
+    };
+    assert_eq!(kept(&mut user), (true, false), "a video shows it");
+    user.presses(Slot::Home, "Take a picture");
+    user.presses(Slot::Home, "pointer");
+    assert_eq!(kept(&mut user), (true, true));
+}
+
+/// The app is killed while something is drawn that nobody saved: it waits in the library the next time.
+#[gpui_kit::test]
+fn what_is_drawn_is_still_there_after_a_crash(cx: &mut TestAppContext) {
+    let name = "uc-killed";
+    let aside = places_left(name).aside;
+    let copies = || {
+        let files = std::fs::read_dir(&aside).map_or_default(|files| files.flatten().collect::<Vec<_>>());
+        files.into_iter().map(|file| file.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()
+    };
+    {
+        let mut user = User::starts(name, cx, nothing_wrong);
+        user.takes_a_picture();
+        user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+        user.types(Slot::Edit, "r");
+        user.drags(Slot::Edit, (350.0, 250.0), (450.0, 350.0));
+        assert!(copies().is_empty(), "not at every stroke");
+        user.waits(6);
+        assert_eq!(copies().len(), 1, "{:?}", copies());
+        assert!(copies()[0].starts_with(".unfinished"), "it is not shown in the library while it is open");
+        // killed: nothing is closed in order
+        user.studio.update(user.cx, |studio, _| studio.finish_leaving());
+    }
+    let mut user = User::starts_in(places_left(name), cx, nothing_wrong);
+    user.settle();
+    let waiting = user.studio.read_with(user.cx, |studio, _| {
+        studio.entries().iter().filter(|entry| arrodes_core::library::is_unsaved(&entry.path)).count()
+    });
+    assert_eq!((waiting, copies().len()), (1, 1), "{:?}", copies());
+}
+
+/// The brackets make a line thinner and thicker.
+#[gpui_kit::test]
+fn the_size_of_a_pen_goes_by_the_brackets(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-brackets", cx, nothing_wrong);
+    user.takes_a_picture();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.types(Slot::Edit, "p");
+    let line = |user: &mut User<'_>| {
+        user.studio.read_with(user.cx, |studio, _| studio.last_hand().map(|hand| hand.next_style().line))
+    };
+    user.types(Slot::Edit, "]");
+    let thick = line(&mut user).unwrap();
+    user.types(Slot::Edit, "[ [");
+    assert!((line(&mut user).unwrap() - (thick - 2.0)).abs() < 0.01);
+}
+
+/// The right button asks what is to be done with a mark.
+#[gpui_kit::test]
+fn a_mark_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-mark-menu", cx, nothing_wrong);
+    user.takes_a_picture();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.types(Slot::Edit, "r");
+    user.drags(Slot::Edit, (350.0, 250.0), (450.0, 350.0));
+    for name in ["One more of it", "Behind the others", "In front of the others", "Copy", "Hold fast"] {
+        user.clicks_right(Slot::Edit, (350.0, 300.0));
+        assert!(user.can_press(Slot::Edit, name), "{name}");
+        user.types(Slot::Edit, "escape");
+    }
+    user.sees(&["Edit", "Home"]);
+    user.clicks_right(Slot::Edit, (350.0, 300.0));
+    user.presses(Slot::Edit, "Hold fast");
+    user.clicks_right(Slot::Edit, (350.0, 300.0));
+    assert!(!user.can_press(Slot::Edit, "Hold fast"), "it is not found by the mouse any more");
+}
+
+/// The folders of the app are opened from the settings; one that was never used is made.
+#[gpui_kit::test]
+fn a_folder_opens_from_the_settings(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-open-folder", cx, nothing_wrong);
+    user.presses(Slot::Home, "Settings");
+    user.presses(Slot::Home, "Files");
+    user.presses(Slot::Home, "open-videos");
+    user.presses(Slot::Home, "open-pictures");
+    user.presses(Slot::Home, "Open");
+    let done = user.machine.did();
+    assert_eq!(done.iter().filter(|done| done.starts_with("show ")).count(), 3, "{done:?}");
+    assert!(user.studio.read_with(user.cx, |studio, _| studio.video_folder().is_dir()));
+}
+
+/// The sound of the machine is switched while it records, from the bar.
+#[gpui_kit::test]
+fn the_sound_of_the_machine_is_switched_while_it_records(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-sound-on-the-way", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    let before = settings(&mut user).system_sound;
+    user.presses(Slot::Bar, "System sound");
+    assert_ne!(settings(&mut user).system_sound, before);
+}
+
+/// Zooms at every click are offered where somebody clicked; elsewhere the button says why it does nothing.
+#[gpui_kit::test]
+fn zooms_come_at_every_click_when_there_are_any(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-clicks", cx, nothing_wrong);
+    user.settings(|settings| (settings.halo, settings.clicks) = (true, false));
+    records_to_edit(&mut user);
+    user.presses(Slot::Editor, "Zoom");
+    let folder = user.studio.read_with(user.cx, |studio, _| {
+        studio.entries().iter().find(|entry| entry.kind == Kind::Project).unwrap().path.clone()
+    });
+    let project = || {
+        let text = std::fs::read_to_string(arrodes_core::project::Project::file(&folder)).unwrap();
+        arrodes_core::project::Project::from_text(&text).unwrap()
+    };
+    user.waits(2);
+    assert!(project().edit.halo && !project().edit.clicks, "it begins as the settings say");
+    user.presses(Slot::Editor, "window-close");
+    let click = arrodes_core::project::Event { at: 3000, what: arrodes_core::project::Happening::Press { x: 9, y: 9 } };
+    std::fs::write(folder.join(arrodes_core::project::EVENTS), arrodes_core::project::Event::write_all(&[click]))
+        .unwrap();
+    user.desk.update(user.cx, |desk, cx| desk.open_file(Kind::Project, folder.clone(), cx));
+    user.settle();
+    user.presses(Slot::Editor, "Zoom");
+    user.presses(Slot::Editor, "Zoom at every click");
+    user.waits(2);
+    let zooms = project().edit.zooms;
+    assert!(zooms.len() == 1 && zooms[0].when.from > 1000, "{zooms:?}");
 }

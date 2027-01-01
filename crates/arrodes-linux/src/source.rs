@@ -92,7 +92,7 @@ impl Source {
     }
 
     /// The newest picture in the size of the video, and where the pointer is in it. What no stream shows is black.
-    pub fn picture(&self) -> Option<(Bitmap, Option<(i32, i32)>)> {
+    pub fn picture(&self, shows_arrow: bool) -> Option<(Bitmap, Option<(i32, i32)>)> {
         let mut whole = None;
         let mut pointer = None;
         for view in &self.views {
@@ -104,7 +104,7 @@ impl Source {
         let mut whole = whole?;
         // the pointer is laid over all of them: near an edge it reaches from one screen into the next
         let place = pointer.map(|(place, arrow)| {
-            if let Some(arrow) = arrow {
+            if let Some(arrow) = arrow.filter(|_| shows_arrow) {
                 lay(&mut whole, &arrow.picture, place.0 - arrow.tip.0, place.1 - arrow.tip.1);
             }
             place

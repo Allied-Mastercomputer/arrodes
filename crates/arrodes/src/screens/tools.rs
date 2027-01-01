@@ -601,19 +601,22 @@ fn more<T: Drawn>(view: &T, words: Words, cx: &Context<'_, T>) -> Option<Menu> {
         menu.child(MenuSeparator)
             .child(entry("front", words.in_front(), Icon::BringToFront, |hand| hand.sheet.order_chosen(true)))
             .child(entry("behind", words.behind(), Icon::SendToBack, |hand| hand.sheet.order_chosen(false)))
-            .child(entry("fast", words.hold_fast(), Icon::Lock, |hand| {
-                hand.sheet.change_chosen(|mark| {
-                    let mut mark = mark.clone();
-                    mark.fast = true;
-                    mark
-                });
-                hand.sheet.choose([]);
-            }))
+            .child(entry("fast", words.hold_fast(), Icon::Lock, hold_fast))
             .child(MenuSeparator)
             .child(
                 entry("remove", words.remove(), Icon::Trash, |hand| hand.sheet.remove_chosen()).danger().keys(["Del"]),
             ),
     )
+}
+
+/// What is chosen cannot be moved by mistake any more, and the mouse does not find it.
+pub fn hold_fast(hand: &mut Hand) {
+    hand.sheet.change_chosen(|mark| {
+        let mut mark = mark.clone();
+        mark.fast = true;
+        mark
+    });
+    hand.sheet.choose([]);
 }
 
 /// Every colour that is offered. One row of them is wider than a card or a panel, so there are two.

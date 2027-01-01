@@ -16,6 +16,7 @@ use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 
 use crate::typing::{self, Typing, Wanted};
 
@@ -112,7 +113,7 @@ impl WindowsShell {
     }
 
     fn show_icon(&self) {
-        if let (Some((tray, _)), Ok(icon)) = (&self.tray, icon(self.state != TrayState::Waiting, self.bar.0)) {
+        if let (Some((tray, _)), Ok(icon)) = (&self.tray, icon(self.state, self.bar.0)) {
             let _ = tray.set_icon(Some(icon));
         }
     }
@@ -205,7 +206,7 @@ impl Shell for WindowsShell {
             .with_tooltip("Arrodes")
             .with_menu(Box::new(menus.of(self.state)))
             .with_menu_on_left_click(false)
-            .with_icon(icon(self.state != TrayState::Waiting, self.bar.0)?)
+            .with_icon(icon(self.state, self.bar.0)?)
             .build()
             .map_err(|e| PortError::failed("tray", e))?;
         self.tray = Some((tray, menus));
@@ -312,8 +313,10 @@ fn follow_dark_menus() {
 }
 
 /// The picture for the bar the tray is on now.
-fn icon(recording: bool, bar: Bar) -> PortResult<Icon> {
-    let picture = tray::picture(recording, bar)?;
+fn icon(state: TrayState, bar: Bar) -> PortResult<Icon> {
+    // SAFETY: the call only reads.
+    let side = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    let picture = tray::picture(state, bar, side.unsigned_abs())?;
     let (width, height) = picture.dimensions();
     Icon::from_rgba(picture.into_raw(), width, height).map_err(|e| PortError::failed("tray", e))
 }

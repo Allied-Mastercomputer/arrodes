@@ -35,6 +35,8 @@ const FRAMES: usize = 3;
 const SOUNDS: usize = 500;
 /// Bytes of one moment of sound: 16 bits for each channel.
 const BLOCK: u32 = CHANNELS * 2;
+/// Sound takes so much before it is made smaller.
+pub const BYTES_PER_SECOND: u64 = (RATE * BLOCK) as u64;
 /// Windows counts time in steps of 100 nanoseconds.
 const TICKS_PER_SECOND: u64 = 10_000_000;
 /// One of the few rates the encoder of Windows takes: 96 kbit.

@@ -302,8 +302,18 @@ impl PreferencesScreen {
             .detach();
         });
         let button = Button::new(id, words.change_it()).tone(Tone::Secondary).size(ButtonSize::Small).on_click(choose);
-        OptionRow::new(label, div().debug_selector(|| id.to_owned()).child(button))
-            .path(now.to_string_lossy().into_owned())
+        let (place, shown) = (now.to_owned(), if id == "videos" { "open-videos" } else { "open-pictures" });
+        let open = act(cx, move |screen: &mut Self, _, cx| {
+            screen.studio.update(cx, |studio, cx| studio.open_folder(&place, cx));
+        });
+        let open = Button::new(shown, words.open_it()).tone(Tone::Ghost).size(ButtonSize::Small).on_click(open);
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(Look::of(cx).density.inline_gap)
+            .child(div().debug_selector(|| shown.to_owned()).child(open))
+            .child(div().debug_selector(|| id.to_owned()).child(button));
+        OptionRow::new(label, buttons).path(now.to_string_lossy().into_owned())
     }
 
     /// A row with a switch.

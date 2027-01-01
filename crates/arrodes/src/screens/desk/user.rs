@@ -420,11 +420,42 @@ impl<'a> User<'a> {
         self.settle();
     }
 
+    /// Draws from one place to another and holds what is pressed meanwhile; `between` happens before the button goes up.
+    #[track_caller]
+    pub fn draws_with(
+        &mut self,
+        slot: Slot,
+        from: (f32, f32),
+        to: (f32, f32),
+        keys: Modifiers,
+        space: Option<(f32, f32)>,
+    ) {
+        let view = View::of_monitor(&MONITOR, (0, 0));
+        let (from, to, window) = (view.to_window(from), view.to_window(to), self.window(slot));
+        let cx = &mut VisualTestContext::from_window(window, self.cx);
+        cx.simulate_mouse_move(from, None, keys);
+        cx.simulate_mouse_down(from, MouseButton::Left, keys);
+        cx.simulate_mouse_move(to, MouseButton::Left, keys);
+        let mut last = to;
+        if let Some(carried) = space {
+            cx.simulate_event(gpui_kit::KeyDownEvent {
+                keystroke: gpui_kit::Keystroke::parse("space").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            last = view.to_window(carried);
+            cx.simulate_mouse_move(last, MouseButton::Left, keys);
+        }
+        cx.simulate_mouse_up(last, MouseButton::Left, keys);
+        self.settle();
+    }
+
     #[track_caller]
     pub fn clicks_right(&mut self, slot: Slot, place: (f32, f32)) {
         let (window, at) = (self.window(slot), View::of_monitor(&MONITOR, (0, 0)).to_window(place));
         let mut cx = VisualTestContext::from_window(window, self.cx);
         cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
         self.settle();
     }
 

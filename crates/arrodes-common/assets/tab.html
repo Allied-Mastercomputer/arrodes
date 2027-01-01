@@ -151,12 +151,24 @@ wait();
 // over the page, or when the window is pulled, and a video has one size from its first picture on: with another one the rest of it
 // cannot be read. Nothing here waits for a timer alone: those are slowed down while the page is not seen.
 const STEADY = 500;
-const painter = (first, sized) => {
+// How often the app gets to see what the tab shows, in milliseconds.
+const LOOK = 700;
+const painter = (first, sized, look) => {
   let from = new MediaStreamTrackProcessor({ track: first }).readable.getReader();
   const made = new MediaStreamTrackGenerator({ kind: "video" });
   const to = made.writable.getWriter();
   const canvas = new OffscreenCanvas(1, 1), pen = canvas.getContext("2d", { alpha: false });
   let drawing = null, face = null, last = null, came = 0, size = "", sent = -1, putAt = 0, shift = 0, work = Promise.resolve();
+  // a small picture for the app, which cannot see a tab that is behind another one
+  const small = new OffscreenCanvas(480, 270), thumb = small.getContext("2d", { alpha: false });
+  let lookedAt = -LOOK, lookedFor = null, looks = false;
+  const glance = (frame) => {
+    if (looks || lookedFor === came || performance.now() - lookedAt < LOOK) return;
+    (lookedAt = performance.now(), lookedFor = came, looks = true);
+    small.height = Math.max(1, Math.round(small.width * frame.displayHeight / frame.displayWidth));
+    thumb.drawImage(frame, 0, 0, small.width, small.height);
+    small.convertToBlob({ type: "image/png" }).then(look).catch(() => {}).then(() => { looks = false });
+  };
   let whole = null, changed = 0, timer = 0, found;
   const ready = new Promise((done) => { found = done });
   // the size is that of the tab once it stood still for a moment; both sides are even, as the video wants them
@@ -171,6 +183,7 @@ const painter = (first, sized) => {
   });
   const put = async (frame, at) => {
     if (!whole) return;
+    glance(frame);
     const timestamp = Math.max(sent + 1, Math.round(at));
     const { width, height } = whole, wide = frame.displayWidth, high = frame.displayHeight;
     let out;
@@ -292,7 +305,7 @@ const record = async (tab) => {
   let [track] = tab.getVideoTracks();
   let paint = null;
   try {
-    paint = painter(track, (size) => post("size", size + " draws"));
+    paint = painter(track, (size) => post("size", size + " draws"), (picture) => post("look", picture));
   } catch {
     // this browser cannot do it: the tab is recorded without drawings
   }
@@ -380,6 +393,7 @@ const record = async (tab) => {
     track.onended = null;
     [track] = tab.getVideoTracks();
     track.onended = end;
+    await post("another").catch(() => {});
     paint.change(track);
     system?.disconnect();
     system = tab.getAudioTracks().length ? tap(new MediaStream(tab.getAudioTracks())) : null;

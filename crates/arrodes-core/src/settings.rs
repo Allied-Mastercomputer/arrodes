@@ -549,7 +549,10 @@ pub struct Settings {
     pub system_sound: bool,
     pub keys: bool,
     pub clicks: bool,
+    /// In videos.
     pub pointer: bool,
+    /// The same in pictures, where it mostly covers something.
+    pub picture_pointer: bool,
     pub webcam: bool,
     /// Seconds before a picture is taken, for menus that close when the pointer leaves.
     pub delay: u64,
@@ -609,6 +612,9 @@ pub struct Settings {
     pub took_print_screen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_region: Option<Region>,
+    /// Where the content of the main window was when it was closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home_at: Option<Region>,
     /// What was recorded last, to be recorded once more.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_recorded: Option<Region>,
@@ -655,6 +661,7 @@ impl Default for Settings {
             keys: true,
             clicks: true,
             pointer: true,
+            picture_pointer: false,
             webcam: false,
             delay: 0,
             knows_tray: false,
@@ -689,6 +696,7 @@ impl Default for Settings {
             ring: RingSettings::default(),
             took_print_screen: false,
             last_region: None,
+            home_at: None,
             last_recorded: None,
         }
     }
@@ -734,6 +742,7 @@ impl Settings {
             clicks: self.clicks,
             webcam: self.webcam,
             halo: self.halo,
+            pointer: self.pointer,
         }
     }
 

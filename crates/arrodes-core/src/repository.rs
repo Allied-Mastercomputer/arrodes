@@ -14,6 +14,8 @@ pub trait LibraryRepository: Send + Sync {
     fn cut_off(&self, folder: &Path) -> Vec<PathBuf>;
     /// A path that is not taken: `name.kind`, else `name 2.kind` and so on.
     fn free_path(&self, folder: &Path, name: &str, extension: &str) -> PathBuf;
+    /// Makes a folder that is not there yet.
+    fn make_folder(&self, folder: &Path) -> PortResult<()>;
     /// The text of a file.
     fn read_text(&self, path: &Path) -> PortResult<String>;
     /// Writes a text file and the folders above it.

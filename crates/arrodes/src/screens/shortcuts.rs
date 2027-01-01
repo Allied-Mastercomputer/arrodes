@@ -119,6 +119,7 @@ impl Render for ShortcutsScreen {
                     (words.hide_what_is_private(), &["B"]),
                     (words.point_it_out(), &["S"]),
                     (words.crop(), &["C"]),
+                    (words.thickness(), &["[", "]"]),
                     (words.undo(), &["Ctrl", "Z"]),
                     (words.redo(), &["Ctrl", "Y"]),
                     (words.one_more_of_it(), &["Ctrl", "D"]),

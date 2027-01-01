@@ -408,6 +408,7 @@ impl Desk {
                 self.told.update(cx, |told, _| told.folder = true);
             }
             StudioEvent::Notice(Notice::Done(answer)) => self.show_answer(answer, cx),
+            StudioEvent::Notice(Notice::Gone(text)) => self.show_gone(text.clone(), cx),
             StudioEvent::StepsChanged
             | StudioEvent::LibraryChanged
             | StudioEvent::Renamed { .. }
@@ -442,6 +443,17 @@ impl Desk {
                 };
                 toast.show(window, cx);
             });
+        });
+    }
+
+    /// Nothing is broken, so it is no card of its own.
+    fn show_gone(&mut self, text: String, cx: &mut Context<'_, Self>) {
+        let Some(window) = cx.active_window().filter(|window| self.can_toast(*window)) else {
+            self.say(text, cx);
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = cx.update_window(window, |_, window, cx| Toast::failed(text).show(window, cx));
         });
     }
 
@@ -487,7 +499,9 @@ impl Desk {
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     ) {
         let (desk, in_front) = (cx.weak_entity(), options.focus);
+        let kept = self.kept_area(slot, &options, cx);
         let (options, area) = self.here(options, cx);
+        let area = kept.or(area);
         self.open(slot, options, cx, move |window, cx| {
             if let Some(area) = area {
                 let own_windows = desk.read_with(cx, |desk, cx| desk.studio.read(cx).system().own_windows.clone());
@@ -1437,7 +1451,27 @@ impl Desk {
         self.leaving.extend(self.windows.remove(&Slot::Home));
     }
 
-    fn remember_place(&mut self, cx: &App) {
+    /// Where the main window was left, if a monitor still shows it there and it has room for its content.
+    fn kept_area(&self, slot: Slot, options: &WindowOptions, cx: &App) -> Option<Area> {
+        let studio = self.studio.read(cx);
+        let area: Area = studio.settings().home_at.filter(|_| slot == Slot::Home)?.into();
+        // its upper edge has the title bar above it, by which it is moved
+        let edge = Area { height: 1, ..area };
+        let monitor = studio.system().screen.monitors().into_iter().find(|monitor| {
+            edge.within(monitor.area).is_some_and(|seen| seen.width > area.width / 2) && area.top > monitor.area.top
+        })?;
+        let least = options.window_min_size?;
+        let fits = |has: u32, least: Pixels| has + 2 >= super::place::physical(&monitor, least).unsigned_abs();
+        (fits(area.width, least.width) && fits(area.height, least.height)).then_some(area)
+    }
+
+    fn remember_place(&mut self, cx: &mut Context<'_, Self>) {
+        let own_windows = self.studio.read(cx).system().own_windows.clone();
+        let home = self.windows.get(&Slot::Home).copied();
+        let number = home.and_then(|window| cx.update_window(window, |_, window, _| number(window)).ok().flatten());
+        if let Some(area) = number.and_then(|number| own_windows.content(number)) {
+            self.studio.update(cx, |studio, cx| studio.keep_home(area, cx));
+        }
         if let Some(screen) = self.home.as_ref().and_then(WeakEntity::upgrade) {
             self.place = screen.read(cx).stands_at();
         }

@@ -4,13 +4,24 @@
 //! `cargo run -p arrodes-linux --example check`
 
 #[cfg(target_os = "linux")]
+const ALL: arrodes_core::port::Extras = arrodes_core::port::Extras {
+    microphone: true,
+    system_sound: true,
+    keys: true,
+    clicks: false,
+    webcam: true,
+    halo: false,
+    pointer: true,
+};
+
+#[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::time::Duration;
 
     use arrodes_core::area::Area;
     use arrodes_core::camera::{Face, FaceLook};
     use arrodes_core::export::{Cut, ExportPlan, Format, Quality};
-    use arrodes_core::port::{Extras, RecordPlan};
+    use arrodes_core::port::RecordPlan;
     use arrodes_core::project::Project;
     use arrodes_core::settings::{Appearance, KeysLook, KeysPlace};
 
@@ -38,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("microphone: {:?}", system.microphone.problem(None));
 
-    let extras = Extras { microphone: true, system_sound: true, keys: true, clicks: false, webcam: true, halo: false };
+    let extras = ALL;
     let plan = RecordPlan {
         monitor,
         area: monitor.area,

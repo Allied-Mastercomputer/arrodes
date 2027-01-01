@@ -54,6 +54,14 @@ impl AppScreen {
         cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
         let turn = cx.spawn(async move |screen, cx| loop {
             let Ok(wanted) = screen.update(cx, |screen: &mut Self, cx| {
+                if screen.studio.read(cx).records_tab() {
+                    screen.title = screen.studio.update(cx, |studio, _| studio.name_tab());
+                    if let Some((_, picture)) = screen.studio.read(cx).tab_look() {
+                        screen.picture = Some(to_image(&picture));
+                        cx.notify();
+                        return None;
+                    }
+                }
                 let studio = screen.studio.read(cx);
                 let screen = studio.system().screen.clone();
                 if studio.records_tab() {
@@ -75,7 +83,9 @@ impl AppScreen {
                 let (title, picture) = job.await;
                 let _ = screen.update(cx, |screen: &mut Self, cx| {
                     // one that is out of sight is in no list, and its last title still names it
-                    screen.title = title.or(screen.title.take());
+                    if !screen.studio.read(cx).records_tab() {
+                        screen.title = title.or(screen.title.take());
+                    }
                     if let Some(picture) = picture {
                         screen.picture = Some(to_image(&picture));
                     }
@@ -109,7 +119,10 @@ impl Render for AppScreen {
         let label = if hidden { words.show_the_app() } else { words.hide_the_app() };
         let tab = studio.tab_window();
         let (title, detail) = if let Some(window) = &tab {
-            (words.tab_named(&window.title), words.recorded_behind_others(studio.tab_browser().unwrap_or_default()))
+            (
+                words.tab_named(self.title.as_ref().unwrap_or(&window.title)),
+                words.recorded_behind_others(studio.tab_browser().unwrap_or_default()),
+            )
         } else {
             let title = self.title.clone().unwrap_or_else(|| words.recorded_app().to_owned());
             (title, detail.to_owned())

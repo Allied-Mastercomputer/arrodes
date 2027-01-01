@@ -449,6 +449,10 @@ impl TabRecording for Parts {
 
 /// Real files in the folders of a test, on a disk with as much room as the test wants.
 impl LibraryRepository for Parts {
+    fn make_folder(&self, folder: &Path) -> PortResult<()> {
+        Folders.make_folder(folder)
+    }
+
     fn copy_folder(&self, from: &Path, to: &Path) -> PortResult<()> {
         self.0.note("copy a folder");
         Folders.copy_folder(from, to)

@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::camera::FaceLook;
-use crate::settings::{KeysLook, KeysPlace, KeysSize, KeysStyle};
+use crate::settings::{KeysLook, KeysPlace, KeysSize, KeysStyle, Settings};
 
 /// The names of the parts in the folder. One that was not recorded is not there.
 pub const SCREEN: &str = "screen.mp4";
@@ -216,6 +216,8 @@ pub struct Edit {
     pub keys_percent: Option<u32>,
     /// Seconds.
     pub keys_seconds: u64,
+    /// Typed letters too, and not shortcuts alone.
+    pub keys_typed: bool,
     /// A ring around the pointer, all the time.
     pub halo: bool,
     pub clicks: bool,
@@ -243,6 +245,7 @@ impl Default for Edit {
             keys_size: KeysSize::default(),
             keys_percent: None,
             keys_seconds: 2,
+            keys_typed: true,
             halo: false,
             clicks: true,
             microphone: 100,
@@ -288,6 +291,15 @@ impl Project {
             source: None,
             edit: Edit { clips, ..Edit::default() },
         }
+    }
+
+    /// Mouse and keys are shown as the settings say, like in a video that is made at once. All of it can be changed in the editor.
+    pub fn show_as(&mut self, settings: &Settings) {
+        let edit = &mut self.edit;
+        (edit.keys, edit.clicks, edit.halo) = (settings.keys, settings.clicks, settings.halo);
+        (edit.keys_look, edit.keys_place, edit.keys_at) = (settings.keys_look, settings.keys_place, settings.keys_at);
+        (edit.keys_size, edit.keys_percent) = (settings.keys_size, settings.keys_percent);
+        (edit.keys_seconds, edit.keys_typed) = (settings.keys_seconds, settings.keys_typed);
     }
 
     /// For a finished video. Keys and clicks are in its picture already, or nobody knows of them.
@@ -347,7 +359,7 @@ impl Edit {
             size: self.keys_size,
             percent: self.keys_percent,
             seconds: self.keys_seconds,
-            typed: true,
+            typed: self.keys_typed,
         }
     }
 
@@ -657,6 +669,15 @@ mod tests {
         // and a pulled end still shows nothing twice
         edit.pull(1, false, 2500, 100, 5000);
         assert_eq!(edit.clips[1].source.to, 1000);
+    }
+
+    #[test]
+    fn a_recording_to_edit_shows_mouse_and_keys_as_it_was_set() {
+        let mut project = Project::new(640, 360, 30, 1000);
+        let settings = Settings { halo: true, clicks: false, keys_at: Some((100, 200)), ..Settings::default() };
+        project.show_as(&settings);
+        assert!(project.edit.halo && !project.edit.clicks && project.edit.keys);
+        assert_eq!(project.edit.keys_at, Some((100, 200)));
     }
 
     #[test]

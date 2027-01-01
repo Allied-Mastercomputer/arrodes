@@ -58,6 +58,13 @@ impl EditorScreen {
     }
 
     /// Whether it is known where the mouse was; in a video from elsewhere nobody noted it.
+    pub(super) fn knows_presses(&self) -> bool {
+        let pressed =
+            |film: &super::Film| film.events.iter().any(|event| matches!(event.what, Happening::Press { .. }));
+        self.film.as_ref().is_some_and(pressed)
+    }
+
+    /// Whether anything is known of the mouse.
     pub(super) fn knows_mouse(&self) -> bool {
         self.film.as_ref().is_some_and(|film| {
             film.events.iter().any(|event| matches!(event.what, Happening::Pointer { .. } | Happening::Press { .. }))

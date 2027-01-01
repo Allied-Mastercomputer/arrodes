@@ -189,6 +189,8 @@ impl DrawScreen {
                     }
                     if screen.file.changes == changes {
                         screen.changed = false;
+                        let safety = screen.safety.clone();
+                        cx.background_executor().spawn(async move { safety.forget(false) }).detach();
                     }
                     if closes {
                         // the studio is busy with telling this, and what comes next asks it for something

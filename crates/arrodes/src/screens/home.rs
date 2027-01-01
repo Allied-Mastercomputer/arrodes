@@ -539,8 +539,9 @@ impl HomeScreen {
                 screen.set(|settings| settings.delay = delay, cx);
             }),
         );
-        let detail = if s.pointer { words.in_the_picture() } else { words.not_in_the_picture() };
-        let pointer = OptionRow::new(words.pointer(), Self::switch("pointer", s.pointer, |s| &mut s.pointer, cx));
+        let detail = if s.picture_pointer { words.in_the_picture() } else { words.not_in_the_picture() };
+        let pointer = Self::switch("pointer", s.picture_pointer, |s| &mut s.picture_pointer, cx);
+        let pointer = OptionRow::new(words.pointer(), pointer);
         let rows = studio.can_point().then(|| pointer.icon(Icon::Pointer).detail(detail));
         let rows = rows.into_iter().chain([OptionRow::new(words.delay(), delays).icon(Icon::Timer)]);
         let mut content = self.troubles(Deed::Picture, words, cx);

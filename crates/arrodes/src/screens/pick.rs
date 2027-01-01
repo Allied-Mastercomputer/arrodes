@@ -13,8 +13,8 @@ use arrodes_core::port::{Monitor, Program};
 use arrodes_core::settings::{Settings, Source};
 use gpui_kit::{
     div, img, prelude::FluentBuilder, App, AppContext, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, RenderImage, Styled, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Render, RenderImage, Styled, Window,
 };
 
 use super::place::{round, View};
@@ -45,6 +45,8 @@ pub struct PickState {
     picking: Picking,
     source: Source,
     pick: Pick,
+    /// Space is held: the region that is drawn goes along with the pointer.
+    carries: bool,
     /// The pointer, in desktop pixels.
     at: (i32, i32),
     /// The programs that can be recorded by themselves.
@@ -60,7 +62,7 @@ impl EventEmitter<Told> for PickState {}
 impl PickState {
     pub fn new(studio: Entity<Studio>, picking: Picking, at: (i32, i32), apps: Vec<Program>) -> Self {
         let source = picking.source;
-        Self { studio, picking, source, pick: Pick::default(), at, apps }
+        Self { studio, picking, source, pick: Pick::default(), carries: false, at, apps }
     }
 
     fn monitor_at(&self, place: (i32, i32)) -> Option<Monitor> {
@@ -110,6 +112,7 @@ impl PickState {
     }
 
     fn release(&mut self, place: (i32, i32), cx: &mut Context<'_, Self>) {
+        self.carries = false;
         let picked = match self.pick.release(place) {
             None => None,
             // only a region is dragged; for a window or a monitor the place where the button goes up counts
@@ -173,10 +176,15 @@ impl PickScreen {
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
-        let place = round(self.view.to_picture(event.position));
+        let (place, square) = (round(self.view.to_picture(event.position)), event.modifiers.shift);
         self.tell(cx, |state, _| {
             state.at = place;
-            state.pick.move_to(place);
+            state.pick.hold_square(square);
+            if state.carries {
+                state.pick.carry_to(place);
+            } else {
+                state.pick.move_to(place);
+            }
         });
     }
 
@@ -357,11 +365,21 @@ impl Render for PickScreen {
                         screen.tell(cx, |state, cx| state.finish(last.map(Area::from), cx));
                     }
                 }
+                "space" if screen.state.read(cx).pick.is_dragging() => screen.tell(cx, |state, _| state.carries = true),
                 "enter" | "space" => {
                     let area = screen.state.read(cx).lit();
                     screen.tell(cx, |state, cx| state.finish(area, cx));
                 }
                 _ => {}
+            }))
+            .on_key_up(cx.listener(|screen, event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" {
+                    screen.tell(cx, |state, _| state.carries = false);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|screen, event: &ModifiersChangedEvent, _, cx| {
+                let square = event.modifiers.shift;
+                screen.tell(cx, |state, _| state.pick.hold_square(square));
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -371,7 +389,8 @@ impl Render for PickScreen {
                     screen.tell(cx, |state, _| state.pick.press(place));
                 }),
             )
-            .on_mouse_down(MouseButton::Right, cx.listener(|screen, _: &MouseDownEvent, _, cx| screen.cancel(cx)))
+            // once it is let go: what lies below would take the rest of the press, and open its menu
+            .on_mouse_up(MouseButton::Right, cx.listener(|screen, _: &MouseUpEvent, _, cx| screen.cancel(cx)))
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::released))
             .child(beyond(cx.listener(Self::moved), cx.listener(Self::released)))
