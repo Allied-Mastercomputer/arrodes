@@ -251,6 +251,7 @@ words! {
     save_all: "Lưu hết", "Save all";
     another_is_exported: "Đang xuất một video khác", "Another video is being exported";
     save_as: "Lưu thành", "Save as";
+    a_drawing_with_layers: "Bản vẽ còn sửa được", "Drawing that can be edited";
     save_to_edit_later: "Lưu để sửa tiếp sau", "Save to edit later";
     clear_everything: "Xóa hết", "Clear everything";
     comes_back: "Ctrl Z để lấy lại", "Ctrl Z brings it back";

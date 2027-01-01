@@ -10,26 +10,29 @@ use arrodes_core::drawing::scene::Writer;
 use arrodes_core::drawing::work::Work;
 use arrodes_core::library::{is_layered, is_unsaved};
 use arrodes_core::paint::flip_rows;
-use arrodes_core::port::{Files, PortError, PortResult};
+use arrodes_core::port::{Files, NameAsk, PortError, PortResult};
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, POINT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, ERROR_CANCELLED, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-    COINIT_DISABLE_OLE1DDE,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
 };
 use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_NONE};
 use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, CLSID_DragDropHelper, IDragSourceHelper, ILCreateFromPathW, ILFree, SHChangeNotify,
-    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteExW,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SEE_MASK_FLAG_NO_UI,
-    SEE_MASK_NOASYNC, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHDRAGIMAGE, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
+    BHID_DataObject, CLSID_DragDropHelper, FileSaveDialog, IDragSourceHelper, IFileSaveDialog, ILCreateFromPathW,
+    ILFree, IShellItem, SHChangeNotify, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
+    SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteExW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT,
+    FOF_WANTNUKEWARNING, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FO_DELETE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
+    SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHDRAGIMAGE, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, SendMessageW, ASFW_ANY, SW_SHOWNORMAL, WM_LBUTTONUP,
+    AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId, SendMessageW, ASFW_ANY, SW_SHOWNORMAL,
+    WM_LBUTTONUP,
 };
 
 use crate::window::OUTSIDE;
@@ -51,6 +54,44 @@ fn ask_shell<T: Send>(ask: impl FnOnce() -> PortResult<T> + Send) -> PortResult<
         });
         asking.join().unwrap_or_else(|_| Err(PortError::failed("shell", "it gave no answer")))
     })
+}
+
+/// The dialog of the system for a new file.
+fn name_dialog(ask: &NameAsk) -> windows::core::Result<Option<PathBuf>> {
+    let names: Vec<(HSTRING, HSTRING)> = ask
+        .kinds
+        .iter()
+        .map(|(name, ending)| (HSTRING::from(format!("{name} (*.{ending})")), HSTRING::from(format!("*.{ending}"))))
+        .collect();
+    let kinds: Vec<COMDLG_FILTERSPEC> = names
+        .iter()
+        .map(|(name, ending)| COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(ending.as_ptr()) })
+        .collect();
+    // SAFETY: every text lives until the dialog is gone, and the name the shell makes is given back to it.
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetFileTypes(&kinds)?;
+        if let Some((_, ending)) = ask.kinds.first() {
+            dialog.SetDefaultExtension(&HSTRING::from(*ending))?;
+        }
+        dialog.SetFileName(&HSTRING::from(ask.name.as_str()))?;
+        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(ask.folder.as_path()), None)
+        {
+            dialog.SetFolder(&folder)?;
+        }
+        dialog.SetOptions(dialog.GetOptions()? | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)?;
+        // the window that asks stays behind it, and takes no press meanwhile
+        let (front, mut process) = (GetForegroundWindow(), 0);
+        GetWindowThreadProcessId(front, Some(&raw mut process));
+        match dialog.Show((process == GetCurrentProcessId()).then_some(front)) {
+            Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
+            shown => shown?,
+        }
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let chosen = path.to_hstring().to_os_string();
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        Ok(Some(PathBuf::from(chosen)))
+    }
 }
 
 /// Moves a file or a folder to the recycle bin.
@@ -235,6 +276,10 @@ impl Files for Explorer {
             27 | 31 if open(w!("openas")) > 32 => Ok(()),
             code => Err(PortError::failed("open", format!("error {code}"))),
         })
+    }
+
+    fn ask_name(&self, ask: &NameAsk) -> PortResult<Option<PathBuf>> {
+        ask_shell(|| name_dialog(ask).map_err(|error| PortError::failed("save dialog", error)))
     }
 
     fn reveal(&self, path: &Path) -> PortResult<()> {

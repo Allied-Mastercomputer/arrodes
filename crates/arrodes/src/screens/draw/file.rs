@@ -7,6 +7,7 @@ use allied_gpui::{
 };
 use arrodes_core::drawing::work::Work;
 use arrodes_core::library::{is_layered, is_unsaved, Kind, LAYERS};
+use arrodes_core::port::NameAsk;
 use gpui_kit::{deferred, div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window};
 
 use super::{DrawEvent, DrawScreen, Place};
@@ -226,18 +227,37 @@ impl DrawScreen {
         // a file name cannot hold the colon of a time
         let name = name.or_else(|| self.file.beside.as_ref().map(|(name, _)| name.clone()));
         let name = name.unwrap_or_else(|| self.name(studio.words())).replace(':', ".");
-        let files = studio.system().library.clone();
-        let answer = cx.prompt_for_new_path(&folder, Some(&format!("{name}.{ending}")));
+        let (words, library, files) = (studio.words(), studio.system().library.clone(), studio.system().files.clone());
+        let mut kinds: Vec<(String, &'static str)> = if ending == LAYERS {
+            vec![(words.a_drawing_with_layers().to_owned(), LAYERS)]
+        } else {
+            vec![("PNG".to_owned(), "png"), ("JPEG".to_owned(), "jpg")]
+        };
+        // the usual kind is offered first
+        kinds.sort_by_key(|(_, kind)| *kind != ending);
+        let ask = NameAsk { folder: folder.clone(), name: name.clone(), kinds };
+        let asked = cx.background_executor().spawn(async move { files.ask_name(&ask) });
         cx.spawn(async move |screen, cx| {
-            let chosen = match answer.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => {
-                    // no dialog of the system: beside the other pictures is better than nowhere
-                    tracing::warn!("the system asks for no name: {error:#}");
-                    files.free_path(&folder, &name, ending)
+            let own = asked.await;
+            let chosen = match own {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                // a system without a dialog of this kind has one that knows no kinds
+                Err(_) => {
+                    let asked = cx.update(|cx| cx.prompt_for_new_path(&folder, Some(&format!("{name}.{ending}"))));
+                    match asked.await {
+                        Ok(Ok(Some(path))) => path,
+                        Ok(Ok(None)) | Err(_) => return,
+                        Ok(Err(error)) => {
+                            // no dialog of the system: beside the other pictures is better than nowhere
+                            tracing::warn!("the system asks for no name: {error:#}");
+                            library.free_path(&folder, &name, ending)
+                        }
+                    }
                 }
             };
+            let other = ending != LAYERS && chosen.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jpg"));
+            let ending = if other { "jpg" } else { ending };
             let path = with_ending(chosen, ending);
             let _ = screen.update(cx, |screen: &mut Self, cx| screen.write(path, closes, cx));
         })

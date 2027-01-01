@@ -332,10 +332,25 @@ pub trait Files: Send + Sync {
     /// `picture` goes along with the pointer.
     /// Whether another program has taken them.
     fn drag_out(&self, paths: &[PathBuf], picture: Option<&Bitmap>) -> PortResult<bool>;
+    /// Asks the person where a file goes and what kind it is, over the window in front; `None` when they think better of it. It
+    /// takes as long as they do.
+    fn ask_name(&self, _ask: &NameAsk) -> PortResult<Option<PathBuf>> {
+        Err(PortError::Unsupported)
+    }
     /// Opens the settings of the system in which the camera is allowed or kept from apps.
     fn open_camera_privacy(&self) -> PortResult<()> {
         Err(PortError::Unsupported)
     }
+}
+
+/// A question for the name of a new file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameAsk {
+    pub folder: PathBuf,
+    /// Without its ending.
+    pub name: String,
+    /// The kinds of file, each as a person calls it and with its ending; the first one is offered.
+    pub kinds: Vec<(String, &'static str)>,
 }
 
 /// What reaches the app from outside its windows.
