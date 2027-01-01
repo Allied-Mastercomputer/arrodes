@@ -36,6 +36,8 @@ use crate::words::Words;
 const HEIGHT: u32 = 720;
 /// The small pictures on the strip of the screen.
 const STRIP: u32 = 24;
+/// How often a tab that is not seen asks whether it is by now.
+const AGAIN: Duration = POLL.saturating_mul(5);
 /// Every how manyth of them is made first.
 const STEP: u32 = 4;
 const STRIP_HEIGHT: u32 = 72;
@@ -159,6 +161,9 @@ pub struct EditorScreen {
     /// What is heard while it plays; it ends when this goes.
     sound: Option<Box<dyn Send>>,
     picture: Option<Arc<RenderImage>>,
+    /// Its tab is the one that is seen. Only then pictures of it are made: one video is held open at a time, and several that take turns at
+    /// that would all wait for each other.
+    seen: bool,
     gone: Vec<Arc<RenderImage>>,
     /// A picture is being made; whether another one is wanted after it.
     making: Option<bool>,
@@ -241,6 +246,7 @@ impl EditorScreen {
             playing: None,
             sound: None,
             picture: None,
+            seen: true,
             gone: Vec::new(),
             making: None,
             chosen: None,
@@ -371,6 +377,14 @@ impl EditorScreen {
         let order: Vec<u32> = order.collect();
         let begun = Instant::now();
         for some in order.chunks(STRIP.div_ceil(STEP) as usize) {
+            // the others wait until somebody turns to them
+            loop {
+                match screen.read_with(cx, |screen: &Self, _| screen.seen) {
+                    Ok(true) => break,
+                    Ok(false) => cx.background_executor().timer(AGAIN).await,
+                    Err(_) => return,
+                }
+            }
             let (films, folder, project, some) = (films.clone(), folder.clone(), project.clone(), some.to_vec());
             let made = cx.background_executor().spawn(async move {
                 let made = some.into_iter().filter_map(|i| {
@@ -399,6 +413,9 @@ impl EditorScreen {
 
     /// Makes the picture of this moment, one at a time: a fast hand asks for more than can be made.
     fn show(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.seen {
+            return;
+        }
         if let Some(again) = self.making.as_mut() {
             *again = true;
             return;
@@ -813,8 +830,16 @@ impl EditorScreen {
 
     /// The person looks at something else, so it neither plays nor sounds.
     pub fn rest(&mut self, cx: &mut Context<'_, Self>) {
-        (self.playing, self.sound) = (None, None);
+        (self.playing, self.sound, self.seen) = (None, None, false);
         cx.notify();
+    }
+
+    /// Its tab is seen, for the first time or again.
+    pub fn wake(&mut self, cx: &mut Context<'_, Self>) {
+        self.seen = true;
+        if self.picture.is_none() {
+            self.show(cx);
+        }
     }
 
     #[must_use]

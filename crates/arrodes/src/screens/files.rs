@@ -303,6 +303,7 @@ impl FilesScreen {
             self.gone.extend(opened.view.clone().rest(false, cx));
         }
         (self.chosen, self.open, self.turned) = (index.min(self.files.len().saturating_sub(1)), None, true);
+        self.wake(cx);
         cx.notify();
     }
 
@@ -315,10 +316,18 @@ impl FilesScreen {
             self.chosen = self.chosen.saturating_sub(1);
         }
         (self.open, self.turned) = (None, true);
+        self.wake(cx);
         if self.files.is_empty() {
             cx.emit(FilesEvent::Closed);
         }
         cx.notify();
+    }
+
+    /// The tab that is seen now makes its pictures.
+    fn wake(&self, cx: &mut Context<'_, Self>) {
+        if let Some(Opened { view: View::Video(screen), .. }) = self.files.get(self.chosen) {
+            screen.update(cx, EditorScreen::wake);
+        }
     }
 
     /// A tab was dragged to the place of another one.

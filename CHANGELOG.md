@@ -15,6 +15,7 @@ part gets its number and its date.
 - A tab of a picture that is not seen keeps its picture once, and no longer up to four times
 
 ### Fixed
+- With several videos in tabs the one that is seen has its picture at once. They had waited for each other
 - Several files that are opened together each have a tab, in their order. Before, only one of several videos was seen
 
 ## [0.4.1] - 2027-01-01
