@@ -4203,3 +4203,24 @@ fn zooms_come_at_every_click_when_there_are_any(cx: &mut TestAppContext) {
     let zooms = project().edit.zooms;
     assert!(zooms.len() == 1 && zooms[0].when.from > 1000, "{zooms:?}");
 }
+
+/// The size of an edited video is reckoned at first, and told as it was learned once pieces of it were written.
+#[gpui_kit::test]
+fn the_size_of_an_edited_video_is_learned(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-weighed", cx, |machine, _| machine.weighs.store(13_900_000, Ordering::Relaxed));
+    user.settings(|settings| (settings.fit_limit, settings.gif) = (false, false));
+    records_to_edit(&mut user);
+    let told = |user: &mut User<'_>| {
+        let files = user.desk.read_with(user.cx, |desk, _| desk.files.as_ref().unwrap().upgrade().unwrap());
+        let video = files.read_with(user.cx, |files, _| files.video().unwrap());
+        video.read_with(user.cx, |screen, _| screen.told_size())
+    };
+    user.presses(Slot::Editor, "Export");
+    assert_ne!(told(&mut user), Some(13_900_000), "it is not waited for");
+    user.waits(1);
+    assert_eq!(told(&mut user), Some(13_900_000));
+    user.presses(Slot::Editor, "Smaller file");
+    assert_ne!(told(&mut user), Some(13_900_000), "another choice is another file");
+    user.presses(Slot::Editor, "As recorded");
+    assert_eq!(told(&mut user), Some(13_900_000), "and what was learned is kept");
+}

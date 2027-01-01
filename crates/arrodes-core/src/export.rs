@@ -1,5 +1,6 @@
 //! Decides how a finished video is written: by hand, or so that it fits an upload limit.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -184,6 +185,55 @@ pub struct ExportPlan {
     pub quality: Quality,
 }
 
+/// So many pieces of a video are written to learn how large all of it gets, and so many seconds of each.
+const PIECES: usize = 5;
+const PIECE_SECONDS: usize = 2;
+
+/// The pictures of a video that tell for the others, as pieces spread evenly over it: they meet still stretches as well as moving ones.
+/// A short video is taken whole.
+#[must_use]
+pub fn samples(pictures: usize, fps: u32) -> Vec<Range<usize>> {
+    let piece = fps.max(1) as usize * PIECE_SECONDS;
+    if pictures <= piece * (PIECES + 1) {
+        return std::iter::once(0..pictures).collect();
+    }
+    let share = pictures / PIECES;
+    // the first one begins with the video, as its file does
+    (0..PIECES)
+        .map(|i| if i == 0 { 0 } else { i * share + (share - piece) / 2 })
+        .map(|from| from..from + piece)
+        .collect()
+}
+
+/// How many bytes all pictures take, from those of the pieces in their order. Where one piece follows another the whole picture is new, which
+/// the video itself never has to pay for.
+#[must_use]
+pub fn from_samples(bytes: &[u64], pieces: &[Range<usize>], pictures: usize) -> u64 {
+    let mut sorted = bytes.to_vec();
+    sorted.sort_unstable();
+    let Some(usual) = sorted.get(sorted.len() / 2).copied() else { return 0 };
+    let mut bytes = bytes.to_vec();
+    let mut at = 0;
+    for piece in pieces {
+        if at > 0 {
+            if let Some(first) = bytes.get_mut(at) {
+                *first = (*first).min(usual);
+            }
+        }
+        at += piece.len();
+    }
+    let all: u128 = bytes.iter().map(|bytes| u128::from(*bytes)).sum();
+    u64::try_from(all * pictures as u128 / bytes.len() as u128).unwrap_or(u64::MAX)
+}
+
+/// How large the file got for one choice, learned by writing pieces of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Trial {
+    quality: Quality,
+    cut: Cut,
+    bytes: u64,
+}
+
 /// What the person has chosen for a finished video, and what follows from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Choice {
@@ -203,6 +253,8 @@ pub struct Choice {
     fps: u32,
     /// The most pictures a second the video shows; `None` until it is known.
     most_fps: Option<u32>,
+    /// The last ones, so that going back to a choice asks for nothing again.
+    trials: [Option<Trial>; 4],
 }
 
 impl Choice {
@@ -221,6 +273,7 @@ impl Choice {
             max_height: size.1,
             fps: usual_rate(fps),
             most_fps: None,
+            trials: [None; 4],
         }
     }
 
@@ -341,11 +394,31 @@ impl Choice {
         self.fit = false;
     }
 
+    /// Pieces were written with this plan, and all of it takes so many bytes.
+    pub fn was_tried(&mut self, plan: &ExportPlan, bytes: u64) {
+        self.trials.rotate_right(1);
+        self.trials[0] = Some(Trial { quality: plan.quality, cut: plan.cut, bytes });
+    }
+
+    /// The plan for which nobody knows yet how large the file gets.
+    #[must_use]
+    pub fn untried(&self) -> Option<ExportPlan> {
+        self.plan().filter(|plan| plan.format == Format::Mp4 && self.tried(plan.quality).is_none())
+    }
+
+    fn tried(&self, quality: Quality) -> Option<u64> {
+        let same = |trial: &&Trial| trial.quality == quality && trial.cut == self.cut;
+        self.trials.iter().flatten().find(same).map(|trial| trial.bytes)
+    }
+
     /// About how large the file gets. A GIF cannot be told beforehand.
     #[must_use]
     pub fn size(&self) -> Option<u64> {
         (self.format == Format::Mp4).then_some(())?;
         let quality = self.quality()?;
+        if let Some(bytes) = self.tried(quality) {
+            return Some(bytes);
+        }
         let most = quality.size(self.cut.length());
         Some(self.weight.filter(|_| !self.is_fitted()).map_or(most, |weight| self.share_of(weight, quality)))
     }
@@ -385,6 +458,43 @@ mod tests {
 
     fn fitting(seconds: u64) -> Option<Quality> {
         Quality::fitting(Duration::from_secs(seconds), LIMIT, true)
+    }
+
+    #[test]
+    fn pieces_all_over_a_video_tell_for_the_rest() {
+        let whole = samples(200, 30);
+        assert_eq!((whole.len(), whole[0].clone()), (1, 0..200), "a short one is taken whole");
+        let pieces = samples(3000, 30);
+        assert_eq!((pieces.len(), pieces[0].clone()), (5, 0..60));
+        assert!(pieces.windows(2).all(|two| two[0].end < two[1].start) && pieces[4].end <= 3000, "{pieces:?}");
+        // each picture takes 10, and where a piece begins anew it takes 500
+        let mut bytes = vec![10; 300];
+        bytes[0] = 300;
+        for begins in [60, 120, 180, 240] {
+            bytes[begins] = 500;
+        }
+        assert_eq!(from_samples(&bytes, &pieces, 3000), 32_900);
+        assert_eq!(from_samples(&[], &pieces, 3000), 0);
+    }
+
+    #[test]
+    fn what_was_tried_counts_more_than_what_is_reckoned() {
+        let mut choice = Choice::new(Duration::from_secs(33), (1920, 1080), LIMIT, false, 24);
+        choice.weighs(10_200_000);
+        let plan = choice.untried().unwrap();
+        choice.was_tried(&plan, 13_900_000);
+        assert_eq!((choice.size(), choice.untried()), (Some(13_900_000), None));
+        choice.fineness = Fineness::Small;
+        assert!(choice.size() < Some(10_200_000) && choice.untried().is_some(), "another choice is not known yet");
+        choice.fineness = Fineness::Recorded;
+        assert_eq!(choice.size(), Some(13_900_000));
+        // a file that turns out too large is made to fit, and that does not go back and forth
+        choice.fit = true;
+        choice.limit = 12_000_000;
+        assert!(choice.is_fitted());
+        let fitted = choice.untried().unwrap();
+        choice.was_tried(&fitted, 9_000_000);
+        assert_eq!((choice.is_fitted(), choice.size(), choice.untried()), (true, Some(9_000_000), None));
     }
 
     #[test]

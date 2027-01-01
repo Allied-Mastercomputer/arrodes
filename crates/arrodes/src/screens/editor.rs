@@ -195,6 +195,8 @@ pub struct EditorScreen {
     put_back: bool,
     /// While the page for the export is shown: what the file is to be.
     exporting: Option<Choice>,
+    /// Learns how large the file gets, for as long as somebody wants to know.
+    trial: Option<export::Trial>,
     /// Another folder than the usual one, for the videos of this recording.
     into: Option<PathBuf>,
     /// The running export is one of this recording.
@@ -255,6 +257,7 @@ impl EditorScreen {
             rows: ScrollHandle::new(),
             added: Cell::default(),
             exporting: None,
+            trial: None,
             into: None,
             sent: false,
             save: None,
@@ -656,7 +659,10 @@ impl EditorScreen {
             4 => self.add_veil(cx),
             5 => self.choose(Chosen::Zoom(0), cx),
             6 => self.choose(Chosen::Clip(0), cx),
-            7 => self.exporting = self.wanted(cx),
+            7 => {
+                self.exporting = self.wanted(cx);
+                self.try_size(cx);
+            }
             8 => self.begin_crop(cx),
             9 => self.add_text(cx),
             _ => self.group = [Group::Camera, Group::Mouse, Group::Back, Group::Sound][page],

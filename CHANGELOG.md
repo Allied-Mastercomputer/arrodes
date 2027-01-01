@@ -8,6 +8,9 @@ part gets its number and its date.
 
 ## [Unreleased]
 
+### Changed
+- Before the export of an edited video its size is learned by writing pieces of it, and no longer only reckoned: what was told as 10.2 MB had been 13.9 MB
+
 ## [0.4.1] - 2027-01-01
 
 ### Added

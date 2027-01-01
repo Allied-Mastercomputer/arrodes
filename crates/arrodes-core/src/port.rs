@@ -303,6 +303,16 @@ pub trait Films: Send + Sync {
         to: &Path,
         told: &dyn Fn(f32) -> bool,
     ) -> PortResult<()>;
+    /// How many bytes that video takes, learned by writing pieces of it. It takes some seconds, and ends early when `goes_on` says no.
+    fn weigh_edited(
+        &self,
+        _folder: &Path,
+        _project: &Project,
+        _plan: &ExportPlan,
+        _goes_on: &dyn Fn() -> bool,
+    ) -> PortResult<u64> {
+        Err(PortError::Unsupported)
+    }
     /// Plays the sound of an edited recording from a moment of the video on, until what is returned is dropped.
     fn play(&self, folder: &Path, project: &Project, from: Duration) -> Box<dyn Send>;
     /// How loud a part of a recording is, in `count` pieces from 0 to 1.

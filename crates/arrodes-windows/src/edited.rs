@@ -3,13 +3,14 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use arrodes_common::cutter::{compose, finished_size, Events, MadeFace, Seen};
 use arrodes_core::bitmap::{fit_into, row_length, Bitmap};
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::export::{Cut, ExportPlan, Format as Kind, Quality, GIF_FPS};
+use arrodes_core::export::{from_samples, samples, Cut, ExportPlan, Format as Kind, Quality, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{Film, PortError, PortResult};
@@ -573,6 +574,77 @@ pub fn convert(from: &Path, cut: Cut, quality: Quality, to: &Path) -> PortResult
         }
     }
     encoder.finish().map_err(failed)
+}
+
+/// A file that is gone when nobody needs it any more.
+struct Passing(PathBuf);
+
+impl Drop for Passing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// How large each picture is in a file, in their order. None of them is made visible.
+fn sizes_of(path: &Path) -> Result<Vec<u64>> {
+    let first = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0.cast_unsigned();
+    // SAFETY: the constants live for the program, everything else for the calls.
+    let reader = unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), None)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0.cast_unsigned(), false)?;
+        reader.SetStreamSelection(first, true)?;
+        reader
+    };
+    let mut sizes = Vec::new();
+    while let Some((_, sample)) = next(&reader)? {
+        // SAFETY: the call only reads.
+        sizes.push(u64::from(unsafe { sample.GetTotalLength() }?));
+    }
+    Ok(sizes)
+}
+
+/// How many bytes the whole video takes: pieces of it are written as all of it would be.
+pub fn weigh(
+    folder: &Path,
+    project: &Project,
+    plan: &ExportPlan,
+    goes_on: &dyn Fn() -> bool,
+    writer: &dyn Writer,
+) -> PortResult<u64> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let stopped = || PortError::failed("video", "stopped");
+    let mut parts = Parts::open(folder, project).map_err(failed)?;
+    let fps = plan.quality.fps.clamp(1, 60);
+    let size = finished_size(parts.screen.size, &project.edit, plan.quality.max_height);
+    let video_bps = u32::try_from(plan.quality.video_bps).unwrap_or(u32::MAX);
+    let format = Format { width: size.0, height: size.1, fps, video_bps, sound: false };
+    let name = format!("arrodes-trial-{}-{}.mp4", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let file = Passing(std::env::temp_dir().join(name));
+    let open = |hardware| Encoder::sparing(format, &file.0, hardware);
+    let mut encoder = Box::new(open(true).or_else(|_| open(false)).map_err(failed)?);
+    let times = times(project, plan, fps);
+    let pieces = samples(times.len(), fps);
+    for (i, at) in pieces.iter().flat_map(|piece| &times[piece.clone()]).enumerate() {
+        if !goes_on() {
+            return Err(stopped());
+        }
+        let Some(moment) = Moment::seen_at(&project.edit, *at) else { break };
+        let Some(picture) = parts.picture(project, moment, size, writer).map_err(failed)? else { continue };
+        let mut pixels = picture.into_bgra();
+        flip_rows(&mut pixels, size.0);
+        while !encoder.has_room() {
+            if !goes_on() {
+                return Err(stopped());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let ticks = i64::try_from(i as u64 * TICKS_PER_SECOND / u64::from(fps)).unwrap_or(i64::MAX);
+        encoder.frame(std::sync::Arc::new(pixels), ticks).map_err(failed)?;
+    }
+    encoder.finish().map_err(failed)?;
+    let pictures = from_samples(&sizes_of(&file.0).map_err(failed)?, &pieces, times.len());
+    let sound = plan.quality.audio_bps * times.len() as u64 / u64::from(fps) / 8;
+    Ok(pictures + sound)
 }
 
 /// `told` hears how far it is and stops it with `false`.

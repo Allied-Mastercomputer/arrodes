@@ -89,6 +89,16 @@ impl Films for MediaFoundation {
         edited::export(folder, project, plan, to, told, &*self.writer)
     }
 
+    fn weigh_edited(
+        &self,
+        folder: &Path,
+        project: &Project,
+        plan: &ExportPlan,
+        goes_on: &dyn Fn() -> bool,
+    ) -> PortResult<u64> {
+        edited::weigh(folder, project, plan, goes_on, &*self.writer)
+    }
+
     fn loudness(&self, path: &Path, count: usize) -> PortResult<Vec<f32>> {
         edited::loudness(path, count)
     }

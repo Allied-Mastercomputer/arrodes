@@ -75,6 +75,8 @@ pub struct Machine {
     pub front: Mutex<Option<String>>,
     /// Whether the mouse pointer is seen in pictures.
     pub pointer: AtomicBool,
+    /// What a trial of an edited video says; zero on a machine that cannot try.
+    pub weighs: AtomicU64,
     /// Whether another program takes what is dragged to it.
     pub taken: AtomicBool,
     /// The person has switched animations off.
@@ -504,6 +506,13 @@ impl LibraryRepository for Parts {
 }
 
 impl Films for Parts {
+    fn weigh_edited(&self, _: &Path, _: &Project, _: &ExportPlan, goes_on: &dyn Fn() -> bool) -> PortResult<u64> {
+        match self.0.weighs.load(Ordering::Relaxed) {
+            bytes if bytes > 0 && goes_on() => Ok(bytes),
+            _ => Err(PortError::Unsupported),
+        }
+    }
+
     fn copy(&self, parts: &[&Path], to: &Path) -> PortResult<Duration> {
         self.0.note("rescue a video");
         if parts.iter().all(|part| std::fs::read(part).is_ok_and(|bytes| bytes == b"whole")) {

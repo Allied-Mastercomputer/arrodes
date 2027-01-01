@@ -1,19 +1,37 @@
 //! The page that makes the video of an edited recording: what the file will be at the right, and how it looks beside it.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use allied_gpui::{
     Button, Icon, Look, Note, NoteTone, OptionList, OptionRow, PanelSide, Styling, Tone, ToolButton, Toolbar,
     ToolbarStatus, WindowBar, WindowPanel,
 };
 use arrodes_core::export::{Choice, Format};
-use gpui_kit::{div, AnyElement, Context, Entity, IntoElement, ParentElement, Styled};
+use gpui_kit::{div, AnyElement, Context, Entity, IntoElement, ParentElement, Styled, Task};
 
 use super::{time, EditorEvent, EditorScreen, Film};
 use crate::screens::file_side::{ask_folder, file_side, making, Makes};
 use crate::screens::support::act;
 use crate::studio::{Export, Studio};
 use crate::words::Words;
+
+/// A choice that stands for so long is tried. Somebody who goes through all of them waits for none.
+const CHOSEN: Duration = Duration::from_millis(400);
+
+/// Pieces of the video are being written. It ends when this is dropped.
+pub(super) struct Trial {
+    wanted: Arc<AtomicBool>,
+    _work: Task<()>,
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        self.wanted.store(false, Ordering::Relaxed);
+    }
+}
 
 impl Makes for EditorScreen {
     fn studio(&self) -> &Entity<Studio> {
@@ -26,6 +44,8 @@ impl Makes for EditorScreen {
         if let Some((plan, project)) = plan.zip(project) {
             let (folder, into) = (self.folder.clone(), self.into.clone());
             self.sent = true;
+            // both would only make each other slower
+            self.trial = None;
             self.studio.update(cx, |studio, cx| studio.export_edited(folder, project, plan, into.as_deref(), cx));
         }
         cx.notify();
@@ -78,6 +98,49 @@ impl EditorScreen {
         (of(film.project.width, part.0), of(film.project.height, part.1))
     }
 
+    #[cfg(test)]
+    pub fn told_size(&self) -> Option<u64> {
+        self.exporting.as_ref()?.size()
+    }
+
+    /// What is told at first is reckoned from the recording. What was done to it since, and how the encoder takes it, only a trial tells.
+    pub(super) fn try_size(&mut self, cx: &mut Context<'_, Self>) {
+        self.trial = None;
+        let Some(plan) = self.exporting.as_ref().and_then(Choice::untried) else { return };
+        let Some(project) = self.film.as_ref().map(|film| film.project.clone()) else { return };
+        let studio = self.studio.read(cx);
+        // a recording needs the machine more
+        if studio.is_exporting() || !studio.session().is_idle() {
+            return;
+        }
+        let (films, folder) = (studio.system().films.clone(), self.folder.clone());
+        let wanted = Arc::new(AtomicBool::new(true));
+        let goes_on = wanted.clone();
+        let work = cx.spawn(async move |screen, cx| {
+            cx.background_executor().timer(CHOSEN).await;
+            let job = cx.background_executor().spawn(async move {
+                films.weigh_edited(&folder, &project, &plan, &|| goes_on.load(Ordering::Relaxed))
+            });
+            let bytes = match job.await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::debug!("the size of the video stays reckoned: {error}");
+                    return;
+                }
+            };
+            let _ = screen.update(cx, |screen: &mut Self, cx| {
+                let Some(choice) = screen.exporting.as_mut() else { return };
+                tracing::debug!(told = ?choice.size(), tried = bytes, "the size of the video");
+                choice.was_tried(&plan, bytes);
+                cx.notify();
+                // too large for the limit, it is made to fit, and that is another file; not from within its own work
+                let screen = cx.weak_entity();
+                cx.defer(move |cx| drop(screen.update(cx, Self::try_size)));
+            });
+        });
+        self.trial = Some(Trial { wanted, _work: work });
+    }
+
     fn set_choice(&mut self, set: &dyn Fn(&mut Choice), cx: &mut Context<'_, Self>) {
         let Some(choice) = self.exporting.as_mut() else { return };
         let fit = choice.fit;
@@ -86,11 +149,12 @@ impl EditorScreen {
             let fit = choice.fit;
             self.studio.update(cx, |studio, cx| studio.change_settings(|settings| settings.fit_limit = fit, cx));
         }
+        self.try_size(cx);
         cx.notify();
     }
 
     pub(super) fn leave_export(&mut self, cx: &mut Context<'_, Self>) {
-        self.exporting = None;
+        (self.exporting, self.trial) = (None, None);
         self.studio.update(cx, Studio::forget_export);
         cx.notify();
     }
