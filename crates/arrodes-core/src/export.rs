@@ -229,7 +229,9 @@ pub fn from_samples(written: &[Written], pieces: &[Range<usize>], pictures: usiz
         .collect();
     let all = || written.iter().enumerate();
     let wholes: Vec<usize> = all().filter(|(_, picture)| picture.whole).map(|(at, _)| at).collect();
-    let whole: Vec<u64> = wholes.iter().map(|at| written[*at].bytes).collect();
+    // the encoder begins with care, and its first whole picture is about half as large as those that follow
+    let first = usize::from(wholes.len() > 2);
+    let whole: Vec<u64> = wholes[first..].iter().map(|at| written[*at].bytes).collect();
     let others = all().filter(|(at, picture)| !picture.whole && !begins.contains(at));
     let others: Vec<u64> = others.map(|(_, picture)| picture.bytes).collect();
     let mut distances: Vec<usize> = wholes.windows(2).map(|two| two[1] - two[0]).collect();
@@ -485,6 +487,7 @@ mod tests {
         for begins in [60, 120, 180] {
             written[begins].bytes = 700;
         }
+        written[0].bytes = 500;
         let real = 63 * 1000 + (3000 - 63) * 10;
         assert_eq!(from_samples(&written, &pieces, 3000), real);
         // pieces as long as that distance begin with a whole picture each, and these count
