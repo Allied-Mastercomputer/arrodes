@@ -10,7 +10,7 @@ use std::time::Duration;
 use arrodes_common::cutter::{compose, finished_size, Events, MadeFace, Seen};
 use arrodes_core::bitmap::{fit_into, row_length, Bitmap};
 use arrodes_core::drawing::scene::Writer;
-use arrodes_core::export::{from_samples, samples, Cut, ExportPlan, Format as Kind, Quality, GIF_FPS};
+use arrodes_core::export::{from_samples, samples, Cut, ExportPlan, Format as Kind, Quality, Written, GIF_FPS};
 use arrodes_core::gifs::GifFile;
 use arrodes_core::paint::flip_rows;
 use arrodes_core::port::{Film, PortError, PortResult};
@@ -20,10 +20,10 @@ use windows::core::{Error, Interface, Result, GUID, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFCreateSourceReaderFromURL, MFMediaType_Audio,
-    MFMediaType_Video, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
+    MFMediaType_Video, MFSampleExtension_CleanPoint, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_PD_DURATION,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
@@ -585,8 +585,8 @@ impl Drop for Passing {
     }
 }
 
-/// How large each picture is in a file, in their order. None of them is made visible.
-fn sizes_of(path: &Path) -> Result<Vec<u64>> {
+/// The pictures of a file as they are written there, in their order. None of them is made visible.
+fn written_in(path: &Path) -> Result<Vec<Written>> {
     let first = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0.cast_unsigned();
     // SAFETY: the constants live for the program, everything else for the calls.
     let reader = unsafe {
@@ -595,12 +595,14 @@ fn sizes_of(path: &Path) -> Result<Vec<u64>> {
         reader.SetStreamSelection(first, true)?;
         reader
     };
-    let mut sizes = Vec::new();
+    let mut all = Vec::new();
     while let Some((_, sample)) = next(&reader)? {
-        // SAFETY: the call only reads.
-        sizes.push(u64::from(unsafe { sample.GetTotalLength() }?));
+        // SAFETY: the calls only read.
+        let (bytes, whole) =
+            unsafe { (sample.GetTotalLength()?, sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0)) };
+        all.push(Written { bytes: u64::from(bytes), whole: whole != 0 });
     }
-    Ok(sizes)
+    Ok(all)
 }
 
 /// How many bytes the whole video takes: pieces of it are written as all of it would be.
@@ -642,7 +644,7 @@ pub fn weigh(
         encoder.frame(std::sync::Arc::new(pixels), ticks).map_err(failed)?;
     }
     encoder.finish().map_err(failed)?;
-    let pictures = from_samples(&sizes_of(&file.0).map_err(failed)?, &pieces, times.len());
+    let pictures = from_samples(&written_in(&file.0).map_err(failed)?, &pieces, times.len());
     let sound = plan.quality.audio_bps * times.len() as u64 / u64::from(fps) / 8;
     Ok(pictures + sound)
 }

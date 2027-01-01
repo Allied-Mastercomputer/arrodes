@@ -36,6 +36,8 @@ use crate::words::Words;
 const HEIGHT: u32 = 720;
 /// The small pictures on the strip of the screen.
 const STRIP: u32 = 24;
+/// So many are made before somebody else has a turn, as the picture of the moment that is looked at.
+const AT_ONCE: usize = 2;
 /// How often a tab that is not seen asks whether it is by now.
 const AGAIN: Duration = POLL.saturating_mul(5);
 /// Every how manyth of them is made first.
@@ -376,7 +378,7 @@ impl EditorScreen {
         let order = (0..STRIP).filter(|i| i % STEP == 0).chain((0..STRIP).filter(|i| i % STEP != 0));
         let order: Vec<u32> = order.collect();
         let begun = Instant::now();
-        for some in order.chunks(STRIP.div_ceil(STEP) as usize) {
+        for some in order.chunks(AT_ONCE) {
             // the others wait until somebody turns to them
             loop {
                 match screen.read_with(cx, |screen: &Self, _| screen.seen) {

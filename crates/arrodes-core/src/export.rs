@@ -205,25 +205,37 @@ pub fn samples(pictures: usize, fps: u32) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// How many bytes all pictures take, from those of the pieces in their order. Where one piece follows another the whole picture is new, which
-/// the video itself never has to pay for.
+/// A picture as the encoder has written it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    pub bytes: u64,
+    /// It is whole in itself. These come at even distances and take many times as much as what changes between them.
+    pub whole: bool,
+}
+
+/// How many bytes all pictures take, from those of the pieces in their order. The whole ones are counted apart. Where one piece follows another
+/// there is more change than the video ever has, so that picture tells nothing unless it is a whole one.
 #[must_use]
-pub fn from_samples(bytes: &[u64], pieces: &[Range<usize>], pictures: usize) -> u64 {
-    let mut sorted = bytes.to_vec();
-    sorted.sort_unstable();
-    let Some(usual) = sorted.get(sorted.len() / 2).copied() else { return 0 };
-    let mut bytes = bytes.to_vec();
-    let mut at = 0;
-    for piece in pieces {
-        if at > 0 {
-            if let Some(first) = bytes.get_mut(at) {
-                *first = (*first).min(usual);
-            }
-        }
-        at += piece.len();
-    }
-    let all: u128 = bytes.iter().map(|bytes| u128::from(*bytes)).sum();
-    u64::try_from(all * pictures as u128 / bytes.len() as u128).unwrap_or(u64::MAX)
+pub fn from_samples(written: &[Written], pieces: &[Range<usize>], pictures: usize) -> u64 {
+    let mean = |bytes: &[u64]| bytes.iter().sum::<u64>() / (bytes.len() as u64).max(1);
+    let begins: Vec<usize> = pieces
+        .iter()
+        .scan(0, |at, piece| {
+            let begin = *at;
+            *at += piece.len();
+            Some(begin)
+        })
+        .skip(1)
+        .collect();
+    let all = || written.iter().enumerate();
+    let wholes: Vec<usize> = all().filter(|(_, picture)| picture.whole).map(|(at, _)| at).collect();
+    let whole: Vec<u64> = wholes.iter().map(|at| written[*at].bytes).collect();
+    let others = all().filter(|(at, picture)| !picture.whole && !begins.contains(at));
+    let others: Vec<u64> = others.map(|(_, picture)| picture.bytes).collect();
+    let mut distances: Vec<usize> = wholes.windows(2).map(|two| two[1] - two[0]).collect();
+    distances.sort_unstable();
+    let count = distances.get(distances.len() / 2).map_or(whole.len().min(1), |usual| pictures.div_ceil(*usual));
+    mean(&whole) * count as u64 + mean(&others) * pictures.saturating_sub(count) as u64
 }
 
 /// How large the file got for one choice, learned by writing pieces of it.
@@ -467,13 +479,19 @@ mod tests {
         let pieces = samples(3000, 30);
         assert_eq!((pieces.len(), pieces[0].clone()), (5, 0..60));
         assert!(pieces.windows(2).all(|two| two[0].end < two[1].start) && pieces[4].end <= 3000, "{pieces:?}");
-        // each picture takes 10, and where a piece begins anew it takes 500
-        let mut bytes = vec![10; 300];
-        bytes[0] = 300;
-        for begins in [60, 120, 180, 240] {
-            bytes[begins] = 500;
+        // a whole picture every 48 takes 1000, each of the others 10, and where a piece begins anew much has changed
+        let mut written: Vec<Written> =
+            (0..300).map(|at| Written { bytes: if at % 48 == 0 { 1000 } else { 10 }, whole: at % 48 == 0 }).collect();
+        for begins in [60, 120, 180] {
+            written[begins].bytes = 700;
         }
-        assert_eq!(from_samples(&bytes, &pieces, 3000), 32_900);
+        let real = 63 * 1000 + (3000 - 63) * 10;
+        assert_eq!(from_samples(&written, &pieces, 3000), real);
+        // pieces as long as that distance begin with a whole picture each, and these count
+        let even: Vec<Range<usize>> = (0..5).map(|i| i * 600..i * 600 + 48).collect();
+        let written: Vec<Written> =
+            (0..240).map(|at| Written { bytes: if at % 48 == 0 { 1000 } else { 10 }, whole: at % 48 == 0 }).collect();
+        assert_eq!(from_samples(&written, &even, 3000), real);
         assert_eq!(from_samples(&[], &pieces, 3000), 0);
     }
 
