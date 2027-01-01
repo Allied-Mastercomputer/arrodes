@@ -293,7 +293,7 @@ impl DrawScreen {
             screen.file.menu = !screen.file.menu;
             cx.notify();
         });
-        let file = Button::new("file", words.file()).icon(Icon::ChevronDown).tone(Tone::Ghost).on_click(unfold);
+        let file = Button::new("file", words.file()).opens().tone(Tone::Ghost).on_click(unfold);
         let menu = self.file.menu.then(|| {
             let place = div().absolute().top_full().left_0().pt(Look::of(cx).density.row_gap);
             deferred(place.child(div().occlude().child(self.file_menu(words, cx))))

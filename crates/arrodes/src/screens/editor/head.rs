@@ -33,7 +33,7 @@ impl EditorScreen {
             screen.filing = !screen.filing;
             cx.notify();
         });
-        let file = Button::new("file", words.file()).icon(Icon::ChevronDown).tone(Tone::Ghost).disabled(reading);
+        let file = Button::new("file", words.file()).opens().tone(Tone::Ghost).disabled(reading);
         let menu = self.filing.then(|| {
             deferred(div().absolute().top_full().left_0().pt(look.density.row_gap).child(self.file_menu(words, cx)))
         });

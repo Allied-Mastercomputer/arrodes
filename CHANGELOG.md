@@ -38,6 +38,7 @@ Known faults: #9
 - "Shortcuts" in the main window and in the tray opens the sheet with all keys, as F1 does ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Changed
+- The arrow of the File button stands behind its name, and a narrow part on the timeline keeps its name readable
 - Pictures are taken without the pointer. It has a switch of its own there, apart from that of videos
 - The panel of the video editor has the whole height of the window, and the rows of the timeline always take the same room
 - The main window comes back where it was left

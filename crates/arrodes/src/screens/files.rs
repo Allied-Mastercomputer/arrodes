@@ -527,7 +527,7 @@ impl FilesScreen {
             |id: &'static str, name: &'static str| Button::new(id, name).tone(Tone::Ghost).size(ButtonSize::Small);
         let all = act(cx, |files: &mut Self, _, cx| files.unfold(Unfolded::All, cx));
         let crowd = Button::new("all-files", self.files.len().to_string())
-            .icon(Icon::ChevronDown)
+            .opens()
             .tone(Tone::Ghost)
             .size(ButtonSize::Small)
             .on_click(all);
