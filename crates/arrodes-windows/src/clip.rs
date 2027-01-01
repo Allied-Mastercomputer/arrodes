@@ -1,11 +1,12 @@
 //! The clipboard: what was just made can be pasted at once.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use arboard::{Clipboard as Board, ImageData};
 use arrodes_core::bitmap::Bitmap;
+use arrodes_core::library::{is_layered, kind_of_file, Kind};
 use arrodes_core::port::{Clipboard, PortError, PortResult};
 
 /// The clipboard of Windows.
@@ -41,7 +42,7 @@ impl Clipboard for SystemClipboard {
     }
 
     fn picture(&self) -> PortResult<Option<Bitmap>> {
-        with(|board| match board.get_image() {
+        let picture = with(|board| match board.get_image() {
             Ok(image) => {
                 let (width, height) = (u32::try_from(image.width), u32::try_from(image.height));
                 let size = width.ok().zip(height.ok());
@@ -49,6 +50,26 @@ impl Clipboard for SystemClipboard {
             }
             Err(arboard::Error::ContentNotAvailable) => Ok(None),
             Err(error) => Err(error),
-        })
+        });
+        // a program may offer a picture nobody else can read, and the file explorer offers the file
+        if let Err(error) = &picture {
+            tracing::warn!("the picture of the clipboard cannot be read: {error}");
+        }
+        if let Ok(Some(picture)) = picture {
+            return Ok(Some(picture));
+        }
+        let files = with(|board| match board.get().file_list() {
+            Ok(files) => Ok(files),
+            Err(arboard::Error::ContentNotAvailable) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        })?;
+        let mut pictures = files.iter().filter(|path| kind_of_file(path) == Some(Kind::Picture) && !is_layered(path));
+        Ok(pictures.find_map(|path| load(path).ok()))
     }
+}
+
+fn load(path: &Path) -> Result<Bitmap, image::ImageError> {
+    let picture = image::open(path)?.into_rgba8();
+    let (width, height) = picture.dimensions();
+    Ok(Bitmap::from_rgba(width, height, picture.into_raw()).unwrap_or_else(|| Bitmap::filled(1, 1, [0; 4])))
 }

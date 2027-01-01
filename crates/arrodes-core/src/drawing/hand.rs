@@ -374,7 +374,17 @@ impl Hand {
                 self.typing = Some(Typing { id, text: String::new(), fresh: true });
                 return Asked::Type;
             }
-            Tool::Sign => self.put_sign(at),
+            Tool::Sign => {
+                // a press on one that is there means that one: to move it, or to write in it with the next press
+                let sign = |id: &Id| matches!(self.sheet.get(*id).map(|mark| &mark.kind), Some(Kind::Sign { .. }));
+                match self.sheet.at(at, reach).filter(sign) {
+                    Some(id) => {
+                        self.sheet.choose([id]);
+                        self.start_moving(at);
+                    }
+                    None => self.put_sign(at),
+                }
+            }
             Tool::Shape | Tool::Arrow | Tool::Hide | Tool::Stress => {
                 self.sheet.begin();
                 let id = self.sheet.add(Mark::new(self.new_kind(place, place), self.style));

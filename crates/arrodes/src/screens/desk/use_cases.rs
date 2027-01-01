@@ -3349,6 +3349,36 @@ fn the_picture_stands_still_whatever_is_in_hand(cx: &mut TestAppContext) {
     }
 }
 
+/// The sign in a new bubble is only an example: what is written takes its place, whatever tool is in hand.
+#[gpui_kit::test]
+fn a_bubble_is_written_in(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-bubble", cx, nothing_wrong);
+    user.has_a_picture();
+    let path = user.studio.read_with(user.cx, |studio, _| studio.entries()[0].path.clone());
+    user.presses(Slot::Card, "Close the card");
+    user.studio.update(user.cx, |studio, cx| studio.open_picture(path, cx));
+    user.settle();
+    let drawing = Slot::Drawing(1);
+    let words = |user: &mut User<'_>| -> Vec<String> {
+        let files = user.desk.read_with(user.cx, |desk, _| desk.files.as_ref().and_then(WeakEntity::upgrade)).unwrap();
+        let screen = files.read_with(user.cx, |files, _| files.picture(1)).unwrap();
+        screen.read_with(user.cx, |screen, _| {
+            let bubble = |item: &arrodes_core::drawing::sheet::Item| match &item.mark.kind {
+                arrodes_core::drawing::mark::Kind::Sign { sign, .. } => Some(sign.text()),
+                _ => None,
+            };
+            screen.drawn().hand.sheet.items().iter().filter_map(bubble).collect()
+        })
+    };
+    user.types(drawing, "n");
+    user.presses(drawing, "Bubble");
+    user.drags(drawing, (560.0, 400.0), (560.0, 400.0));
+    assert_eq!(words(&mut user), ["!"]);
+    user.double_clicks(drawing, (560.0, 400.0));
+    user.writes(drawing, "ok");
+    assert_eq!(words(&mut user), ["ok"]);
+}
+
 /// Cropping is a step like every other one, and the picture is as large as the crop said.
 #[gpui_kit::test]
 fn a_crop_is_undone(cx: &mut TestAppContext) {

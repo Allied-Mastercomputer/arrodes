@@ -20,7 +20,7 @@ use arrodes_core::drawing::scene::Writer;
 use arrodes_core::drawing::sheet::Id;
 use arrodes_core::drawing::work::{whole_pixels, Work};
 use arrodes_core::port::Monitor;
-use gpui_kit::component::input::{InputEvent, SelectAll, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AppContext, Bounds, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, Subscription,
@@ -120,6 +120,8 @@ pub struct DrawScreen {
     open: Option<Open>,
     /// The frame that is being pulled before it is agreed to, and its fixed shape.
     crop: Option<Rect>,
+    /// The picture of a sheet that is cropped, and not the sheet.
+    crop_of: Option<Id>,
     ratio: usize,
     rulers: bool,
     panel: bool,
@@ -196,7 +198,7 @@ impl Drawn for DrawScreen {
         let writer = self.writer.clone();
         (self.words, self.open) = (None, None);
         self.work.hand.take(tool, &*writer);
-        self.crop = (tool == Tool::Crop).then(|| self.work.frame());
+        (self.crop, self.crop_of) = ((tool == Tool::Crop).then(|| self.work.frame()), None);
         self.follow();
         cx.notify();
     }
@@ -260,6 +262,7 @@ impl DrawScreen {
             words: None,
             open: None,
             crop: None,
+            crop_of: None,
             ratio: 0,
             rulers: false,
             panel: join || work.is_sheet(),
@@ -496,7 +499,7 @@ impl DrawScreen {
             return;
         }
         if let Some(before) = self.crop {
-            self.drag = Some(if begins_anew(before, at, self.work.whole()) {
+            self.drag = Some(if begins_anew(before, at, self.crop_room()) {
                 Drag::NewFrame { from: at }
             } else {
                 Drag::Frame { side: None, from: at, before }
@@ -534,6 +537,15 @@ impl DrawScreen {
         let beside = empty && !event.modifiers.shift && self.frame_is_free() && !self.work.frame().contains(at);
         if beside {
             self.drag = Some(Drag::NewFrame { from: at });
+            return;
+        }
+        // words and signs beside the picture would be in no file, and nobody would see them
+        let hand = &mut self.work.hand;
+        if matches!(hand.tool(), Tool::Text | Tool::Sign) && hand.typing().is_none() && !self.work.frame().contains(at)
+        {
+            self.work.hand.sheet.choose([]);
+            self.follow();
+            cx.notify();
             return;
         }
         match self.work.hand.press(at, held(event.modifiers), reach, &*writer) {
@@ -605,7 +617,7 @@ impl DrawScreen {
             }
             Some(Drag::Frame { side, from, before }) => {
                 let to = self.at(event.position);
-                let whole = self.work.whole();
+                let whole = self.crop_room();
                 let moved = self.crop.is_none() && side.is_none();
                 let room = self.frame_room(before).filter(|_| moved).unwrap_or(whole);
                 let frame = pull_frame(before, side, to - from, self.ratio, room);
@@ -619,7 +631,7 @@ impl DrawScreen {
             }
             Some(Drag::NewFrame { from }) => {
                 let to = self.at(event.position);
-                let (ratio, whole) = (bars::RATIOS[self.ratio], self.work.whole());
+                let (ratio, whole) = (bars::RATIOS[self.ratio], self.crop_room());
                 if self.crop.is_some() {
                     self.crop = new_frame(from, to, ratio, whole).map(whole_pixels).or(self.crop);
                 } else if let Some(frame) =
@@ -670,10 +682,7 @@ impl DrawScreen {
     /// Puts a field over the mark, in which its words are typed with every key of the keyboard and any language.
     fn type_words(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(typing) = self.work.hand.typing().cloned() else { return };
-        if typing.text == EXAMPLE {
-            // what stands in a new bubble is only an example, so the first letter takes its place
-            cx.on_next_frame(window, |_, window, cx| window.dispatch_action(Box::new(SelectAll), cx));
-        }
+        let example = typing.text == EXAMPLE;
         let state = cx.new(|cx| TextareaState::new(window, cx).default_value(typing.text));
         let follow = cx.subscribe_in(&state, window, |screen, state, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -682,7 +691,13 @@ impl DrawScreen {
                 screen.touched(cx);
             }
         });
-        state.update(cx, |state, cx| state.focus(window, cx));
+        state.update(cx, |state, cx| {
+            state.focus(window, cx);
+            if example {
+                // what stands in a new bubble is only an example, so the first letter takes its place
+                state.select_all(window, cx);
+            }
+        });
         // the press that led here would take the focus away from the new field
         cx.stop_propagation();
         self.words = Some(Words { state, _follow: follow });
@@ -742,9 +757,29 @@ impl DrawScreen {
         self.change_sheet(Work::redo, cx);
     }
 
+    /// What can be kept by a crop.
+    fn crop_room(&self) -> Rect {
+        let of = self.crop_of.and_then(|id| self.work.crop_room(id));
+        of.map_or_else(|| self.work.whole(), |room| room.intersect(self.work.whole()))
+    }
+
+    /// Crops the chosen picture of a sheet, and leaves the sheet as it is.
+    fn crop_chosen(&mut self, cx: &mut Context<'_, Self>) {
+        let chosen = self.work.hand.sheet.only_chosen().map(|(id, _)| id);
+        let id = chosen.filter(|id| self.work.is_sheet() && self.work.crop_room(*id).is_some());
+        self.take(Tool::Crop, cx);
+        if id.is_some() {
+            self.crop_of = id;
+            self.crop = Some(whole_pixels(self.crop_room()));
+        }
+    }
+
     fn agree_crop(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(frame) = self.crop.take() {
-            self.work.crop(frame);
+            match self.crop_of.take() {
+                Some(id) => self.change_sheet(|work| work.crop_picture(id, frame), cx),
+                None => self.work.crop(frame),
+            }
             self.take(self.work.hand.waiting(), cx);
             self.fit(cx);
             self.touched(cx);
@@ -835,6 +870,11 @@ impl DrawScreen {
                 self.answer_by_key(cx);
                 cx.stop_propagation();
             }
+            return;
+        }
+        // a number is done with Enter, and the next letter is a tool again
+        if key == "enter" && self.words.is_none() && is_typing(window) {
+            window.focus(&self.focus, cx);
             return;
         }
         // everything else belongs to the words while they are typed

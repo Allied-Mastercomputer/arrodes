@@ -5,7 +5,6 @@ use allied_gpui::{
     Segmented, Styling, Switch, Tone, WindowPanel,
 };
 use arrodes_core::drawing::align::Edge;
-use arrodes_core::drawing::hand::Tool;
 use arrodes_core::drawing::join::{Order, Way};
 use arrodes_core::drawing::mark::{Kind, Mark, ShapeLook};
 use arrodes_core::drawing::sheet::Id;
@@ -20,7 +19,6 @@ use kurbo::Size;
 
 use super::DrawScreen;
 use crate::screens::support::{act, change, hint};
-use crate::screens::tools::Drawn;
 use crate::words::Words;
 
 /// The fields for the width and the height of the chosen mark.
@@ -42,7 +40,10 @@ impl Sizes {
         let width = cx.new(|cx| InputState::new(window, cx));
         let height = cx.new(|cx| InputState::new(window, cx));
         let follow = |field: &Entity<InputState>, wide: bool, window: &mut Window, cx: &mut Context<'_, DrawScreen>| {
-            cx.subscribe_in(field, window, move |screen: &mut DrawScreen, field, event: &InputEvent, _, cx| {
+            cx.subscribe_in(field, window, move |screen: &mut DrawScreen, field, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    window.focus(&screen.focus, cx);
+                }
                 if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     let typed = field.read(cx).value().trim().parse::<f64>().ok();
                     screen.resize(wide, typed, cx);
@@ -305,7 +306,7 @@ impl DrawScreen {
                 cx,
             );
         });
-        let crop = act(cx, |screen: &mut Self, _, cx| Drawn::take(screen, Tool::Crop, cx));
+        let crop = act(cx, |screen: &mut Self, _, cx| screen.crop_chosen(cx));
         let own = act(cx, |screen: &mut Self, _, cx| {
             screen.change_picture(
                 |kind| {

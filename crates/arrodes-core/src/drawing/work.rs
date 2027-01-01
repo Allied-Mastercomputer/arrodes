@@ -309,6 +309,40 @@ impl Work {
         self.hand.sheet.end();
     }
 
+    /// Where a picture of the sheet can be cropped; none for one that stands at an angle.
+    #[must_use]
+    pub fn crop_room(&self, id: Id) -> Option<Rect> {
+        let block = self.hand.sheet.get(id)?.block()?;
+        (block.angle.sin().abs() < 1e-6 && block.angle.cos() > 0.0)
+            .then(|| Rect::from_center_size(block.middle, block.size))
+    }
+
+    /// Keeps only `part` of one picture. What is left stays where it was seen.
+    pub fn crop_picture(&mut self, id: Id, part: Rect) {
+        let Some(room) = self.crop_room(id) else { return };
+        let part = part.intersect(room);
+        self.hand.sheet.begin();
+        self.hand.sheet.change(id, |mark| {
+            let mut mark = mark.clone();
+            if let Kind::Picture { picture, block, flipped, tipped, .. } = &mut mark.kind {
+                let (across, down) =
+                    (f64::from(picture.width()) / room.width(), f64::from(picture.height()) / room.height());
+                // a picture that was turned over shows its right side on the left
+                let left = if *flipped { room.x1 - part.x1 } else { part.x0 - room.x0 };
+                let top = if *tipped { room.y1 - part.y1 } else { part.y0 - room.y0 };
+                let seen =
+                    Rect::from_origin_size((left * across, top * down), (part.width() * across, part.height() * down));
+                if let Some(rest) = picture.crop(area_of(seen)) {
+                    *picture = Arc::new(rest);
+                    *block = Block { middle: part.center(), size: part.size(), ..*block };
+                }
+            }
+            mark
+        });
+        self.arrange();
+        self.hand.sheet.end();
+    }
+
     #[must_use]
     pub fn pictures(&self) -> usize {
         self.hand.sheet.items().iter().filter(|item| matches!(item.mark.kind, Kind::Picture { .. })).count()
@@ -721,6 +755,28 @@ mod tests {
         work.set_order(Order { way: Way::Grid, ..Order::default() });
         let after = work.hand.sheet.get(first).unwrap().bounds();
         assert!(after.height() > after.width() && after.contains(work.hand.sheet.get(note).unwrap().bounds().center()));
+    }
+
+    #[test]
+    fn one_picture_of_a_sheet_is_cropped_alone() {
+        let mut work = Work::of_picture(picture(300, 200));
+        work.add_picture(picture(100, 200));
+        work.set_order(Order { way: Way::Free, ..Order::default() });
+        let id = work.hand.sheet.items()[0].id;
+        let room = work.crop_room(id).unwrap();
+        let sizes = |work: &Work| -> Vec<(u32, u32)> {
+            let size = |item: &Item| match &item.mark.kind {
+                Kind::Picture { picture, .. } => (picture.width(), picture.height()),
+                _ => (0, 0),
+            };
+            work.hand.sheet.items().iter().map(size).collect()
+        };
+        let before = sizes(&work);
+        work.crop_picture(id, Rect::new(room.x0, room.y0, room.center().x, room.y1));
+        let after = sizes(&work);
+        assert_eq!((after[0].0 * 2, after[0].1, after[1]), (before[0].0, before[0].1, before[1]));
+        work.undo();
+        assert_eq!(sizes(&work), before);
     }
 
     #[test]

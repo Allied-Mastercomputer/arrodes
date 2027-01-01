@@ -138,7 +138,7 @@ impl DrawScreen {
             change(cx, |screen: &mut Self, chosen: &usize, _, cx| {
                 screen.ratio = *chosen;
                 if let (Some(ratio), Some(frame)) = (RATIOS[*chosen], screen.crop) {
-                    screen.crop = Some(whole_pixels(super::stage::in_ratio(frame, ratio, screen.work.whole())));
+                    screen.crop = Some(whole_pixels(super::stage::in_ratio(frame, ratio, screen.crop_room())));
                 }
                 cx.notify();
             }),

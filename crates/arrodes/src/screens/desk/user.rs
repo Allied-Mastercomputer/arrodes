@@ -274,6 +274,17 @@ impl<'a> User<'a> {
     #[track_caller]
     pub fn double_presses(&mut self, slot: Slot, label: &str) {
         let position = self.middle_of(slot, label);
+        self.double_clicks_at(slot, position);
+    }
+
+    /// Presses a place of the desktop twice.
+    #[track_caller]
+    pub fn double_clicks(&mut self, slot: Slot, at: (f32, f32)) {
+        self.double_clicks_at(slot, View::of_monitor(&MONITOR, (0, 0)).to_window(at));
+    }
+
+    #[track_caller]
+    fn double_clicks_at(&mut self, slot: Slot, position: Point<Pixels>) {
         let window = self.window(slot);
         let mut cx = VisualTestContext::from_window(window, self.cx);
         for click_count in [1, 2] {
