@@ -422,7 +422,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "arrodes"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "allied-gpui",
  "am-tokens",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-common"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "am-tokens",
  "arrodes-core",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "am-tokens",
  "gif",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-linux"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arboard",
  "arrodes-common",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "arrodes-windows"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arboard",
  "arrodes-common",

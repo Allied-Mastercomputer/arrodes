@@ -8,18 +8,18 @@ part gets its number and its date.
 
 ## [Unreleased]
 
-Known faults: #9
+## [0.4.1] - 2027-01-01
 
 ### Added
-- The right button on a mark opens a menu: copy it, double it, bring it to the front or the back, hold it fast, remove it
-- [ and ] make a line thinner and thicker, and words smaller and larger
-- The sound of the machine is switched in the bar while it records
-- The folders of videos and pictures are opened from the settings
-- While a region is drawn, Shift holds a square and Space moves it
-- In a finished video K plays and stops, and a press on its pictures goes to that moment
-- The parts of a video change places: drag one over the others, or move it with Alt and an arrow key. Texts, zooms and what is hidden go along
-- Several marks are turned and resized together by the frame around them
-- "Save as" offers PNG and JPEG
+- The right button on a mark opens a menu: copy it, double it, bring it to the front or the back, hold it fast, remove it ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- [ and ] make a line thinner and thicker, and words smaller and larger ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The sound of the machine is switched in the bar while it records ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The folders of videos and pictures are opened from the settings ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- While a region is drawn, Shift holds a square and Space moves it ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- In a finished video K plays and stops, and a press on its pictures goes to that moment ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The parts of a video change places: drag one over the others, or move it with Alt and an arrow key. Texts, zooms and what is hidden go along ([0dc7e67](https://github.com/Allied-Mastercomputer/arrodes/commit/0dc7e67))
+- Several marks are turned and resized together by the frame around them ([8b30df6](https://github.com/Allied-Mastercomputer/arrodes/commit/8b30df6))
+- "Save as" offers PNG and JPEG ([2ab0412](https://github.com/Allied-Mastercomputer/arrodes/commit/2ab0412))
 - A ring of actions around the pointer, called from every program with Alt and the key below Escape: flick towards one and let go, or press its number. While something is recorded it steers the recording ([47f18b0](https://github.com/Allied-Mastercomputer/arrodes/commit/47f18b0))
 - Settings have a page for the ring: what is in it, in which order, and how it is called. The side button of the mouse can call it too ([5cf2600](https://github.com/Allied-Mastercomputer/arrodes/commit/5cf2600))
 - A thin line on an edge of the screen opens half of the ring. It can be dragged along the edges, sent away for an hour, or turned off ([5cf2600](https://github.com/Allied-Mastercomputer/arrodes/commit/5cf2600))
@@ -38,17 +38,17 @@ Known faults: #9
 - "Shortcuts" in the main window and in the tray opens the sheet with all keys, as F1 does ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Changed
-- The arrow of the File button stands behind its name, and a narrow part on the timeline keeps its name readable
-- Pictures are taken without the pointer. It has a switch of its own there, apart from that of videos
-- The panel of the video editor has the whole height of the window, and the rows of the timeline always take the same room
-- The main window comes back where it was left
-- The picture in the tray is red while something is recorded
-- The settings tell the whole path of a folder, and not its last two names
-- The buttons of a recording bar tell their names beside the bar, and no longer over its other buttons
-- The video editor finds a picture of the video faster
-- The video editor shows its strip of pictures little by little, and no longer only once all of them and the sound are read
-- An empty library says what is missing, and leads to the place where it is made
-- The card of a finished video goes by itself after the time that is set for cards, as that of a picture does
+- The arrow of the File button stands behind its name, and a narrow part on the timeline keeps its name readable ([2bccf0b](https://github.com/Allied-Mastercomputer/arrodes/commit/2bccf0b))
+- Pictures are taken without the pointer. It has a switch of its own there, apart from that of videos ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The panel of the video editor has the whole height of the window, and the rows of the timeline always take the same room ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The main window comes back where it was left ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The picture in the tray is red while something is recorded ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The settings tell the whole path of a folder, and not its last two names ([9ebabf7](https://github.com/Allied-Mastercomputer/arrodes/commit/9ebabf7))
+- The buttons of a recording bar tell their names beside the bar, and no longer over its other buttons ([9ebabf7](https://github.com/Allied-Mastercomputer/arrodes/commit/9ebabf7))
+- The video editor finds a picture of the video faster ([9ebabf7](https://github.com/Allied-Mastercomputer/arrodes/commit/9ebabf7))
+- The video editor shows its strip of pictures little by little, and no longer only once all of them and the sound are read ([0dc7e67](https://github.com/Allied-Mastercomputer/arrodes/commit/0dc7e67))
+- An empty library says what is missing, and leads to the place where it is made ([8b30df6](https://github.com/Allied-Mastercomputer/arrodes/commit/8b30df6))
+- The card of a finished video goes by itself after the time that is set for cards, as that of a picture does ([8b30df6](https://github.com/Allied-Mastercomputer/arrodes/commit/8b30df6))
 - A new logo, drawn for every size from 16 to 256 pixels ([811a2ab](https://github.com/Allied-Mastercomputer/arrodes/commit/811a2ab))
 - The frames a second are chosen in the main window and no longer in the bar before a recording ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))
 - The cards in the corners of the screen no longer lie over the taskbar ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))
@@ -60,14 +60,14 @@ Known faults: #9
 - Pictures and videos remember apart what is captured. A picture begins with dragging a part ([e9b64b6](https://github.com/Allied-Mastercomputer/arrodes/commit/e9b64b6))
 
 ### Fixed
-- What is drawn and not saved is still there after a crash or a power cut: it waits in the library
-- A recording of the screen leaves the pointer out when that is wanted
-- "Edit first" begins with the clicks, the ring around the pointer and the keys as they were set
-- The right button that leaves the choosing of a region no longer opens a menu of what lies below
-- The small card of a recorded tab shows that tab, also when another one is in front, and its video is named after it
-- "Zoom at every click" takes no zoom away where nobody clicked
-- "Good" and "Smaller file" make the file about as large as it was told: what was told as 4.5 MB had been 10.2 MB
-- While an app is recorded, the pointer over another window is no longer drawn into the video of the app
+- What is drawn and not saved is still there after a crash or a power cut: it waits in the library ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- A recording of the screen leaves the pointer out when that is wanted ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- "Edit first" begins with the clicks, the ring around the pointer and the keys as they were set ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The right button that leaves the choosing of a region no longer opens a menu of what lies below ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- The small card of a recorded tab shows that tab, also when another one is in front, and its video is named after it ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- "Zoom at every click" takes no zoom away where nobody clicked ([da81b99](https://github.com/Allied-Mastercomputer/arrodes/commit/da81b99))
+- "Good" and "Smaller file" make the file about as large as it was told: what was told as 4.5 MB had been 10.2 MB ([8b30df6](https://github.com/Allied-Mastercomputer/arrodes/commit/8b30df6))
+- While an app is recorded, the pointer over another window is no longer drawn into the video of the app ([8b30df6](https://github.com/Allied-Mastercomputer/arrodes/commit/8b30df6))
 - Arrodes could end by itself a few seconds after its start, while it read the pictures of videos ([ae44c83](https://github.com/Allied-Mastercomputer/arrodes/commit/ae44c83))
 - A picture that was copied in another program is pasted before a mark that was copied earlier ([9f93cfe](https://github.com/Allied-Mastercomputer/arrodes/commit/9f93cfe))
 - Ctrl+S saves while a text is being typed ([9f93cfe](https://github.com/Allied-Mastercomputer/arrodes/commit/9f93cfe))
