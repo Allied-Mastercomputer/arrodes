@@ -29,6 +29,7 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, RedrawWindow, MONITOR_DEFAULTTONULL, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE,
 };
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -289,6 +290,8 @@ struct Pipeline {
     pointed: Option<(isize, (i32, i32))>,
     /// Whether `screen` is newer than what was written.
     fresh: bool,
+    /// When the screen showed it.
+    shown: Instant,
     pace: Pace,
     counts: Counts,
     health: Arc<Mutex<Health>>,
@@ -308,10 +311,22 @@ struct Pipeline {
 }
 
 impl Pipeline {
-    /// Now, as a time in the video. It starts at the first frame and stands still during a pause.
-    fn now(&mut self) -> i64 {
-        let begun = *self.begun.get_or_insert_with(Instant::now);
-        ticks(begun.elapsed().saturating_sub(self.skipped))
+    /// A moment of the video. It starts at the first frame and stands still during a pause.
+    fn moment(&mut self, at: Instant) -> Duration {
+        let begun = *self.begun.get_or_insert(at);
+        at.saturating_duration_since(begun).saturating_sub(self.skipped)
+    }
+
+    /// The moment the newest picture belongs to. One that was one too many is asked for again until another comes: should none come, it
+    /// gets a later place.
+    fn newest(&self) -> Instant {
+        let now = Instant::now();
+        let waited = now.checked_sub(self.pace.step() * 3 / 2).unwrap_or(now);
+        if self.fresh {
+            self.shown.max(waited)
+        } else {
+            now
+        }
     }
 
     /// Takes over the pictures that came since the last time. Also in a pause: what the screen shows then is what the video goes on
@@ -319,8 +334,9 @@ impl Pipeline {
     fn collect(&mut self) {
         let arrived = std::mem::take(&mut *lock(&self.arrived.lie));
         self.counts.fetched = Duration::from_micros(self.arrived.fetching.load(Ordering::Relaxed));
-        for Arrived { piece, pixels } in arrived {
+        for Arrived { piece, pixels, shown } in arrived {
             self.counts.came += 1;
+            self.shown = shown;
             if let Some((number, piece)) = piece {
                 self.part(number, &piece, pixels);
             } else {
@@ -372,16 +388,17 @@ impl Pipeline {
         let seen = if self.tracks.is_some() { Stamp::default() } else { self.mixer.stamp(self.extras) };
         let arrow = self.arrow_over_app();
         let pointed = arrow.as_ref().map(|(look, _, place)| (*look, *place));
-        let now = self.born.elapsed();
         let new = self.fresh || seen != self.drawn || pointed != self.pointed;
-        if self.paused.is_some() || !new || !self.pace.is_due(now) {
+        if self.paused.is_some() || !new {
             return Ok(());
         }
+        let moment = self.moment(self.newest());
+        let Some(place) = self.pace.place(moment) else { return Ok(()) };
         if !self.sink.has_room() {
             // the frame stays the newest one and is written when the encoder has room again
             self.counts.left_out += 1;
             self.tell_health();
-            self.pace.written(now);
+            self.pace.taken(place);
             return Ok(());
         }
         let (area, begun) = (self.plan.area, Instant::now());
@@ -400,8 +417,7 @@ impl Pipeline {
         flip_rows(&mut pixels, area.width);
         (self.fresh, self.drawn, self.pointed) = (false, seen, pointed);
         self.counts.drawn += begun.elapsed();
-        self.pace.written(now);
-        self.write(Arc::new(pixels))
+        self.write(Arc::new(pixels), place)
     }
 
     /// The pointer and its place in the picture of a recorded app, while it is over that app.
@@ -489,9 +505,10 @@ impl Pipeline {
         (health.due, health.lost) = (self.counts.written + self.counts.left_out, self.counts.left_out);
     }
 
-    fn write(&mut self, pixels: Pixels) -> Result<(), Error> {
+    fn write(&mut self, pixels: Pixels, place: u64) -> Result<(), Error> {
+        self.pace.taken(place);
         // two frames never share a time: the encoder refuses that
-        let at = self.last.as_ref().map_or(0, |(_, _, last)| last + 1).max(self.now());
+        let at = self.last.as_ref().map_or(0, |(_, _, last)| last + 1).max(ticks(self.pace.moment(place)));
         self.sink.frame(pixels.clone(), at)?;
         self.counts.written += 1;
         self.tell_health();
@@ -536,27 +553,21 @@ impl Pipeline {
     }
 
     fn repeat_when_still(&mut self) -> Result<(), Error> {
-        let now = self.born.elapsed();
         let still = self.last.as_ref().is_some_and(|(_, seen, _)| seen.elapsed() >= STILL);
-        if !still || !self.pace.is_due(now) || !self.sink.has_room() {
-            return Ok(());
+        if still {
+            self.hold()
+        } else {
+            Ok(())
         }
-        self.pace.written(now);
-        self.hold(Duration::ZERO)
     }
 
-    /// Writes the last frame again when it is older than `age`.
-    fn hold(&mut self, age: Duration) -> Result<(), Error> {
-        match self.last.take() {
-            Some((pixels, seen, at)) if seen.elapsed() >= age && self.sink.has_room() => {
-                // kept also when it cannot be written: that a picture came is known by it
-                self.last = Some((pixels.clone(), seen, at));
-                self.write(pixels)
-            }
-            last => {
-                self.last = last;
-                Ok(())
-            }
+    /// Writes the last frame again when there is a place for it.
+    fn hold(&mut self) -> Result<(), Error> {
+        let Some(pixels) = self.last.as_ref().map(|(pixels, ..)| pixels.clone()) else { return Ok(()) };
+        let moment = self.moment(Instant::now());
+        match self.pace.place(moment) {
+            Some(place) if self.sink.has_room() => self.write(pixels, place),
+            _ => Ok(()),
         }
     }
 
@@ -581,7 +592,7 @@ impl Pipeline {
             while !self.sink.has_room() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            self.hold(Duration::ZERO)?;
+            self.hold()?;
         }
         self.sink.close()
     }
@@ -594,6 +605,20 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 struct Arrived {
     piece: Option<(usize, Piece)>,
     pixels: Vec<u8>,
+    /// When the screen showed it.
+    shown: Instant,
+}
+
+/// When the screen showed a picture. Windows tells it by its own clock.
+fn shown_at(frame: &Frame<'_>) -> Instant {
+    let (now, mut count, mut second) = (Instant::now(), 0, 0);
+    // SAFETY: the pointers live for the calls.
+    let known = unsafe { QueryPerformanceCounter(&raw mut count).and(QueryPerformanceFrequency(&raw mut second)) };
+    let ago = frame.timestamp().ok().filter(|_| known.is_ok() && second > 0).and_then(|shown| {
+        let clock = i128::from(count) * i128::from(TICKS_PER_SECOND) / i128::from(second);
+        u64::try_from(clock - i128::from(shown.Duration)).ok()
+    });
+    now.checked_sub(Duration::from_nanos(ago.unwrap_or(0).saturating_mul(100)).min(STILL)).unwrap_or(now)
 }
 
 /// The newest picture of each monitor. Windows has one picture at a time for whoever records, and gives the next one to nobody while
@@ -654,9 +679,10 @@ impl GraphicsCaptureApiHandler for Handler {
         if !is_on_a_monitor(self.area, &piece) {
             return Ok(());
         }
+        let shown = shown_at(frame);
         let pixels = self.bring(frame, seen)?;
         let whole = (seen.width, seen.height) == (self.area.width, self.area.height);
-        self.arrive((!whole).then_some((number, piece)), pixels);
+        self.arrive((!whole).then_some((number, piece)), pixels, shown);
         Ok(())
     }
 }
@@ -672,10 +698,10 @@ impl Handler {
     }
 
     /// Lays a picture down for the one who draws, and goes back to Windows for the next.
-    fn arrive(&self, piece: Option<(usize, Piece)>, pixels: Vec<u8>) {
+    fn arrive(&self, piece: Option<(usize, Piece)>, pixels: Vec<u8>, shown: Instant) {
         let mut lie = lock(&self.arrived.lie);
         lie.retain(|other| other.piece.map(|(number, _)| number) != piece.map(|(number, _)| number));
-        lie.push(Arrived { piece, pixels });
+        lie.push(Arrived { piece, pixels, shown });
         self.arrived.came.notify_one();
     }
 
@@ -693,6 +719,7 @@ impl Handler {
         if part.width == 0 || part.height == 0 {
             return Ok(());
         }
+        let moment = shown_at(frame);
         let pixels = self.bring(frame, part)?;
         let (width, height) = (self.area.width, self.area.height);
         let (pixels, shown) = if (part.width, part.height) == (width, height) {
@@ -710,7 +737,7 @@ impl Handler {
             let desktop = Area { left: window.left + part.left, top: window.top + part.top, ..part };
             *lock(&self.ground) = Ground { desktop, picture: shown };
         }
-        self.arrive(None, pixels);
+        self.arrive(None, pixels, moment);
         Ok(())
     }
 }
@@ -951,6 +978,7 @@ impl Capture {
             arrow: Arrow::default(),
             pointed: None,
             fresh: false,
+            shown: Instant::now(),
             pace: Pace::new(fps),
             counts: Counts::default(),
             health: health.clone(),

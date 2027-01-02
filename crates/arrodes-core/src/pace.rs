@@ -2,34 +2,60 @@
 
 use std::time::Duration;
 
-/// Lets a picture through when its time has come. A screen may change far more often than a video shows.
+/// Parts of a step from one picture of the video to the next.
+const STEP: u128 = 1_000_000_000;
+/// So much of a step a picture may come before its place. At 30 pictures on a screen of 60 Hz half a step is one refresh: the one that
+/// is a hair early is taken, the one in the middle is not.
+const EARLY: u128 = STEP / 4;
+/// So much of a step a picture may come after its place and still take it. Together the two are more than a step, so a screen that runs a
+/// little faster or slower than the video loses or repeats a single picture now and then, and never many in a row.
+const LATE: u128 = STEP;
+
+/// Gives each picture one place in a video that has its pictures at even distances. A screen may change far more often than that, and its
+/// pictures come unevenly. Were their own times written, two would fall on one place and the place beside it would show the one before again.
 #[derive(Debug, Clone, Copy)]
 pub struct Pace {
-    every: Duration,
-    /// The moment for the next picture. It stands on an even beat: a picture that comes late does not push all those after it.
-    next: Duration,
+    fps: u32,
+    /// The first place that is free.
+    next: u64,
 }
 
 impl Pace {
     #[must_use]
     pub fn new(fps: u32) -> Self {
-        Self { every: Duration::from_secs(1) / fps.max(1), next: Duration::ZERO }
+        Self { fps: fps.max(1), next: 0 }
     }
 
-    /// `now` is the time since any fixed moment.
+    /// The place of a picture from this moment of the video; `None` when it is one too many.
     #[must_use]
-    pub fn is_due(&self, now: Duration) -> bool {
-        // The picture nearest to the beat, not the first one after it: one that is a hair early would else be left out,
-        // and the next is a whole refresh of the screen later. A quarter is half a refresh at 30 pictures on 60 Hz.
-        now + self.every / 4 >= self.next
+    pub fn place(&self, moment: Duration) -> Option<u64> {
+        // in parts of a step, of which there are as many as nanoseconds in a second
+        let (exact, free) = (moment.as_nanos() * u128::from(self.fps), u128::from(self.next) * STEP);
+        if exact + EARLY < free {
+            None
+        } else if exact <= free + LATE {
+            Some(self.next)
+        } else {
+            // nothing came for a while: the places in between stay as they are
+            u64::try_from((exact + STEP / 2) / STEP).ok()
+        }
     }
 
-    pub fn written(&mut self, now: Duration) {
-        self.next += self.every;
-        if self.next < now {
-            // nothing came for a while: the beat begins anew, and nothing is made up for
-            self.next = now + self.every;
-        }
+    /// The place is taken, and so are all before it.
+    pub fn taken(&mut self, place: u64) {
+        self.next = place + 1;
+    }
+
+    /// When the picture at this place is shown.
+    #[must_use]
+    pub fn moment(&self, place: u64) -> Duration {
+        Duration::from_nanos(place * 1_000_000_000 / u64::from(self.fps))
+    }
+
+    /// How long one picture is shown.
+    #[must_use]
+    pub fn step(&self) -> Duration {
+        Duration::from_secs(1) / self.fps
     }
 }
 
@@ -49,18 +75,20 @@ pub fn between(fps: u32, refresh: u32) -> Duration {
 mod tests {
     use super::*;
 
-    fn written(source: u64, fps: u32) -> usize {
+    /// The places that pictures from these moments get.
+    fn places(fps: u32, moments: impl Iterator<Item = Duration>) -> Vec<u64> {
         let mut pace = Pace::new(fps);
-        let all =
-            (0..source).map(|i| Duration::from_secs(1) * u32::try_from(i).unwrap() / u32::try_from(source).unwrap());
-        all.filter(|now| {
-            let due = pace.is_due(*now);
-            if due {
-                pace.written(*now);
-            }
-            due
-        })
-        .count()
+        moments
+            .filter_map(|moment| {
+                let free = pace.place(moment)?;
+                pace.taken(free);
+                Some(free)
+            })
+            .collect()
+    }
+
+    fn written(source: u32, fps: u32) -> usize {
+        places(fps, (0..source).map(|i| Duration::from_secs(1) * i / source)).len()
     }
 
     #[test]
@@ -87,14 +115,28 @@ mod tests {
 
     #[test]
     fn pictures_that_come_unevenly_do_not_make_the_video_slower() {
-        let (mut pace, mut count) = (Pace::new(15), 0);
         // every 20 ms somebody looks, as the sound does
-        for now in (0..5000).step_by(20).map(Duration::from_millis) {
-            if pace.is_due(now) {
-                pace.written(now);
-                count += 1;
-            }
-        }
+        let count = places(15, (0..5000).step_by(20).map(Duration::from_millis)).len();
         assert!((74..=76).contains(&count), "{count} of 75");
+    }
+
+    #[test]
+    fn no_picture_is_lost_for_coming_a_little_early_or_late() {
+        // a minute of a screen that is not exactly as fast as the video, whose pictures come up to 1.5 ms beside their time
+        for (rate, most) in [(60.0, 0), (60.1, 7), (59.94, 5)] {
+            let beside = |i: u32| f64::from(i * 7919 % 31) / 10_000.0;
+            let moments = (0..3600).map(|i| Duration::from_secs_f64(f64::from(i) / rate + beside(i)));
+            let places = places(60, moments);
+            let lost = 3600 - places.len();
+            let empty = places.windows(2).filter(|two| two[1] != two[0] + 1).count();
+            assert!(lost + empty <= most, "{rate} Hz: {lost} lost, {empty} places stayed empty");
+        }
+    }
+
+    #[test]
+    fn after_a_rest_a_picture_is_shown_when_it_came() {
+        let places = places(30, [0, 33, 1000, 1033].into_iter().map(Duration::from_millis));
+        assert_eq!(places, [0, 1, 30, 31]);
+        assert_eq!(Pace::new(30).moment(30), Duration::from_secs(1));
     }
 }

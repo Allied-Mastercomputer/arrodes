@@ -15,6 +15,7 @@ part gets its number and its date.
 - A tab of a picture that is not seen keeps its picture once, and no longer up to four times
 
 ### Fixed
+- At 60 pictures a second about one picture in fifty was lost and the one before it shown twice, where the screen moves without a rest
 - With several videos in tabs the one that is seen has its picture at once. They had waited for each other
 - Several files that are opened together each have a tab, in their order. Before, only one of several videos was seen
 
