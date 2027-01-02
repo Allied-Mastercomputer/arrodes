@@ -1793,12 +1793,13 @@ fn drag_something_out_of_the_library_into_a_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_changed_video_is_not_closed_by_accident(cx: &mut TestAppContext) {
+fn a_cut_video_is_not_closed_by_accident(cx: &mut TestAppContext) {
     let mut user = User::starts("uc-close-changed", cx, nothing_wrong);
     user.records();
     user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
     user.presses(Slot::Bar, "Start");
     user.presses(Slot::Bar, "Stop");
+    user.drags_onto(Slot::Done, "trim-to", "Play");
     user.presses(Slot::Done, "GIF");
     user.presses(Slot::Done, "window-close");
     user.sees(&["Done", "Home"]);
@@ -1808,6 +1809,19 @@ fn a_changed_video_is_not_closed_by_accident(cx: &mut TestAppContext) {
     user.presses(Slot::Done, "MP4");
     user.presses(Slot::Done, "window-close");
     user.presses(Slot::Done, "Close");
+    user.sees(&["Home"]);
+}
+
+/// Another size, rate or kind is chosen again with one press, so nothing is asked about it.
+#[gpui_kit::test]
+fn a_video_with_other_choices_closes_at_once(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-close-chosen", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.presses(Slot::Done, "GIF");
+    user.presses(Slot::Done, "window-close");
     user.sees(&["Home"]);
 }
 

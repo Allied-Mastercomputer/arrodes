@@ -53,21 +53,28 @@ pub fn try_size<V: Tries>(screen: &mut V, cx: &mut Context<'_, V>) {
         let job = cx
             .background_executor()
             .spawn(async move { films.weigh_edited(&path, &project, &plan, &|| goes_on.load(Ordering::Relaxed)) });
-        let bytes = match job.await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                tracing::debug!("the size of the video stays reckoned: {error}");
-                return;
-            }
-        };
+        let learned = job.await;
         let _ = screen.update(cx, |screen: &mut V, cx| {
             let Some(choice) = screen.choice() else { return };
-            tracing::debug!(told = ?choice.size(), tried = bytes, "the size of the video");
-            choice.was_tried(&chosen, bytes);
-            cx.notify();
-            // too large for the limit, it is made to fit, and that is another file; not from within its own work
+            match &learned {
+                Ok(bytes) => {
+                    tracing::debug!(told = ?choice.size(), tried = bytes, "the size of the video");
+                    choice.was_tried(&chosen, *bytes);
+                }
+                Err(error) => tracing::debug!("the size of the video stays reckoned: {error}"),
+            }
+            // not from within its own work, which ends with the trial
             let screen = cx.weak_entity();
-            cx.defer(move |cx| drop(screen.update(cx, try_size)));
+            cx.defer(move |cx| {
+                let _ = screen.update(cx, |screen: &mut V, cx| {
+                    *screen.trial() = None;
+                    if learned.is_ok() {
+                        // too large for the limit, it is made to fit, and that is another file
+                        try_size(screen, cx);
+                    }
+                    cx.notify();
+                });
+            });
         });
     });
     *screen.trial() = Some(Trial { wanted, _work: work });

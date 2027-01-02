@@ -319,7 +319,9 @@ impl Choice {
     pub fn needs_limit(&self) -> bool {
         let whole = Self { fit: false, max_height: self.size.1, fineness: Fineness::Recorded, ..*self };
         let whole = Self { fps: self.most_fps.unwrap_or(self.fps), format: Format::Mp4, ..whole };
-        whole.size().is_some_and(|size| size > self.limit)
+        // a trial may tell of it later, but does not take back what the recording itself tells: the choice would go from under the hand
+        let reckoned = Self { trials: [None; 4], ..whole };
+        whole.size().max(reckoned.size()).is_some_and(|size| size > self.limit)
     }
 
     /// Nothing about the pictures is changed, whatever is cut.
@@ -509,6 +511,11 @@ mod tests {
         assert!(choice.size() < Some(10_200_000) && choice.untried().is_some(), "another choice is not known yet");
         choice.fineness = Fineness::Recorded;
         assert_eq!(choice.size(), Some(13_900_000));
+        // one that turns out smaller does not take the limit away again
+        choice.limit = 10_000_000;
+        choice.was_tried(&plan, 9_000_000);
+        assert!(choice.needs_limit());
+        choice.was_tried(&plan, 13_900_000);
         // a file that turns out too large is made to fit, and that does not go back and forth
         choice.fit = true;
         choice.limit = 12_000_000;

@@ -359,8 +359,10 @@ impl DoneScreen {
         let (look, studio) = (Look::of(cx), self.studio.read(cx));
         let words = studio.words();
         let export = studio.exporting(&self.path);
-        let mut rows =
-            export.map_or_else(|| file_side(choice, Self::set_choice, words, cx), |export| making(export, words, cx));
+        let mut rows = export.map_or_else(
+            || file_side(choice, self.trial.is_some(), Self::set_choice, words, cx),
+            |export| making(export, words, cx),
+        );
         if matches!(export, Some(Export::Done { .. })) {
             // the choices are still there, for one of another size or kind
             let again = act(cx, |screen: &mut Self, _, cx| screen.studio.update(cx, Studio::forget_export));
@@ -473,8 +475,11 @@ impl Titled for DoneScreen {
     }
 
     fn closing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // another size or rate is one press to choose again, but the ends of a cut take care to find
+        let whole = |choice: Choice| choice.cut() == Cut { from: Duration::ZERO, to: choice.length };
+        let cut = self.choice.is_some_and(|choice| !whole(choice));
         // what is being made goes on without the window
-        if self.touched && !self.writing {
+        if self.touched && cut && !self.writing {
             let words = self.studio.read(cx).words();
             let toast = Toast::new(Icon::Alert, words.drop_changes());
             toast.action(words.close_anyway(), |window, _| window.remove_window()).show(window, cx);

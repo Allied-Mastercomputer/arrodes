@@ -104,6 +104,7 @@ words! {
     open_to_edit: "còn sửa được", "open to edit";
     system_short: "Máy", "System";
     too_long: "Dài quá để còn đọc được chữ. Hãy cắt bớt", "Too long to stay readable. Trim it first";
+    working_out_the_size: "Đang tính dung lượng…", "Working out the size…";
     show_folder: "Mở thư mục", "Open the folder";
     folder_is_gone: "Thư mục này không còn nữa", "The folder is not there any more";
     show_logs: "Mở thư mục log", "Open the log folder";
@@ -1357,6 +1358,12 @@ impl Words {
 
     /// The size of a file, to a tenth of a megabyte.
     #[must_use]
+    /// While it is only reckoned: a tenth would promise more than is known.
+    pub fn about_whole_size(self, bytes: u64) -> String {
+        let whole = (bytes + 500_000) / 1_000_000;
+        say!(self, "Khoảng {whole} MB", "About {whole} MB")
+    }
+
     pub fn about_size(self, bytes: u64) -> String {
         let tenths = bytes.div_ceil(100_000);
         let (whole, tenth) = (tenths / 10, tenths % 10);

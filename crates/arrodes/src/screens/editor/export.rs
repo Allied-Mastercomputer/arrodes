@@ -152,7 +152,7 @@ impl EditorScreen {
 
     /// The choices, where the file goes, and the button that makes it.
     fn before(&self, choice: &Choice, words: Words, cx: &Context<'_, Self>) -> Vec<AnyElement> {
-        let mut rows = file_side(choice, Self::set_choice, words, cx);
+        let mut rows = file_side(choice, self.trial.is_some(), Self::set_choice, words, cx);
         let studio = self.studio.read(cx);
         let folder = self.into.as_deref().unwrap_or(studio.video_folder());
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();

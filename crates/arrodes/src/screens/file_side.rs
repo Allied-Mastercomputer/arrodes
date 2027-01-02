@@ -94,16 +94,30 @@ pub fn making<V: Makes>(export: &Export, words: Words, cx: &Context<'_, V>) -> V
     }
 }
 
-/// The size of the file first, then the choices.
-pub fn file_side<V: 'static>(choice: &Choice, set: Set<V>, words: Words, cx: &Context<'_, V>) -> Vec<AnyElement> {
+/// The size of the file first, then the choices. While it is `measured` the size is only reckoned, and that is said.
+pub fn file_side<V: 'static>(
+    choice: &Choice,
+    measured: bool,
+    set: Set<V>,
+    words: Words,
+    cx: &Context<'_, V>,
+) -> Vec<AnyElement> {
     let look = Look::of(cx);
     let gif = choice.format == Format::Gif;
     let (title, detail) = facts(choice, words);
+    // one that is kept under the limit has its size told by the limit
+    let reckoned = choice.size().filter(|_| measured && !choice.is_fitted());
+    let (title, detail, colour) = match reckoned {
+        Some(bytes) => {
+            (words.about_whole_size(bytes), words.working_out_the_size().to_owned(), look.color.text_secondary)
+        }
+        None => (title, detail, look.color.text_primary),
+    };
     let facts = div()
         .flex()
         .flex_col()
         .gap(look.density.inline_gap)
-        .child(div().text(&look.text.heading_24).child(title))
+        .child(div().text(&look.text.heading_24).text_color(colour).child(title))
         .child(hint(detail, cx));
     let of = |name: &'static str, more: Option<String>, control: Segmented| {
         div()
