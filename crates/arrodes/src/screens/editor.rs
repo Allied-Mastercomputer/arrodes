@@ -203,7 +203,7 @@ pub struct EditorScreen {
     /// While the page for the export is shown: what the file is to be.
     exporting: Option<Choice>,
     /// Learns how large the file gets, for as long as somebody wants to know.
-    trial: Option<export::Trial>,
+    trial: Option<super::trial::Trial>,
     /// Another folder than the usual one, for the videos of this recording.
     into: Option<PathBuf>,
     /// The running export is one of this recording.
@@ -687,7 +687,7 @@ impl EditorScreen {
             6 => self.choose(Chosen::Clip(0), cx),
             7 => {
                 self.exporting = self.wanted(cx);
-                self.try_size(cx);
+                super::trial::try_size(self, cx);
             }
             8 => self.begin_crop(cx),
             9 => self.add_text(cx),

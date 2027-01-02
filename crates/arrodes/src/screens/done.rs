@@ -20,6 +20,7 @@ use gpui_kit::{
 use super::file_side::{file_side, making, Makes};
 use super::play::Player;
 use super::support::{act, change, exact, hint, is_typing, title_bar, to_image, Titled};
+use super::trial::{try_size, Trial, Tries};
 use crate::studio::{Export, Studio, StudioEvent};
 
 /// Pictures on the strip, and how high they are read.
@@ -56,6 +57,7 @@ pub struct DoneScreen {
     player: Entity<Player>,
     focus: FocusHandle,
     choice: Option<Choice>,
+    trial: Option<Trial>,
     size: (u32, u32),
     /// Pictures a second, for the steps of the strip.
     fps: u32,
@@ -106,6 +108,7 @@ impl DoneScreen {
                         if let Some(choice) = screen.choice.as_mut() {
                             choice.cap_rate(rate);
                             screen.fps = rate;
+                            screen.learn_size(cx);
                             cx.notify();
                         }
                     });
@@ -122,6 +125,7 @@ impl DoneScreen {
                             screen.as_it_is = false;
                         }
                         screen.choice = Some(choice);
+                        screen.learn_size(cx);
                         screen.strip = pictures.iter().map(to_image).collect();
                         // the studio tells this, and the player asks it for its first picture
                         let player = screen.player.clone();
@@ -143,6 +147,7 @@ impl DoneScreen {
             player,
             focus,
             choice: None,
+            trial: None,
             size: (1, 1),
             fps: RATES[1],
             strip: Vec::new(),
@@ -189,6 +194,15 @@ impl DoneScreen {
         });
     }
 
+    /// The size of a video that is sent as it is needs no trial.
+    fn learn_size(&self, cx: &mut Context<'_, Self>) {
+        if !self.as_it_is {
+            // the studio may be the one that calls, and is asked for what it does
+            let screen = cx.weak_entity();
+            cx.defer(move |cx| drop(screen.update(cx, try_size)));
+        }
+    }
+
     fn set_choice(&mut self, set: &dyn Fn(&mut Choice), cx: &mut Context<'_, Self>) {
         let Some(choice) = self.choice.as_mut() else { return };
         let fit = choice.fit;
@@ -203,6 +217,7 @@ impl DoneScreen {
                 studio.change_settings(|settings| settings.fit_limit = now, cx);
             }
         });
+        self.learn_size(cx);
         cx.notify();
     }
 
@@ -410,15 +425,13 @@ impl Makes for DoneScreen {
             self.copy(self.path.clone(), cx);
             return;
         }
-        let Some((choice, plan)) = self.choice.and_then(|choice| Some((choice, choice.plan()?))) else { return };
-        let mut project = Project::of_video(self.path.clone(), self.size, self.fps, millis(choice.length));
-        for clip in &mut project.edit.clips {
-            clip.source = Stretch { from: millis(plan.cut.from), to: millis(plan.cut.to) };
-        }
-        let plan = ExportPlan { cut: Cut { from: Duration::ZERO, to: plan.cut.length() }, ..plan };
+        let plan = self.choice.as_ref().and_then(Choice::plan);
+        let Some((path, project, plan)) = plan.and_then(|plan| self.work(plan)) else { return };
         self.writing = true;
+        // both would only make each other slower
+        self.trial = None;
         self.player.update(cx, Player::pause);
-        let (path, into) = (self.path.clone(), self.into.clone());
+        let into = self.into.clone();
         self.studio.update(cx, |studio, cx| studio.export_edited(path, project, plan, into.as_deref(), cx));
         cx.notify();
     }
@@ -430,6 +443,27 @@ impl Makes for DoneScreen {
 
     fn watch(&mut self, file: PathBuf, cx: &mut Context<'_, Self>) {
         cx.emit(DoneEvent::Watch(file));
+    }
+}
+
+impl Tries for DoneScreen {
+    fn choice(&mut self) -> Option<&mut Choice> {
+        self.choice.as_mut()
+    }
+
+    fn trial(&mut self) -> &mut Option<Trial> {
+        &mut self.trial
+    }
+
+    /// The ends that are cut off are cut out of the recording, so the file is all of what is left.
+    fn work(&self, plan: ExportPlan) -> Option<(PathBuf, Project, ExportPlan)> {
+        let length = self.choice.as_ref()?.length;
+        let mut project = Project::of_video(self.path.clone(), self.size, self.fps, millis(length));
+        for clip in &mut project.edit.clips {
+            clip.source = Stretch { from: millis(plan.cut.from), to: millis(plan.cut.to) };
+        }
+        let plan = ExportPlan { cut: Cut { from: Duration::ZERO, to: plan.cut.length() }, ..plan };
+        Some((self.path.clone(), project, plan))
     }
 }
 

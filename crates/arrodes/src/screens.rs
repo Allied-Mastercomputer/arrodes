@@ -42,6 +42,7 @@ mod support;
 mod tests;
 mod thumbs;
 mod tools;
+mod trial;
 mod wait;
 mod welcome;
 

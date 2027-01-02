@@ -305,6 +305,8 @@ struct Pipeline {
     paused: Option<Instant>,
     /// When the last pause ended.
     resumed: Option<Instant>,
+    /// When the recording was stopped. What comes later is not part of it.
+    stopped: Option<Instant>,
     skipped: Duration,
     /// When the sound came last. It comes all the time, also as silence.
     beat: Instant,
@@ -544,7 +546,7 @@ impl Pipeline {
         } else {
             self.sink.sound(&mix(microphone, system, samples))?;
         }
-        if self.paused.is_some() {
+        if self.paused.is_some() || self.stopped.is_some() {
             return Ok(());
         }
         self.counts.tell(self.born.elapsed());
@@ -564,7 +566,7 @@ impl Pipeline {
     /// Writes the last frame again when there is a place for it.
     fn hold(&mut self) -> Result<(), Error> {
         let Some(pixels) = self.last.as_ref().map(|(pixels, ..)| pixels.clone()) else { return Ok(()) };
-        let moment = self.moment(Instant::now());
+        let moment = self.moment(self.stopped.unwrap_or_else(Instant::now));
         match self.pace.place(moment) {
             Some(place) if self.sink.has_room() => self.write(pixels, place),
             _ => Ok(()),
@@ -988,6 +990,7 @@ impl Capture {
             born: Instant::now(),
             paused: None,
             resumed: None,
+            stopped: None,
             skipped: Duration::ZERO,
             beat: Instant::now(),
         }));
@@ -1100,6 +1103,13 @@ impl Capture {
 
     fn stop(mut self) -> Ended {
         drop(self.beat.take());
+        {
+            let mut pipeline = lock(&self.pipeline);
+            // a fault is remembered there, and told below
+            let _ = pipeline.go_on();
+            // to end the sound and the captures takes a moment, which would be seen as a picture that stands still
+            pipeline.stopped = Some(Instant::now());
+        }
         drop(self.sound.take());
         drop(self.input.take());
         end(&self.lines, &self.problems);

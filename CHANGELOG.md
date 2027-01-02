@@ -9,7 +9,7 @@ part gets its number and its date.
 ## [Unreleased]
 
 ### Changed
-- Before the export of an edited video its size is learned by writing pieces of it, and no longer only reckoned: what was told as 10.2 MB had been 13.9 MB
+- Before an export the size of the video is learned by writing pieces of it, and no longer only reckoned: what was told as 10.2 MB had been 13.9 MB
 - Recording and exporting without the encoder of the graphics card take about 400 MB less memory on a processor with many cores
 - The encoder of the graphics card is tried again a month after it was given up
 - A tab of a picture that is not seen keeps its picture once, and no longer up to four times
@@ -17,6 +17,7 @@ part gets its number and its date.
 ### Fixed
 - At 60 pictures a second about one picture in fifty was lost and the one before it shown twice, where the screen moves without a rest
 - With several videos in tabs the one that is seen has its picture at once. They had waited for each other
+- A recording ends with the picture that was seen when it was stopped. The last one had stood still for up to a sixth of a second
 - Several files that are opened together each have a tab, in their order. Before, only one of several videos was seen
 
 ## [0.4.1] - 2027-01-01

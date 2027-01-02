@@ -111,7 +111,7 @@ impl EditorScreen {
         self.studio.update(cx, Studio::forget_export);
         self.choose_none(cx);
         self.exporting = self.wanted(cx);
-        self.try_size(cx);
+        crate::screens::trial::try_size(self, cx);
         cx.notify();
     }
 

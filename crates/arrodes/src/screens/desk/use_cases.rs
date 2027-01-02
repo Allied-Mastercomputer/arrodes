@@ -4225,6 +4225,23 @@ fn the_size_of_an_edited_video_is_learned(cx: &mut TestAppContext) {
     assert_eq!(told(&mut user), Some(13_900_000), "and what was learned is kept");
 }
 
+/// The window after a recording learns the size too, once something was chosen that makes another file.
+#[gpui_kit::test]
+fn the_size_of_a_finished_video_is_learned(cx: &mut TestAppContext) {
+    let mut user =
+        User::starts("uc-weighed-done", cx, |machine, _| machine.weighs.store(13_900_000, Ordering::Relaxed));
+    user.settings(|settings| (settings.fit_limit, settings.gif) = (false, false));
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    user.presses(Slot::Bar, "Start");
+    user.presses(Slot::Bar, "Stop");
+    user.waits(1);
+    user.got_nothing_like("weigh");
+    user.presses(Slot::Done, "720p");
+    user.waits(1);
+    user.got(&["weigh at 720p"]);
+}
+
 /// Several files that are opened together stand in tabs in their order, the videos among them, and each tab is whole when it is seen again.
 #[gpui_kit::test]
 fn several_files_open_in_their_order(cx: &mut TestAppContext) {

@@ -506,9 +506,12 @@ impl LibraryRepository for Parts {
 }
 
 impl Films for Parts {
-    fn weigh_edited(&self, _: &Path, _: &Project, _: &ExportPlan, goes_on: &dyn Fn() -> bool) -> PortResult<u64> {
+    fn weigh_edited(&self, _: &Path, _: &Project, plan: &ExportPlan, goes_on: &dyn Fn() -> bool) -> PortResult<u64> {
         match self.0.weighs.load(Ordering::Relaxed) {
-            bytes if bytes > 0 && goes_on() => Ok(bytes),
+            bytes if bytes > 0 && goes_on() => {
+                self.0.note(format!("weigh at {}p {} fps", plan.quality.max_height, plan.quality.fps));
+                Ok(bytes)
+            }
             _ => Err(PortError::Unsupported),
         }
     }
