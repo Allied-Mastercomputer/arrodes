@@ -8,9 +8,13 @@ part gets its number and its date.
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-02
+
 ### Changed
 - Before an export the size of the video is learned by writing pieces of it, and no longer only reckoned: what was told as 10.2 MB had been 13.9 MB
 - Recording and exporting without the encoder of the graphics card take about 400 MB less memory on a processor with many cores
+- While the size of a video is still worked out the window says so, and shows it in whole megabytes until it is known
+- A finished video is closed without a question when only its size, rate or kind was chosen. What was cut is still asked about
 - The encoder of the graphics card is tried again a month after it was given up
 - The frame around a recording is drawn again only when it changes, and no longer over the whole monitor with every second of the clock
 - A tab of a picture that is not seen keeps its picture once, and no longer up to four times
