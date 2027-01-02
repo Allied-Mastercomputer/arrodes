@@ -4225,6 +4225,22 @@ fn the_size_of_an_edited_video_is_learned(cx: &mut TestAppContext) {
     assert_eq!(told(&mut user), Some(13_900_000), "and what was learned is kept");
 }
 
+/// The frame is as large as the monitor, so it is not drawn anew with every second of the clock.
+#[gpui_kit::test]
+fn the_frame_stays_as_it_is_while_the_clock_goes_on(cx: &mut TestAppContext) {
+    let mut user = User::starts("uc-frame-rests", cx, nothing_wrong);
+    user.records();
+    user.drags(PICK, (300.0, 200.0), (700.0, 500.0));
+    let shown =
+        |user: &mut User<'_>| user.studio.read_with(user.cx, |studio, _| crate::screens::bar::Shown::of(studio));
+    let before = shown(&mut user);
+    user.presses(Slot::Bar, "Start");
+    let begun = shown(&mut user);
+    assert_ne!(before, begun);
+    user.waits(3);
+    assert_eq!(begun, shown(&mut user));
+}
+
 /// The window after a recording learns the size too, once something was chosen that makes another file.
 #[gpui_kit::test]
 fn the_size_of_a_finished_video_is_learned(cx: &mut TestAppContext) {

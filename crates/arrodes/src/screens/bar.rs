@@ -25,8 +25,41 @@ use gpui_kit::{
 use super::place::{physical, round, View};
 use super::shape::ShapeBar;
 use super::support::{act, beyond, grip_cursor, keep_out, number, Floating};
-use crate::studio::{Studio, Warning};
+use crate::studio::{Studio, StudioEvent, Warning};
 use crate::words::Words;
+
+/// What the frame tells of a recording.
+#[allow(clippy::struct_excessive_bools, reason = "each changes how it looks")]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Shown {
+    area: Option<Area>,
+    of_app: bool,
+    speaks_on: Option<u64>,
+    idle: bool,
+    runs: bool,
+    begun: bool,
+    closing: bool,
+    count: Option<u64>,
+    asks_shape: bool,
+}
+
+impl Shown {
+    pub(super) fn of(studio: &Studio) -> Self {
+        let (session, now, plan) = (studio.session(), Instant::now(), studio.plan());
+        let begun = session.recorded(now).is_some();
+        Self {
+            area: plan.map(|plan| plan.area),
+            of_app: plan.is_some_and(|plan| plan.app.is_some()),
+            speaks_on: plan.map(|plan| plan.monitor.id),
+            idle: session.is_idle(),
+            runs: begun && !session.is_paused(),
+            begun,
+            closing: *session == Session::Closing,
+            count: session.countdown(now),
+            asks_shape: ShapeBar::is_wanted(studio),
+        }
+    }
+}
 
 /// The frame around the area, over the whole monitor.
 pub struct RecordFrame {
@@ -34,6 +67,7 @@ pub struct RecordFrame {
     shape: Entity<ShapeBar>,
     monitor: Monitor,
     view: View,
+    shown: Shown,
     pull: Option<(Grip, (i32, i32), Area)>,
     /// What the pointer is over.
     near: Option<Grip>,
@@ -43,13 +77,30 @@ pub struct RecordFrame {
 
 impl RecordFrame {
     pub fn new(studio: Entity<Studio>, monitor: Monitor, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
-        cx.observe(&studio, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&studio, |_, _, _, cx| cx.notify()).detach();
+        cx.observe(&studio, |frame: &mut Self, studio, cx| frame.follow(&studio, cx)).detach();
+        cx.subscribe(&studio, |frame: &mut Self, studio, event: &StudioEvent, cx| {
+            if matches!(event, StudioEvent::SettingsChanged) {
+                cx.notify();
+            } else {
+                frame.follow(&studio, cx);
+            }
+        })
+        .detach();
+        let shown = Shown::of(studio.read(cx));
         let system = studio.read(cx).system().clone();
         keep_out(window, &system);
         let shape = cx.new(|cx| ShapeBar::new(studio.clone(), window, cx));
         let view = View::of_monitor(&monitor, (0, 0));
-        Self { studio, shape, monitor, view, pull: None, near: None, through: None }
+        Self { studio, shape, monitor, view, shown, pull: None, near: None, through: None }
+    }
+
+    /// Draws it again when it would look another way, and not with every second of the clock: it is as large as the monitor.
+    fn follow(&mut self, studio: &Entity<Studio>, cx: &mut Context<'_, Self>) {
+        let shown = Shown::of(studio.read(cx));
+        if shown != self.shown {
+            self.shown = shown;
+            cx.notify();
+        }
     }
 
     fn follow_clicks(&mut self, through: bool, window: &Window, cx: &Context<'_, Self>) {
